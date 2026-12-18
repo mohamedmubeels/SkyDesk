@@ -70,8 +70,10 @@
       "node_modules/minimatch/**",
       "node_modules/zod/**",
       "node_modules/koffi/**",
+      "node_modules/@koromix/**",
       "node_modules/tesseract-wasm/**",
-      "node_modules/@tesseract.js-data/**"
+      "node_modules/@tesseract.js-data/**",
+      "node_modules/comlink/**"
     ],
     "win": {
       "target": [

@@ -56,10 +56,13 @@ const overlayApi: SkyDeskOverlayApi = {
   onOverlayEvent: (cb) => subscribe<OverlayEvent>(IPC_CHANNELS.OVERLAY_EVENT, cb),
 };
 
-const isOverlayWindow =
-  typeof location !== "undefined" && location.pathname.toLowerCase().endsWith("overlay.html");
+const pathname = typeof location !== "undefined" ? location.pathname.toLowerCase() : "";
+const isBarWindow = pathname.endsWith("/bar.html") || pathname.endsWith("bar.html");
+const isOverlayWindow = pathname.endsWith("/overlay.html") || pathname.endsWith("overlay.html");
 
-if (!isOverlayWindow) {
+if (isBarWindow) {
   contextBridge.exposeInMainWorld("skydeskBar", barApi);
 }
-contextBridge.exposeInMainWorld("skydeskOverlay", overlayApi);
+if (isOverlayWindow) {
+  contextBridge.exposeInMainWorld("skydeskOverlay", overlayApi);
+}

@@ -122,3 +122,35 @@ test("McpPluginHost connects to filesystem MCP server, enforces approval rules, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("KeyVaultStore rejects unsafe Ollama URLs, credentials in URLs, and prototype-pollution keys", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skydesk-vault-sec-"));
+  try {
+    const fakeCrypto = {
+      isEncryptionAvailable: () => true,
+      encryptString: (v: string) => Buffer.from(`ENC:${v}`, "utf8"),
+      decryptString: (b: Buffer) => b.toString("utf8").replace(/^ENC:/, ""),
+    };
+    const vault = new KeyVaultStore(dir, fakeCrypto);
+
+    // Non-loopback HTTP and credential-bearing URLs must fall back to loopback default.
+    assert.equal(vault.saveSettings({ ollamaUrl: "http://192.168.1.50:11434" }).ollamaUrl, "http://127.0.0.1:11434");
+    assert.equal(vault.saveSettings({ ollamaUrl: "http://user:pass@127.0.0.1:11434" }).ollamaUrl, "http://127.0.0.1:11434");
+    assert.equal(vault.saveSettings({ ollamaUrl: "https://user:pass@ollama.example.com" }).ollamaUrl, "http://127.0.0.1:11434");
+
+    // Safe loopback HTTP and remote HTTPS URLs are accepted.
+    assert.equal(vault.saveSettings({ ollamaUrl: "http://localhost:11434" }).ollamaUrl, "http://localhost:11434");
+    assert.equal(vault.saveSettings({ ollamaUrl: "https://ollama.example.com:11434" }).ollamaUrl, "https://ollama.example.com:11434");
+
+    // Prototype/constructor keys parsed from untrusted JSON must be stripped.
+    const malicious = JSON.parse(
+      '{"enabledPlugins":{"prototype":false,"__proto__":false,"constructor":false,"win32-input":false}}',
+    );
+    const saved = vault.saveSettings(malicious);
+    assert.equal(Object.prototype.hasOwnProperty.call(saved.enabledPlugins, "prototype"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(saved.enabledPlugins, "constructor"), false);
+    assert.equal(saved.enabledPlugins["win32-input"], false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

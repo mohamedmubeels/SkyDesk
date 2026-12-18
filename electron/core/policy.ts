@@ -4,7 +4,7 @@ export const RISKY_WORD_RE =
   /\b(send|submit|delete|remove|erase|purchase|buy|pay|payment|checkout|order|publish|post|tweet|transfer|book|subscribe|unsubscribe|drop|truncate|confirm|sign|archive|reset|message|msg|email|mail|sms|dm|whatsapp|telegram|slack|discord|upload|uninstall|refund|withdraw|approve|grant|merge|deploy|release|shutdown|reboot)\b/i;
 
 export const DANGEROUS_TYPED_RE =
-  /(?:(?:^|[;&|`\r\n(\s])["']?(?:[a-z]:[\\/][^\s;|&`"']*[\\/])?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)["']?\b.*(?:-e|-enc|-encodedcommand|-c|-command|\/[ck]\s+["']?(?:del|erase|rd|rmdir|format|reg|shutdown|schtasks|icacls|diskpart|bcdedit|winget)|invoke-expression|\biex\b|remove-item|set-content|out-file)|\b(?:rm\s+-[a-z]*[rf]|(?:del|erase)(?:\s+(?:\/[fqsa]\s*)+|\/[fqsa])|r(?:mdir|d)\s+(?:\/[sq]\s+)*\/s|remove-item\b.*-(?:rec(?:urse)?|fo(?:rce)?)|(?:set|clear)-content\b|out-file\b|stop-process\b|invoke-expression\b|\biex\b|winget\s+uninstall\b|(?:curl|irm|iwr)\b[^|\r\n]*\|\s*(?:iex|invoke-expression|sh|bash|powershell|pwsh)\b|format\s+[a-z]:|diskpart\b|shutdown\b|restart-computer\b|stop-computer\b|reg\s+(?:delete|add)\b|schtasks\b|icacls\b|takeown\b|cipher\s+\/w|bcdedit\b|git\s+(?:reset\s+--hard|push\s+-f|push\s+--force|clean\s+-[a-z]*f)|npm\s+publish\b|kubectl\s+delete\b|terraform\s+destroy\b))/i;
+  /(?:(?:^|[;&|`\r\n(\s])["']?(?:[a-z]:[\\/][^\s;|&`"']*[\\/])?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)["']?\b.*(?:-e|-enc|-encodedcommand|-c|-command|-file|\bdel\b|\berase\b|\brm\b|\bremove-item\b|\/[ck]\s+["']?(?:del|erase|rd|rmdir|format|reg|shutdown|schtasks|icacls|diskpart|bcdedit|winget)|invoke-expression|\biex\b|set-content|out-file)|\b(?:rm\s+-[a-z]*[rf]|(?:del|erase)(?:\s+[^\r\n;&|]+|\/[fqsa])|r(?:mdir|d)\s+(?:\/[sq]\s+)*\/s|(?:remove-item|ri)\b(?:\s+[^\r\n;&|]+|.*-(?:rec(?:urse)?|fo(?:rce)?))|(?:set|clear)-content\b|out-file\b|stop-process\b|invoke-expression\b|\biex\b|winget\s+uninstall\b|(?:curl|irm|iwr)\b[^|\r\n]*\|\s*(?:iex|invoke-expression|sh|bash|powershell|pwsh)\b|format\s+[a-z]:|diskpart\b|shutdown\b|restart-computer\b|stop-computer\b|reg\s+(?:delete|add)\b|schtasks\b|icacls\b|takeown\b|cipher\s+\/w|bcdedit\b|git\s+(?:reset\s+--hard|push\s+-f|push\s+--force|clean\s+-[a-z]*f)|npm\s+publish\b|kubectl\s+delete\b|terraform\s+destroy\b))/i;
 
 export const SEMANTIC_RISK_RE =
   /\b(send|submit|delete|remove|trash|buy|pay|payment|checkout|post|publish|confirm|sign|sign[\s-]?out|log[\s-]?out|unsubscribe|archive|reset|erase|purchase|order|transfer|withdraw|deactivate|revoke|discard|clear all|uninstall|approve|grant|merge|deploy|release|refund|upload|drop|truncate|shutdown|reboot)\b/i;
@@ -105,10 +105,24 @@ function recentTypedText(history: ActionRecord[] = []): string {
 function recentContiguousTypedText(history: ActionRecord[] = []): string {
   const chunks: string[] = [];
   let charCount = 0;
-  for (let i = history.length - 1; i >= 0 && chunks.length < 16 && charCount < 240; i -= 1) {
+  for (let i = history.length - 1; i >= 0 && chunks.length < 24 && charCount < 300; i -= 1) {
     const rec = history[i];
     if (rec.action.type === "wait" || rec.action.type === "move" || rec.action.type === "annotate") {
       continue;
+    }
+    if (rec.action.type === "key") {
+      const chord = normalizeChord(rec.action.keys);
+      if (chord === "space" || chord === "tab") {
+        chunks.unshift(" ");
+        charCount += 1;
+        continue;
+      }
+      if (/^[a-z0-9\-/\\.:]$/.test(chord)) {
+        chunks.unshift(chord);
+        charCount += 1;
+        continue;
+      }
+      break;
     }
     if (rec.action.type !== "type" || rec.action.submit || /[\r\n]/.test(rec.action.text)) {
       break;

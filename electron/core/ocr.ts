@@ -122,7 +122,9 @@ export class LocalOcrEngine {
     }
     if (!force && this.activeReads > 0) {
       // Defer idle unload until in-flight OCR operations finish.
-      this.scheduleUnload();
+      if (!this.destroyed) {
+        this.scheduleUnload();
+      }
       return;
     }
     if (force) {
@@ -206,7 +208,9 @@ export class LocalOcrEngine {
         const waiters = this.idleDrainWaiters.splice(0, this.idleDrainWaiters.length);
         for (const notify of waiters) notify();
       }
-      this.scheduleUnload();
+      if (!this.destroyed) {
+        this.scheduleUnload();
+      }
     }
   }
 

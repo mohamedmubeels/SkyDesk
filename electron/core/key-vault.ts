@@ -43,12 +43,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
 function sanitizeOllamaUrl(raw: unknown, fallback: string): string {
   if (typeof raw !== "string") return fallback;
   try {
     const u = new URL(raw.trim());
-    if (u.protocol !== "http:" && u.protocol !== "https:") return fallback;
-    return u.toString().replace(/\/$/, "");
+    if (u.username || u.password) return fallback;
+    if (u.protocol === "https:") return u.origin;
+    if (u.protocol === "http:" && isLoopbackHost(u.hostname)) return u.origin;
+    return fallback;
   } catch {
     return fallback;
   }
@@ -105,7 +112,7 @@ export class KeyVaultStore {
           if (typeof parsed.voiceResponses === "boolean") base.voiceResponses = parsed.voiceResponses;
           if (isPlainObject(parsed.enabledPlugins)) {
             for (const [k, v] of Object.entries(parsed.enabledPlugins)) {
-              if (k !== "__proto__" && k !== "constructor" && typeof v === "boolean") {
+              if (k !== "__proto__" && k !== "constructor" && k !== "prototype" && typeof v === "boolean") {
                 base.enabledPlugins[k] = v;
               }
             }

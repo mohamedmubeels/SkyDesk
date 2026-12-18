@@ -24,6 +24,7 @@ import {
   launchWindowsApp,
   normalizeChord,
   probeControlAtPoint,
+  probeFocusedControl,
   scrubSecrets,
   snapshotActiveWindow,
   type RiskAssessment,
@@ -65,6 +66,7 @@ const REGION_PRESETS: Record<string, { x: number; y: number; label: string }> = 
 };
 
 function clampNorm(value: number): number {
+  if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1000, Math.round(value)));
 }
 
@@ -95,8 +97,12 @@ function normalizedToPhysical(nx: number, ny: number): { x: number; y: number } 
   return dip;
 }
 
-function physicalToNormalized(px: number, py: number): { x: number; y: number } {
-  const { bounds } = screen.getPrimaryDisplay();
+function physicalToNormalized(
+  px: number,
+  py: number,
+  displayBounds?: Electron.Rectangle,
+): { x: number; y: number } {
+  const bounds = displayBounds ?? screen.getPrimaryDisplay().bounds;
   const dip = process.platform === "win32" ? screen.screenToDipPoint({ x: px, y: py }) : { x: px, y: py };
   return {
     x: clampNorm(((dip.x - bounds.x) * 1000) / Math.max(1, bounds.width)),
@@ -104,24 +110,66 @@ function physicalToNormalized(px: number, py: number): { x: number; y: number } 
   };
 }
 
+function getDisplayForPhysicalPoint(phys: { x: number; y: number }): Electron.Display {
+  const dip = process.platform === "win32" ? screen.screenToDipPoint(phys) : phys;
+  return screen.getDisplayNearestPoint(dip);
+}
+
 function physicalToOverlayCursor(
   phys: { x: number; y: number },
   label?: string,
-): OverlayEvent {
-  const { bounds } = screen.getPrimaryDisplay();
+  display?: Electron.Display,
+): { event: OverlayEvent; displayBounds: Electron.Rectangle } {
+  const targetDisplay = display ?? getDisplayForPhysicalPoint(phys);
+  const { bounds } = targetDisplay;
   const dip = process.platform === "win32" ? screen.screenToDipPoint(phys) : phys;
   const localX = Math.round(dip.x - bounds.x);
   const localY = Math.round(dip.y - bounds.y);
   return {
-    type: "cursor",
-    x: clampNorm((localX * 1000) / Math.max(1, bounds.width)),
-    y: clampNorm((localY * 1000) / Math.max(1, bounds.height)),
-    px: localX,
-    py: localY,
-    screenWidth: bounds.width,
-    screenHeight: bounds.height,
-    label,
+    displayBounds: bounds,
+    event: {
+      type: "cursor",
+      x: clampNorm((localX * 1000) / Math.max(1, bounds.width)),
+      y: clampNorm((localY * 1000) / Math.max(1, bounds.height)),
+      px: localX,
+      py: localY,
+      screenWidth: bounds.width,
+      screenHeight: bounds.height,
+      label,
+    },
   };
+}
+
+const SAFE_FRAME_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]{1,4000000}$/i;
+
+function isPointerAction(action: DesktopAction): boolean {
+  return (
+    action.type === "move" ||
+    action.type === "click" ||
+    action.type === "double_click" ||
+    action.type === "right_click" ||
+    action.type === "drag" ||
+    action.type === "scroll" ||
+    action.type === "type" ||
+    action.type === "key"
+  );
+}
+
+async function waitForSubmitKeyRelease(
+  driver: Win32Driver | null,
+  signal: AbortSignal,
+  maxWaitMs = 250,
+): Promise<void> {
+  if (!driver) return;
+  const submitVks = [0x0d, 0x20]; // VK_RETURN, VK_SPACE
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    const stillHeld = submitVks.some((vk) => driver.heldKey(vk) < 0);
+    if (!stillHeld) return;
+    await delay(15, undefined, { signal });
+  }
 }
 
 class ActionCancelledError extends Error {
@@ -143,6 +191,7 @@ interface NumberedTarget {
   physY: number;
   normX: number;
   normY: number;
+  displayBounds: Electron.Rectangle;
 }
 
 interface ResolvedTarget {
@@ -150,6 +199,7 @@ interface ResolvedTarget {
   y: number;
   physX?: number;
   physY?: number;
+  displayBounds?: Electron.Rectangle;
   w?: number;
   h?: number;
   label: string;
@@ -160,10 +210,15 @@ export class ActionExecutor {
   private activeAbort: AbortController | null = null;
   private activeRun: Promise<{ ok: boolean; summary: string }> | null = null;
   private pendingApproval: PendingApproval | null = null;
+  private emergencyCancelledControllers = new WeakSet<AbortController>();
   private lastClickedIsPassword = false;
   private lastClickedHwnd: bigint | null = null;
   private numberedTargets: NumberedTarget[] = [];
-  private exactPhysicalPoints = new WeakMap<DesktopAction, { physX: number; physY: number; dipX: number; dipY: number }>();
+  private exactPhysicalPoints = new WeakMap<
+    DesktopAction,
+    { physX: number; physY: number; dipX: number; dipY: number; displayBounds: Electron.Rectangle }
+  >();
+  private actionDisplayBounds = new WeakMap<DesktopAction, Electron.Rectangle>();
 
   constructor(
     private readonly deps: {
@@ -192,23 +247,39 @@ export class ActionExecutor {
     this.numberedTargets = [];
   }
 
-  bindExactPoint<T extends DesktopAction>(action: T, physX?: number, physY?: number): T {
+  bindDisplayBounds<T extends DesktopAction>(
+    action: T,
+    displayBounds?: Electron.Rectangle,
+  ): T {
+    if (displayBounds) {
+      this.actionDisplayBounds.set(action, displayBounds);
+    }
+    return action;
+  }
+
+  bindExactPoint<T extends DesktopAction>(
+    action: T,
+    physX?: number,
+    physY?: number,
+    displayBounds?: Electron.Rectangle,
+  ): T {
     if (
       typeof physX === "number" &&
       typeof physY === "number" &&
       Number.isFinite(physX) &&
       Number.isFinite(physY)
     ) {
-      const dip =
-        process.platform === "win32"
-          ? screen.screenToDipPoint({ x: Math.round(physX), y: Math.round(physY) })
-          : { x: Math.round(physX), y: Math.round(physY) };
+      const roundedPhys = { x: Math.round(physX), y: Math.round(physY) };
+      const dip = process.platform === "win32" ? screen.screenToDipPoint(roundedPhys) : roundedPhys;
+      const disp = displayBounds ?? screen.getDisplayNearestPoint(dip).bounds;
       this.exactPhysicalPoints.set(action, {
-        physX: Math.round(physX),
-        physY: Math.round(physY),
+        physX: roundedPhys.x,
+        physY: roundedPhys.y,
         dipX: dip.x,
         dipY: dip.y,
+        displayBounds: disp,
       });
+      this.actionDisplayBounds.set(action, disp);
     }
     return action;
   }
@@ -216,17 +287,21 @@ export class ActionExecutor {
   private resolveActionCoords(action: DesktopAction, nx: number, ny: number): {
     phys: { x: number; y: number };
     dip: { x: number; y: number };
+    displayBounds: Electron.Rectangle;
   } {
     const bound = this.exactPhysicalPoints.get(action);
     if (bound) {
       return {
         phys: { x: bound.physX, y: bound.physY },
         dip: { x: bound.dipX, y: bound.dipY },
+        displayBounds: bound.displayBounds,
       };
     }
+    const primary = screen.getPrimaryDisplay().bounds;
     return {
       phys: normalizedToPhysical(nx, ny),
       dip: normalizedToDisplayDip(nx, ny),
+      displayBounds: primary,
     };
   }
 
@@ -239,15 +314,20 @@ export class ActionExecutor {
     return true;
   }
 
-  cancel(reason = "Stopped."): void {
+  cancel(reason = "Stopped.", options: { fromEmergency?: boolean } = {}): void {
     if (this.pendingApproval) {
       const pending = this.pendingApproval;
       this.pendingApproval = null;
       clearTimeout(pending.timer);
       pending.resolve(false);
     }
-    if (this.activeAbort && !this.activeAbort.signal.aborted) {
-      this.activeAbort.abort(new Error(reason));
+    if (this.activeAbort) {
+      if (options.fromEmergency) {
+        this.emergencyCancelledControllers.add(this.activeAbort);
+      }
+      if (!this.activeAbort.signal.aborted) {
+        this.activeAbort.abort(new Error(reason));
+      }
     }
   }
 
@@ -290,9 +370,14 @@ export class ActionExecutor {
       approval: null,
     });
 
+    let waitedForSubmitRelease = false;
     try {
       for (const action of actions) {
         controller.signal.throwIfAborted();
+        if (!waitedForSubmitRelease && isPointerAction(action)) {
+          await waitForSubmitKeyRelease(this.deps.driver, controller.signal);
+          waitedForSubmitRelease = true;
+        }
         if (action.type === "annotate" || action.type === "numbers") {
           placedPersistentOverlay = true;
         } else if (action.type === "clear_annotations") {
@@ -332,10 +417,10 @@ export class ActionExecutor {
       const isPaused = safeMessage.startsWith("Paused · ");
       const isCancelled = err instanceof ActionCancelledError || controller.signal.aborted;
 
-      this.deps.windowManager.sendOverlayEvent({ type: "cursor-hide" });
+      this.deps.windowManager.clearOverlay();
       this.deps.windowManager.restoreBar();
 
-      if (this.activeAbort === controller) {
+      if (this.activeAbort === controller && !this.emergencyCancelledControllers.has(controller)) {
         this.deps.onUpdateStatus({
           mode: isPaused ? "paused" : isCancelled ? (this.deps.isMicActive() ? "listening" : "idle") : "error",
           reply: isCancelled && !isPaused ? "" : safeMessage,
@@ -378,12 +463,16 @@ export class ActionExecutor {
     };
 
     if (approval.x !== undefined && approval.y !== undefined) {
-      this.deps.windowManager.sendOverlayEvent({
-        type: "halo",
-        x: approval.x,
-        y: approval.y,
-        ok: false,
-      });
+      const target = this.resolveActionCoords(action, approval.x, approval.y);
+      this.deps.windowManager.sendOverlayEvent(
+        {
+          type: "halo",
+          x: approval.x,
+          y: approval.y,
+          ok: false,
+        },
+        { displayBounds: target.displayBounds },
+      );
     }
 
     this.deps.windowManager.showBar(true);
@@ -456,6 +545,7 @@ export class ActionExecutor {
 
     if (
       driver &&
+      settings.enabledPlugins["win32-uia"] !== false &&
       (action.type === "click" ||
         action.type === "double_click" ||
         action.type === "right_click" ||
@@ -475,6 +565,8 @@ export class ActionExecutor {
         isPasswordField = Boolean(probe.control.isPassword);
       }
     } else if (driver && (action.type === "type" || action.type === "key")) {
+      windowManager.releaseFocusToExternalWindow(driver);
+      await delay(35, undefined, { signal });
       const active = driver.activeWindowInfo();
       const externalHwnd =
         active && active.pid !== process.pid
@@ -482,6 +574,15 @@ export class ActionExecutor {
           : windowManager.getLastExternalWindow()?.hwnd ?? null;
       if (externalHwnd !== null && this.lastClickedHwnd !== null && externalHwnd === this.lastClickedHwnd) {
         isPasswordField = this.lastClickedIsPassword;
+      }
+      if (!isPasswordField && settings.enabledPlugins["win32-uia"] !== false) {
+        const focused = await probeFocusedControl(process.pid, 1500).catch(() => ({
+          ok: false as const,
+        }));
+        signal.throwIfAborted();
+        if (focused.ok && focused.control?.isPassword) {
+          isPasswordField = true;
+        }
       }
     }
 
@@ -514,14 +615,18 @@ export class ActionExecutor {
       case "move": {
         this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
-        const { phys } = this.resolveActionCoords(action, action.x, action.y);
+        const { phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
         await driver.glideTo(phys, {
           signal,
           onFrame: (pt) => {
-            windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, action.label));
+            const payload = physicalToOverlayCursor(pt, action.label);
+            windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
           },
         });
-        windowManager.sendOverlayEvent({ type: "halo", x: action.x, y: action.y, ok: true });
+        windowManager.sendOverlayEvent(
+          { type: "halo", x: action.x, y: action.y, ok: true },
+          { displayBounds },
+        );
         return action.label ? `Moved pointer to ${action.label}` : "Moved pointer";
       }
 
@@ -531,7 +636,7 @@ export class ActionExecutor {
         this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
-        const { dip, phys } = this.resolveActionCoords(action, action.x, action.y);
+        const { dip, phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
         windowManager.releaseFocusToExternalWindow(driver);
         if (windowManager.parkBarForCapture(dip)) {
           await delay(35, undefined, { signal });
@@ -540,11 +645,15 @@ export class ActionExecutor {
         await driver.glideTo(phys, {
           signal,
           onFrame: (pt) => {
-            windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, action.target));
+            const payload = physicalToOverlayCursor(pt, action.target);
+            windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
           },
         });
 
-        windowManager.sendOverlayEvent({ type: "halo", x: action.x, y: action.y, ok: true });
+        windowManager.sendOverlayEvent(
+          { type: "halo", x: action.x, y: action.y, ok: true },
+          { displayBounds },
+        );
         if (settings.teachMode && action.target) {
           windowManager.sendOverlayEvent(
             {
@@ -554,7 +663,7 @@ export class ActionExecutor {
               y: action.y,
               text: action.target,
             },
-            { autoClearMs: 4500 },
+            { autoClearMs: 4500, displayBounds },
           );
         }
 
@@ -572,18 +681,21 @@ export class ActionExecutor {
         this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
-        const fromDip = normalizedToDisplayDip(action.from_x, action.from_y);
-        const fromPhys = normalizedToPhysical(action.from_x, action.from_y);
-        const toPhys = normalizedToPhysical(action.to_x, action.to_y);
+        const origin = this.resolveActionCoords(action, action.from_x, action.from_y);
+        const dest = this.resolveActionCoords(action, action.to_x, action.to_y);
         windowManager.releaseFocusToExternalWindow(driver);
-        if (windowManager.parkBarForCapture(fromDip)) {
+        if (windowManager.parkBarForCapture(origin.dip)) {
           await delay(35, undefined, { signal });
         }
 
-        await driver.drag(fromPhys, toPhys, signal, (pt) => {
-          windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, "Dragging"));
+        await driver.drag(origin.phys, dest.phys, signal, (pt) => {
+          const payload = physicalToOverlayCursor(pt, "Dragging");
+          windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
         });
-        windowManager.sendOverlayEvent({ type: "halo", x: action.to_x, y: action.to_y, ok: true });
+        windowManager.sendOverlayEvent(
+          { type: "halo", x: action.to_x, y: action.to_y, ok: true },
+          { displayBounds: dest.displayBounds },
+        );
         return describeDesktopAction(action);
       }
 
@@ -595,15 +707,16 @@ export class ActionExecutor {
         await delay(35, undefined, { signal });
 
         if (action.x !== undefined && action.y !== undefined) {
-          const phys = normalizedToPhysical(action.x, action.y);
-          await driver.glideTo(phys, {
+          const target = this.resolveActionCoords(action, action.x, action.y);
+          await driver.glideTo(target.phys, {
             signal,
             onFrame: (pt) => {
-              windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, "Scroll"));
+              const payload = physicalToOverlayCursor(pt, "Scroll");
+              windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
             },
           });
         } else {
-          // Ensure cursor isn't parked over SkyDesk's top bar when scrolling.
+          // Ensure cursor isn't parked over SkyDesk's bar (on whichever monitor the bar is on).
           const barBounds = windowManager.getBarWindow()?.getBounds();
           const curDip = screen.getCursorScreenPoint();
           if (
@@ -613,26 +726,27 @@ export class ActionExecutor {
             curDip.y >= barBounds.y &&
             curDip.y <= barBounds.y + barBounds.height
           ) {
-            const safeNorm =
-              [
-                { x: 500, y: 500 },
-                { x: 500, y: 760 },
-                { x: 500, y: 240 },
-              ].find((pt) => {
-                const d = normalizedToDisplayDip(pt.x, pt.y);
-                return (
+            const barDisp = screen.getDisplayMatching(barBounds).bounds;
+            const candidates = [
+              { x: barDisp.x + Math.round(barDisp.width * 0.5), y: barDisp.y + Math.round(barDisp.height * 0.5) },
+              { x: barDisp.x + Math.round(barDisp.width * 0.5), y: barDisp.y + Math.round(barDisp.height * 0.76) },
+              { x: barDisp.x + Math.round(barDisp.width * 0.5), y: barDisp.y + Math.round(barDisp.height * 0.24) },
+            ];
+            const safeDip =
+              candidates.find(
+                (d) =>
                   d.x < barBounds.x ||
                   d.x > barBounds.x + barBounds.width ||
                   d.y < barBounds.y ||
-                  d.y > barBounds.y + barBounds.height
-                );
-              }) ?? { x: 500, y: 760 };
-            const safePhys = normalizedToPhysical(safeNorm.x, safeNorm.y);
+                  d.y > barBounds.y + barBounds.height,
+              ) ?? candidates[1];
+            const safePhys = process.platform === "win32" ? screen.dipToScreenPoint(safeDip) : safeDip;
             await driver.glideTo(safePhys, {
               signal,
               durationMs: 140,
               onFrame: (pt) => {
-                windowManager.sendOverlayEvent(physicalToOverlayCursor(pt));
+                const payload = physicalToOverlayCursor(pt);
+                windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
               },
             });
           }
@@ -676,6 +790,8 @@ export class ActionExecutor {
       }
 
       case "annotate": {
+        const displayBounds =
+          this.actionDisplayBounds.get(action) ?? screen.getPrimaryDisplay().bounds;
         windowManager.sendOverlayEvent(
           {
             type: "mark",
@@ -686,15 +802,19 @@ export class ActionExecutor {
             h: action.h,
             text: action.text,
           },
-          { autoClearMs: 8000 },
+          { autoClearMs: 8000, displayBounds },
         );
         return action.text ? `Highlighted ${action.text}` : "Highlighted area";
       }
 
       case "numbers": {
+        const displayBounds =
+          this.actionDisplayBounds.get(action) ??
+          this.numberedTargets[0]?.displayBounds ??
+          screen.getPrimaryDisplay().bounds;
         windowManager.sendOverlayEvent(
           { type: "numbers", points: action.points },
-          { autoClearMs: 8000 },
+          { autoClearMs: 8000, displayBounds },
         );
         return `Showing ${action.points.length} numbered controls`;
       }
@@ -773,13 +893,21 @@ async function resolveUiaOrOcrTarget(
     signal?.throwIfAborted();
     const ctrl = findControlByName(snap, query);
     if (ctrl) {
-      const topLeft = physicalToNormalized(ctrl.x, ctrl.y);
-      const bottomRight = physicalToNormalized(ctrl.x + ctrl.width, ctrl.y + ctrl.height);
+      const physX = Math.round(ctrl.x + ctrl.width / 2);
+      const physY = Math.round(ctrl.y + ctrl.height / 2);
+      const targetDisplay = getDisplayForPhysicalPoint({ x: physX, y: physY });
+      const topLeft = physicalToNormalized(ctrl.x, ctrl.y, targetDisplay.bounds);
+      const bottomRight = physicalToNormalized(
+        ctrl.x + ctrl.width,
+        ctrl.y + ctrl.height,
+        targetDisplay.bounds,
+      );
       return {
         x: Math.round((topLeft.x + bottomRight.x) / 2),
         y: Math.round((topLeft.y + bottomRight.y) / 2),
-        physX: Math.round(ctrl.x + ctrl.width / 2),
-        physY: Math.round(ctrl.y + ctrl.height / 2),
+        physX,
+        physY,
+        displayBounds: targetDisplay.bounds,
         w: Math.max(12, bottomRight.x - topLeft.x),
         h: Math.max(12, bottomRight.y - topLeft.y),
         label: ctrl.name || query,
@@ -805,7 +933,7 @@ async function resolveUiaOrOcrTarget(
         thumbnailSize: captureSize,
       });
       signal?.throwIfAborted();
-      const source = selectPrimaryScreenSource(sources, primary.id, driver) ?? sources[0];
+      const source = selectPrimaryScreenSource(sources, primary.id, driver);
       if (!source || source.thumbnail.isEmpty()) return null;
       const { width, height } = source.thumbnail.getSize();
       const bitmap = source.thumbnail.toBitmap();
@@ -820,6 +948,7 @@ async function resolveUiaOrOcrTarget(
         return {
           x: match.x,
           y: match.y,
+          displayBounds: primary.bounds,
           w: Math.max(16, match.width),
           h: Math.max(14, match.height),
           label: match.text,
@@ -923,15 +1052,24 @@ async function dispatchLocalCommand(
       return true;
     }
     const chosen = snap.controls.slice(0, 24);
+    const firstPhys = {
+      x: Math.round(chosen[0].x + chosen[0].width / 2),
+      y: Math.round(chosen[0].y + chosen[0].height / 2),
+    };
+    const displayBounds = getDisplayForPhysicalPoint(firstPhys).bounds;
     const targets: NumberedTarget[] = chosen.map((ctrl) => {
       const physX = Math.round(ctrl.x + ctrl.width / 2);
       const physY = Math.round(ctrl.y + ctrl.height / 2);
-      const norm = physicalToNormalized(physX, physY);
-      return { control: ctrl, physX, physY, normX: norm.x, normY: norm.y };
+      const norm = physicalToNormalized(physX, physY, displayBounds);
+      return { control: ctrl, physX, physY, normX: norm.x, normY: norm.y, displayBounds };
     });
     deps.executor.setNumberedTargets(targets);
     const points = targets.map((t) => ({ x: t.normX, y: t.normY }));
-    await deps.executor.executeBatch([{ type: "numbers", points }], input);
+    const numbersAction = deps.executor.bindDisplayBounds(
+      { type: "numbers", points },
+      displayBounds,
+    );
+    await deps.executor.executeBatch([numbersAction], input);
     return true;
   }
 
@@ -958,6 +1096,7 @@ async function dispatchLocalCommand(
       },
       target.physX,
       target.physY,
+      target.displayBounds,
     );
     await deps.executor.executeBatch([{ type: "clear_annotations" }, clickAction], input);
     return true;
@@ -996,19 +1135,24 @@ async function dispatchLocalCommand(
         { type: "move", x: found.x, y: found.y, label: found.label },
         found.physX,
         found.physY,
+        found.displayBounds,
+      );
+      const annotateAction = deps.executor.bindDisplayBounds(
+        {
+          type: "annotate",
+          kind: "box",
+          x: Math.max(0, found.x - Math.round(boxW / 2)),
+          y: Math.max(0, found.y - Math.round(boxH / 2)),
+          w: boxW,
+          h: boxH,
+          text: found.label,
+        },
+        found.displayBounds,
       );
       await deps.executor.executeBatch(
         [
           moveAction,
-          {
-            type: "annotate",
-            kind: "box",
-            x: Math.max(0, found.x - Math.round(boxW / 2)),
-            y: Math.max(0, found.y - Math.round(boxH / 2)),
-            w: boxW,
-            h: boxH,
-            text: found.label,
-          },
+          annotateAction,
           { type: "done", summary: `Highlighted "${found.label}"` },
         ],
         input,
@@ -1041,19 +1185,24 @@ async function dispatchLocalCommand(
         { type: "move", x: found.x, y: found.y, label: found.label },
         found.physX,
         found.physY,
+        found.displayBounds,
+      );
+      const annotateAction = deps.executor.bindDisplayBounds(
+        {
+          type: "annotate",
+          kind: "box",
+          x: Math.max(0, found.x - Math.round(boxW / 2)),
+          y: Math.max(0, found.y - Math.round(boxH / 2)),
+          w: boxW,
+          h: boxH,
+          text: found.label,
+        },
+        found.displayBounds,
       );
       await deps.executor.executeBatch(
         [
           moveAction,
-          {
-            type: "annotate",
-            kind: "box",
-            x: Math.max(0, found.x - Math.round(boxW / 2)),
-            y: Math.max(0, found.y - Math.round(boxH / 2)),
-            w: boxW,
-            h: boxH,
-            text: found.label,
-          },
+          annotateAction,
           { type: "done", summary: `Found "${found.label}"` },
         ],
         input,
@@ -1116,6 +1265,7 @@ async function dispatchLocalCommand(
         { type: actionType, x: found.x, y: found.y, target: found.label },
         found.physX,
         found.physY,
+        found.displayBounds,
       );
       await deps.executor.executeBatch([clickAction], input);
       return true;
@@ -1169,7 +1319,7 @@ if (!hasSingleInstanceLock) {
   let driver: Win32Driver | null = null;
   let executor: ActionExecutor | null = null;
   let isQuitting = false;
-  let cleaningUp = false;
+  let cleanupPromise: Promise<void> | null = null;
   let cleanupCompleted = false;
   let commandSeq = 0;
   let localCmdAbort: AbortController | null = null;
@@ -1222,12 +1372,13 @@ if (!hasSingleInstanceLock) {
     commandSeq += 1;
     localCmdAbort?.abort(new Error(reason));
     localCmdAbort = null;
-    executor?.cancel(reason);
+    executor?.cancel(reason, { fromEmergency: true });
     executor?.clearNumberedTargets();
     windowManager?.clearOverlay();
     windowManager?.restoreBar();
+    const isPaused = reason.startsWith("Paused · ");
     updateBarStatus({
-      mode: "idle",
+      mode: isPaused ? "paused" : "idle",
       micActive: false,
       screenSharing: false,
       approval: null,
@@ -1286,32 +1437,33 @@ if (!hasSingleInstanceLock) {
     );
   };
 
-  const runCleanupAsync = async (): Promise<void> => {
-    if (cleaningUp) return;
-    cleaningUp = true;
-
-    commandSeq += 1;
-    localCmdAbort?.abort(new Error("Shutting down."));
-    localCmdAbort = null;
-    executor?.cancel("Shutting down.");
-    windowManager?.dispose();
-    try {
-      globalShortcut.unregisterAll();
-    } catch {
-      // Ignore
-    }
-    try {
-      closeUiaWorker();
-    } catch {
-      // Ignore
-    }
-    await Promise.race([
-      Promise.allSettled([
-        mcpHost?.dispose() ?? Promise.resolve(),
-        ocrEngine?.destroy() ?? Promise.resolve(),
-      ]),
-      delay(1200),
-    ]);
+  const runCleanupAsync = (): Promise<void> => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      commandSeq += 1;
+      localCmdAbort?.abort(new Error("Shutting down."));
+      localCmdAbort = null;
+      executor?.cancel("Shutting down.", { fromEmergency: true });
+      windowManager?.dispose();
+      try {
+        globalShortcut.unregisterAll();
+      } catch {
+        // Ignore
+      }
+      try {
+        closeUiaWorker();
+      } catch {
+        // Ignore
+      }
+      await Promise.race([
+        Promise.allSettled([
+          mcpHost?.dispose() ?? Promise.resolve(),
+          ocrEngine?.destroy() ?? Promise.resolve(),
+        ]),
+        delay(2300),
+      ]);
+    })();
+    return cleanupPromise;
   };
 
   app.on("second-instance", () => {
@@ -1382,8 +1534,10 @@ if (!hasSingleInstanceLock) {
         }
       },
       onDisplayChanged: () => {
-        if (executor?.isRunning()) {
+        if (executor?.isRunning() || localCmdAbort) {
           emergencyStop("Paused · Display configuration changed.");
+        } else if (windowManager?.isOverlayVisible()) {
+          windowManager.clearOverlay();
         }
       },
       onOverlayVisibilityChange: () => {
@@ -1404,7 +1558,15 @@ if (!hasSingleInstanceLock) {
       isMicActive: () => barState.micActive,
     });
 
-    windowManager.createWindows(driver, initialSettings.hotkey);
+    const hotkeyOk = windowManager.createWindows(driver, initialSettings.hotkey);
+    if (!hotkeyOk && initialSettings.hotkey !== "CommandOrControl+Space") {
+      if (windowManager.registerGlobalHotkey("CommandOrControl+Space")) {
+        keyVault.saveSettings({ hotkey: "CommandOrControl+Space" });
+        updateBarStatus({
+          statusText: `Hotkey "${initialSettings.hotkey}" unavailable; using CommandOrControl+Space.`,
+        });
+      }
+    }
     registerIpcHandlers();
   });
 
@@ -1423,7 +1585,7 @@ if (!hasSingleInstanceLock) {
 
     ipcMain.on(IPC_CHANNELS.BAR_SCREEN_FRAME, (event, jpegDataUrl: unknown) => {
       if (!isFromBarMainFrame(event)) return;
-      if (typeof jpegDataUrl !== "string" || !jpegDataUrl.startsWith("data:image/")) return;
+      if (typeof jpegDataUrl !== "string" || !SAFE_FRAME_DATA_URL_RE.test(jpegDataUrl)) return;
       latestScreenFrame = { dataUrl: jpegDataUrl, at: Date.now() };
       if (!barState.screenSharing) {
         updateBarStatus({ screenSharing: true });
@@ -1553,7 +1715,7 @@ if (!hasSingleInstanceLock) {
         if (updated.hotkey !== previous.hotkey) {
           const registered = windowManager ? windowManager.registerGlobalHotkey(updated.hotkey) : true;
           if (!registered) {
-            updated = keyVault.saveSettings({ hotkey: previous.hotkey });
+            keyVault.saveSettings(previous);
             throw new Error(`Hotkey "${String((partial as Partial<AppSettings>).hotkey)}" could not be registered; kept "${previous.hotkey}".`);
           }
         }

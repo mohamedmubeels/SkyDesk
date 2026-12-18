@@ -388,6 +388,24 @@ export function BarApp() {
 
   const liveStatusText = useMemo(() => modeAnnouncement(status), [status]);
   const replyNodes = useMemo(() => (showReply ? renderReplyNodes(replyText) : null), [showReply, replyText]);
+  const [availHeightPx, setAvailHeightPx] = useState<number>(() => {
+    const avail = typeof window !== "undefined" ? window.screen?.availHeight : 900;
+    return Number.isFinite(avail) && avail > 320 ? avail : 900;
+  });
+  useEffect(() => {
+    const updateAvail = () => {
+      const avail = window.screen?.availHeight;
+      if (Number.isFinite(avail) && avail > 320) {
+        setAvailHeightPx((prev) => (prev !== avail ? avail : prev));
+      }
+    };
+    window.addEventListener("resize", updateAvail);
+    return () => window.removeEventListener("resize", updateAvail);
+  }, []);
+  const maxSheetHeightPx = useMemo(
+    () => Math.max(220, Math.min(460, availHeightPx - 110)),
+    [availHeightPx],
+  );
 
   // Reset reply dismissal when a new non-empty reply arrives
   const prevReplyRef = useRef<string>("");
@@ -1369,6 +1387,7 @@ export function BarApp() {
         ref={barRef}
         className={barClasses}
         aria-label="SkyDesk command bar"
+        style={{ ["--skydesk-max-sheet-h" as string]: `${maxSheetHeightPx}px` }}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
         onFocusCapture={(e) => {

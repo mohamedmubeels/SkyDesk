@@ -196,6 +196,39 @@ public sealed class SkyActiveWindow {
     return null;
   }
 
+  public static SkyControl FocusedControl(int selfPid, out string outWindow, out string outTitle) {
+    outWindow = "";
+    outTitle = "";
+    InitDpi();
+    var fg = GetForegroundWindow();
+    if (fg == IntPtr.Zero) return null;
+    int fgPid;
+    GetWindowThreadProcessId(fg, out fgPid);
+    if (fgPid <= 0 || fgPid == selfPid) return null;
+
+    var rootEl = AutomationElement.FromHandle(fg);
+    outTitle = rootEl != null ? (rootEl.Current.Name ?? "") : "";
+    outWindow = rootEl != null ? Identity(rootEl, fgPid + ":" + fg) : (fgPid + ":" + fg);
+
+    var el = AutomationElement.FocusedElement;
+    if (el == null) return null;
+    var cur = el.Current;
+    if (cur.ProcessId == selfPid || !cur.IsEnabled) return null;
+    var box = cur.BoundingRectangle;
+    var hasBox = ValidRect(box);
+    var role = Role(cur.ControlType) ?? "control";
+    return new SkyControl {
+      id = Identity(el, cur.ProcessId.ToString()),
+      role = role,
+      name = cur.Name ?? "",
+      isPassword = cur.IsPassword,
+      x = hasBox ? box.X : 0,
+      y = hasBox ? box.Y : 0,
+      width = hasBox ? box.Width : 0,
+      height = hasBox ? box.Height : 0
+    };
+  }
+
   public SkyControl Probe(int x, int y) {
     string _w, _t;
     return ProbePoint(x, y, self, out _w, out _t);
@@ -244,6 +277,16 @@ while (($line = [Console]::ReadLine()) -ne $null) {
       $res.ok = -not [string]::IsNullOrEmpty($pWin)
       $res.window = $pWin
       $res.title = $pTitle
+      if ($hit -ne $null) { $res.controls.Add($hit) }
+      $writer.WriteLine((ConvertTo-Json -InputObject $res -Depth 4 -Compress))
+    } elseif ($req.op -eq 'focused') {
+      $fWin = ''
+      $fTitle = ''
+      $hit = [SkyActiveWindow]::FocusedControl([int]$req.self, [ref]$fWin, [ref]$fTitle)
+      $res = [SkyUiaResult]::new()
+      $res.ok = -not [string]::IsNullOrEmpty($fWin)
+      $res.window = $fWin
+      $res.title = $fTitle
       if ($hit -ne $null) { $res.controls.Add($hit) }
       $writer.WriteLine((ConvertTo-Json -InputObject $res -Depth 4 -Compress))
     } else {
@@ -492,6 +535,26 @@ export async function probeControlAtPoint(
   }>({ op: "probe", self: selfPid, x: Math.round(screenX), y: Math.round(screenY) }, timeoutMs);
   if (!res?.ok) {
     return { ok: false, error: res?.error ?? "UIA probe unavailable" };
+  }
+  return {
+    ok: true,
+    window: res.window,
+    control: res.controls?.[0],
+  };
+}
+
+export async function probeFocusedControl(
+  selfPid = process.pid,
+  timeoutMs = 2500,
+): Promise<UiaProbeResult> {
+  const res = await worker.request<{
+    ok?: boolean;
+    window?: string;
+    controls?: UiaControl[];
+    error?: string;
+  }>({ op: "focused", self: selfPid }, timeoutMs);
+  if (!res?.ok) {
+    return { ok: false, error: res?.error ?? "Focused UIA probe unavailable" };
   }
   return {
     ok: true,

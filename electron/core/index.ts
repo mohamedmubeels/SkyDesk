@@ -28,6 +28,7 @@ export {
   findControlAtPoint,
   findControlByName,
   probeControlAtPoint,
+  probeFocusedControl,
   snapshotActiveWindow,
   type UiaControl,
   type UiaProbeResult,

@@ -17,8 +17,8 @@ import { IPC_CHANNELS } from "../shared/ipc";
 import type { BarStatusPayload, OverlayEvent } from "../shared/types";
 import type { ActiveWindowInfo, Win32Driver } from "../core/win32-driver";
 
-export const BAR_DEFAULT_WIDTH = 260;
-export const BAR_DEFAULT_HEIGHT = 56;
+export const BAR_DEFAULT_WIDTH = 268;
+export const BAR_DEFAULT_HEIGHT = 58;
 const BAR_MIN_WIDTH = 220;
 const BAR_MAX_WIDTH = 720;
 const BAR_MIN_HEIGHT = 48;
@@ -129,14 +129,16 @@ export class WindowManager {
     this.syncOverlayBounds();
     if (this.barWindow && !this.barWindow.isDestroyed()) {
       const current = this.barWindow.getBounds();
-      this.resizeBar(current.width, current.height);
+      // Reset lastBarBounds so OS display scaling/relocation isn't mistaken for an intentional drag.
+      this.lastBarBounds = null;
+      this.resizeBar(current.width, current.height, { skipDragDetect: true });
     }
     this.callbacks.onDisplayChanged?.();
   };
 
   constructor(private readonly callbacks: WindowManagerCallbacks) {}
 
-  createWindows(driver: Win32Driver | null, initialHotkey = "CommandOrControl+Space"): void {
+  createWindows(driver: Win32Driver | null, initialHotkey = "CommandOrControl+Space"): boolean {
     this.driver = driver;
     const primary = screen.getPrimaryDisplay();
 
@@ -144,9 +146,10 @@ export class WindowManager {
     this.createBarWindow(primary);
     this.registerMediaHandlers();
     this.createTray();
-    this.registerGlobalHotkey(initialHotkey, () => this.callbacks.onToggleListening());
+    const hotkeyRegistered = this.registerGlobalHotkey(initialHotkey, () => this.callbacks.onToggleListening());
     this.trackLastExternalWindow(driver);
     this.attachDisplayListeners();
+    return hotkeyRegistered;
   }
 
   private createOverlayWindow(primary: Display): void {
@@ -244,13 +247,20 @@ export class WindowManager {
       }
     });
 
+    let barReadyEmitted = false;
+    const emitBarReady = () => {
+      if (barReadyEmitted) return;
+      barReadyEmitted = true;
+      this.callbacks.onBarReady?.();
+    };
+
     bar.once("ready-to-show", () => {
       this.showBar(true);
-      this.callbacks.onBarReady?.();
+      emitBarReady();
     });
 
     bar.webContents.on("did-finish-load", () => {
-      this.callbacks.onBarReady?.();
+      emitBarReady();
     });
 
     bar.on("closed", () => {
@@ -395,7 +405,7 @@ export class WindowManager {
     return this.overlayWindow;
   }
 
-  resizeBar(width: number, height: number): void {
+  resizeBar(width: number, height: number, options: { skipDragDetect?: boolean } = {}): void {
     if (!this.barWindow || this.barWindow.isDestroyed()) return;
     if (!Number.isFinite(width) || !Number.isFinite(height)) return;
 
@@ -404,9 +414,10 @@ export class WindowManager {
 
     // Detect intentional user drag (>2px tolerance for fractional DPI rounding) to update the horizontal anchor.
     if (
-      !this.lastBarBounds ||
-      Math.abs(current.x - this.lastBarBounds.x) > 2 ||
-      Math.abs(current.y - this.lastBarBounds.y) > 2
+      !options.skipDragDetect &&
+      this.lastBarBounds &&
+      (Math.abs(current.x - this.lastBarBounds.x) > 2 ||
+        Math.abs(current.y - this.lastBarBounds.y) > 2)
     ) {
       this.anchorCenterX = current.x + current.width / 2;
       this.anchorTopY = current.y;
@@ -558,9 +569,34 @@ export class WindowManager {
     this.barWindow.webContents.send(IPC_CHANNELS.BAR_REQUEST_FRAME);
   }
 
-  private syncOverlayBounds(): void {
+  private clearOverlayTimers(): void {
+    if (this.overlayAutoClearTimer) {
+      clearTimeout(this.overlayAutoClearTimer);
+      this.overlayAutoClearTimer = null;
+    }
+    if (this.overlayHideTimer) {
+      clearTimeout(this.overlayHideTimer);
+      this.overlayHideTimer = null;
+    }
+  }
+
+  private overlayDisplayBounds: Rectangle | null = null;
+
+  private syncOverlayBounds(targetBounds?: Rectangle): void {
     if (!this.overlayWindow || this.overlayWindow.isDestroyed()) return;
-    const bounds = screen.getPrimaryDisplay().bounds;
+    let bounds: Rectangle;
+    if (targetBounds) {
+      bounds = targetBounds;
+    } else if (this.overlayDisplayBounds) {
+      const center = {
+        x: Math.round(this.overlayDisplayBounds.x + this.overlayDisplayBounds.width / 2),
+        y: Math.round(this.overlayDisplayBounds.y + this.overlayDisplayBounds.height / 2),
+      };
+      bounds = screen.getDisplayNearestPoint(center).bounds;
+    } else {
+      bounds = screen.getPrimaryDisplay().bounds;
+    }
+    this.overlayDisplayBounds = bounds;
     const current = this.overlayWindow.getBounds();
     if (
       current.x !== bounds.x ||
@@ -572,7 +608,10 @@ export class WindowManager {
     }
   }
 
-  sendOverlayEvent(event: OverlayEvent, options: { autoClearMs?: number } = {}): void {
+  sendOverlayEvent(
+    event: OverlayEvent,
+    options: { autoClearMs?: number; displayBounds?: Rectangle } = {},
+  ): void {
     const overlay = this.overlayWindow;
     if (!overlay || overlay.isDestroyed()) return;
 
@@ -581,17 +620,22 @@ export class WindowManager {
       return;
     }
 
+    if (event.type === "cursor-hide") {
+      if (overlay.isVisible()) {
+        overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
+      }
+      return;
+    }
+
     if (this.overlayHideTimer) {
       clearTimeout(this.overlayHideTimer);
       this.overlayHideTimer = null;
     }
 
-    if (event.type !== "cursor-hide") {
-      this.syncOverlayBounds();
-      if (!overlay.isVisible()) {
-        overlay.showInactive();
-        this.callbacks.onOverlayVisibilityChange?.();
-      }
+    this.syncOverlayBounds(options.displayBounds);
+    if (!overlay.isVisible()) {
+      overlay.showInactive();
+      this.callbacks.onOverlayVisibilityChange?.();
     }
 
     overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
@@ -623,14 +667,8 @@ export class WindowManager {
   }
 
   clearOverlay(): void {
-    if (this.overlayAutoClearTimer) {
-      clearTimeout(this.overlayAutoClearTimer);
-      this.overlayAutoClearTimer = null;
-    }
-    if (this.overlayHideTimer) {
-      clearTimeout(this.overlayHideTimer);
-      this.overlayHideTimer = null;
-    }
+    this.clearOverlayTimers();
+    this.overlayDisplayBounds = null;
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
       const wasVisible = this.overlayWindow.isVisible();
       this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
@@ -749,14 +787,7 @@ export class WindowManager {
       clearInterval(this.externalWatchTimer);
       this.externalWatchTimer = null;
     }
-    if (this.overlayAutoClearTimer) {
-      clearTimeout(this.overlayAutoClearTimer);
-      this.overlayAutoClearTimer = null;
-    }
-    if (this.overlayHideTimer) {
-      clearTimeout(this.overlayHideTimer);
-      this.overlayHideTimer = null;
-    }
+    this.clearOverlayTimers();
     this.disarmDoubleEscape();
     if (this.registeredHotkey) {
       try {

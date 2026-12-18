@@ -152,3 +152,30 @@ test("policy blocks split typing evasion, quoted/abbreviated shell commands, and
   );
   assert.equal(gappedSplitEvasion.requiresApproval, true);
 });
+
+test("policy blocks PowerShell/cmd abbreviations and keystroke-gapped split commands", () => {
+  for (const dangerous of [
+    "del /f /q C:\\temp\\secret.txt",
+    "ri C:\\temp\\dir -Recurse -Force",
+    "Remove-Item -Path C:\\temp -Recurse",
+    'powershell -NoProfile -File "C:\\temp\\payload.ps1"',
+    'cmd /q /c "rd /s /q C:\\temp"',
+  ]) {
+    const risk = assessActionRisk({ type: "type", text: dangerous }, { task: "run cleanup" });
+    assert.equal(risk.requiresApproval, true, `Expected approval gate for: ${dangerous}`);
+  }
+
+  const keyGappedSplit = assessActionRisk(
+    { type: "type", text: "C:\\temp" },
+    {
+      task: "run cleanup",
+      history: [
+        { action: { type: "type", text: "del" }, ok: true, timestamp: 1 },
+        { action: { type: "key", keys: "space" }, ok: true, timestamp: 2 },
+        { action: { type: "type", text: "/f" }, ok: true, timestamp: 3 },
+        { action: { type: "key", keys: "space" }, ok: true, timestamp: 4 },
+      ],
+    },
+  );
+  assert.equal(keyGappedSplit.requiresApproval, true);
+});

@@ -447,7 +447,7 @@ progress.status-spinner:indeterminate::-webkit-progress-value {
 .sheet-drawer {
   border-top: 1px solid var(--color-line);
   padding: 10px 14px 14px;
-  max-height: min(460px, calc(100vh - 76px));
+  max-height: min(460px, var(--skydesk-max-sheet-h, 460px));
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-app-region: no-drag;

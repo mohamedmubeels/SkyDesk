@@ -15,8 +15,12 @@ interface ViewportSize {
 interface CursorState {
   visible: boolean;
   active: boolean;
-  x: number;
-  y: number;
+  normX: number;
+  normY: number;
+  px?: number;
+  py?: number;
+  screenWidth?: number;
+  screenHeight?: number;
   label: string;
 }
 
@@ -301,16 +305,13 @@ export function OverlayApp() {
   const [cursor, setCursor] = useState<CursorState>({
     visible: false,
     active: false,
-    x: 0,
-    y: 0,
+    normX: 0,
+    normY: 0,
     label: "",
   });
   const [halos, setHalos] = useState<HaloItem[]>([]);
   const [marks, setMarks] = useState<MarkItem[]>([]);
   const [numbers, setNumbers] = useState<NumberBadgeItem[]>([]);
-
-  const viewportRef = useRef<ViewportSize>(viewport);
-  viewportRef.current = viewport;
 
   const nextIdRef = useRef(1);
   const cursorActiveTimerRef = useRef<number | null>(null);
@@ -320,9 +321,7 @@ export function OverlayApp() {
 
   useEffect(() => {
     const onResize = () => {
-      const next = { width: window.innerWidth, height: window.innerHeight };
-      viewportRef.current = next;
-      setViewport(next);
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
     window.addEventListener("resize", onResize);
 
@@ -347,7 +346,6 @@ export function OverlayApp() {
 
     const handleEvent = (ev: OverlayEvent) => {
       if (!ev || typeof ev !== "object") return;
-      const { width: vw, height: vh } = viewportRef.current;
 
       switch (ev.type) {
         case "cursor": {
@@ -363,10 +361,6 @@ export function OverlayApp() {
             Number.isFinite(ev.y);
           if (!hasPixels && !hasNorm) return;
 
-          const pt = hasPixels
-            ? desktopToViewport(ev.px as number, ev.py as number, ev.screenWidth, ev.screenHeight, vw, vh)
-            : normToViewport(ev.x, ev.y, vw, vh);
-
           setCursor((prev) => {
             const nextLabel =
               typeof ev.label === "string"
@@ -377,8 +371,18 @@ export function OverlayApp() {
             return {
               visible: true,
               active: true,
-              x: pt.x,
-              y: pt.y,
+              normX: hasNorm ? ev.x : 0,
+              normY: hasNorm ? ev.y : 0,
+              px: hasPixels ? (ev.px as number) : undefined,
+              py: hasPixels ? (ev.py as number) : undefined,
+              screenWidth:
+                typeof ev.screenWidth === "number" && Number.isFinite(ev.screenWidth)
+                  ? ev.screenWidth
+                  : undefined,
+              screenHeight:
+                typeof ev.screenHeight === "number" && Number.isFinite(ev.screenHeight)
+                  ? ev.screenHeight
+                  : undefined,
               label: nextLabel,
             };
           });
@@ -497,8 +501,19 @@ export function OverlayApp() {
     };
   }, []);
 
-  const flipTagX = cursor.x > viewport.width - 210;
-  const flipTagY = cursor.y > viewport.height - 76;
+  const cursorPt =
+    cursor.px !== undefined && cursor.py !== undefined
+      ? desktopToViewport(
+          cursor.px,
+          cursor.py,
+          cursor.screenWidth,
+          cursor.screenHeight,
+          viewport.width,
+          viewport.height,
+        )
+      : normToViewport(cursor.normX, cursor.normY, viewport.width, viewport.height);
+  const flipTagX = cursorPt.x > viewport.width - 210;
+  const flipTagY = cursorPt.y > viewport.height - 76;
 
   return (
     <main className="overlay-root" aria-hidden="true">
@@ -550,7 +565,7 @@ export function OverlayApp() {
       <div
         className={`agent-cursor${cursor.active ? " is-active" : ""}`}
         hidden={!cursor.visible}
-        style={{ transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0)` }}
+        style={{ transform: `translate3d(${cursorPt.x}px, ${cursorPt.y}px, 0)` }}
       >
         <svg
           className="agent-cursor-arrow"
