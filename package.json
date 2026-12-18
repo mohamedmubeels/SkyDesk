@@ -76,6 +76,7 @@
       "node_modules/comlink/**"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",

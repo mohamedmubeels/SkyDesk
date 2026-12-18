@@ -43,6 +43,7 @@ import type {
   PluginStatus,
 } from "./shared/types";
 import { WindowManager, selectPrimaryScreenSource } from "./windows/window-manager";
+import { LiveAgentController, type AgentNumberedControl } from "./core/live-agent";
 
 const APP_USER_MODEL_ID = "com.skydesk.windows";
 const MAX_ACTION_HISTORY = 40;
@@ -79,8 +80,12 @@ function resolvePluginsManifestPath(): string {
   return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
 }
 
-function normalizedToDisplayDip(nx: number, ny: number): { x: number; y: number } {
-  const { bounds } = screen.getPrimaryDisplay();
+function normalizedToDisplayDip(
+  nx: number,
+  ny: number,
+  displayBounds?: Electron.Rectangle,
+): { x: number; y: number } {
+  const bounds = displayBounds ?? screen.getPrimaryDisplay().bounds;
   const cx = clampNorm(nx);
   const cy = clampNorm(ny);
   return {
@@ -89,8 +94,12 @@ function normalizedToDisplayDip(nx: number, ny: number): { x: number; y: number 
   };
 }
 
-function normalizedToPhysical(nx: number, ny: number): { x: number; y: number } {
-  const dip = normalizedToDisplayDip(nx, ny);
+function normalizedToPhysical(
+  nx: number,
+  ny: number,
+  displayBounds?: Electron.Rectangle,
+): { x: number; y: number } {
+  const dip = normalizedToDisplayDip(nx, ny, displayBounds);
   if (process.platform === "win32") {
     return screen.dipToScreenPoint(dip);
   }
@@ -297,11 +306,12 @@ export class ActionExecutor {
         displayBounds: bound.displayBounds,
       };
     }
-    const primary = screen.getPrimaryDisplay().bounds;
+    const boundDisplay = this.actionDisplayBounds.get(action);
+    const displayBounds = boundDisplay ?? screen.getPrimaryDisplay().bounds;
     return {
-      phys: normalizedToPhysical(nx, ny),
-      dip: normalizedToDisplayDip(nx, ny),
-      displayBounds: primary,
+      phys: normalizedToPhysical(nx, ny, displayBounds),
+      dip: normalizedToDisplayDip(nx, ny, displayBounds),
+      displayBounds,
     };
   }
 
@@ -331,8 +341,8 @@ export class ActionExecutor {
     }
   }
 
-  async cancelAndWait(reason = "Stopped."): Promise<void> {
-    this.cancel(reason);
+  async cancelAndWait(reason = "Stopped.", options?: { fromEmergency?: boolean }): Promise<void> {
+    this.cancel(reason, options);
     const current = this.activeRun;
     if (current) {
       await current.catch(() => {});
@@ -342,14 +352,25 @@ export class ActionExecutor {
   executeBatch(
     actions: DesktopAction[],
     task: string,
+    externalSignal?: AbortSignal,
   ): Promise<{ ok: boolean; summary: string }> {
+    if (externalSignal?.aborted) {
+      return Promise.reject(new ActionCancelledError("Cancelled."));
+    }
     if (this.activeAbort) {
       return Promise.reject(new Error("SkyDesk is already running another action."));
     }
 
     const controller = new AbortController();
     this.activeAbort = controller;
-    const run = this.runBatchInternal(actions, task, controller);
+    const onExternalAbort = () => {
+      this.cancel("Cancelled.");
+    };
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+
+    const run = this.runBatchInternal(actions, task, controller).finally(() => {
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    });
     this.activeRun = run;
     return run;
   }
@@ -545,7 +566,6 @@ export class ActionExecutor {
 
     if (
       driver &&
-      settings.enabledPlugins["win32-uia"] !== false &&
       (action.type === "click" ||
         action.type === "double_click" ||
         action.type === "right_click" ||
@@ -575,8 +595,8 @@ export class ActionExecutor {
       if (externalHwnd !== null && this.lastClickedHwnd !== null && externalHwnd === this.lastClickedHwnd) {
         isPasswordField = this.lastClickedIsPassword;
       }
-      if (!isPasswordField && settings.enabledPlugins["win32-uia"] !== false) {
-        const focused = await probeFocusedControl(process.pid, 1500).catch(() => ({
+      if (!isPasswordField) {
+        const focused = await probeFocusedControl(process.pid, 2800).catch(() => ({
           ok: false as const,
         }));
         signal.throwIfAborted();
@@ -962,6 +982,75 @@ async function resolveUiaOrOcrTarget(
   return null;
 }
 
+async function inspectExternalWindowControls(deps: {
+  windowManager: WindowManager;
+  driver: Win32Driver | null;
+  settings: AppSettings;
+  signal?: AbortSignal;
+}): Promise<{
+  title: string;
+  controls: AgentNumberedControl[];
+  chosen: UiaControl[];
+  displayBounds: Electron.Rectangle;
+} | null> {
+  if (!deps.driver || deps.settings.enabledPlugins["win32-uia"] === false) {
+    return null;
+  }
+  deps.windowManager.releaseFocusToExternalWindow(deps.driver);
+  await delay(55, undefined, { signal: deps.signal });
+  const snap = await snapshotActiveWindow(process.pid, 2500).catch(() => null);
+  deps.signal?.throwIfAborted();
+  if (!snap || snap.controls.length === 0) {
+    return {
+      title: snap?.title ?? "",
+      controls: [],
+      chosen: [],
+      displayBounds: screen.getPrimaryDisplay().bounds,
+    };
+  }
+  const chosen = snap.controls.slice(0, 24);
+  const firstPhys = {
+    x: Math.round(chosen[0].x + chosen[0].width / 2),
+    y: Math.round(chosen[0].y + chosen[0].height / 2),
+  };
+  const displayBounds = getDisplayForPhysicalPoint(firstPhys).bounds;
+  const controls: AgentNumberedControl[] = chosen.map((ctrl, idx) => {
+    const physX = Math.round(ctrl.x + ctrl.width / 2);
+    const physY = Math.round(ctrl.y + ctrl.height / 2);
+    const norm = physicalToNormalized(physX, physY, displayBounds);
+    return {
+      n: idx + 1,
+      name: ctrl.name || ctrl.role || `Control ${idx + 1}`,
+      controlType: ctrl.role,
+      x: norm.x,
+      y: norm.y,
+    };
+  });
+  return { title: snap.title, controls, chosen, displayBounds };
+}
+
+async function capturePrimaryScreenDataUrl(
+  driver: Win32Driver | null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const primary = screen.getPrimaryDisplay();
+  const scale = primary.scaleFactor || 1;
+  const rawW = Math.max(1, Math.round(primary.size.width * scale));
+  const rawH = Math.max(1, Math.round(primary.size.height * scale));
+  const maxEdgeScale = Math.min(1, 1280 / Math.max(rawW, rawH));
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: {
+      width: Math.max(1, Math.floor(rawW * maxEdgeScale)),
+      height: Math.max(1, Math.floor(rawH * maxEdgeScale)),
+    },
+  });
+  signal?.throwIfAborted();
+  const source = selectPrimaryScreenSource(sources, primary.id, driver);
+  if (!source || source.thumbnail.isEmpty()) return null;
+  return `data:image/jpeg;base64,${source.thumbnail.toJPEG(78).toString("base64")}`;
+}
+
 async function dispatchLocalCommand(
   rawInput: string,
   deps: {
@@ -1029,7 +1118,13 @@ async function dispatchLocalCommand(
   }
 
   if (/^(?:show\s+)?numbers$/i.test(lower)) {
-    if (!deps.driver || settings.enabledPlugins["win32-uia"] === false) {
+    const inspected = await inspectExternalWindowControls({
+      windowManager: deps.windowManager,
+      driver: deps.driver,
+      settings,
+      signal: deps.signal,
+    });
+    if (!inspected) {
       deps.onUpdateStatus({
         mode: "error",
         transcript: input,
@@ -1038,11 +1133,7 @@ async function dispatchLocalCommand(
       });
       return true;
     }
-    deps.windowManager.releaseFocusToExternalWindow(deps.driver);
-    await delay(55, undefined, { signal: deps.signal });
-    const snap = await snapshotActiveWindow(process.pid, 2500).catch(() => null);
-    deps.signal?.throwIfAborted();
-    if (!snap || snap.controls.length === 0) {
+    if (inspected.chosen.length === 0) {
       deps.onUpdateStatus({
         mode: "done",
         transcript: input,
@@ -1051,12 +1142,7 @@ async function dispatchLocalCommand(
       });
       return true;
     }
-    const chosen = snap.controls.slice(0, 24);
-    const firstPhys = {
-      x: Math.round(chosen[0].x + chosen[0].width / 2),
-      y: Math.round(chosen[0].y + chosen[0].height / 2),
-    };
-    const displayBounds = getDisplayForPhysicalPoint(firstPhys).bounds;
+    const { chosen, displayBounds } = inspected;
     const targets: NumberedTarget[] = chosen.map((ctrl) => {
       const physX = Math.round(ctrl.x + ctrl.width / 2);
       const physY = Math.round(ctrl.y + ctrl.height / 2);
@@ -1086,7 +1172,6 @@ async function dispatchLocalCommand(
       });
       return true;
     }
-    deps.executor.clearNumberedTargets();
     const clickAction = deps.executor.bindExactPoint(
       {
         type: "click",
@@ -1098,7 +1183,14 @@ async function dispatchLocalCommand(
       target.physY,
       target.displayBounds,
     );
-    await deps.executor.executeBatch([{ type: "clear_annotations" }, clickAction], input);
+    const res = await deps.executor.executeBatch(
+      [clickAction, { type: "clear_annotations" }],
+      input,
+      deps.signal,
+    );
+    if (res.ok) {
+      deps.executor.clearNumberedTargets();
+    }
     return true;
   }
 
@@ -1318,6 +1410,7 @@ if (!hasSingleInstanceLock) {
   let ocrEngine: LocalOcrEngine | null = null;
   let driver: Win32Driver | null = null;
   let executor: ActionExecutor | null = null;
+  let liveAgent: LiveAgentController | null = null;
   let isQuitting = false;
   let cleanupPromise: Promise<void> | null = null;
   let cleanupCompleted = false;
@@ -1325,6 +1418,7 @@ if (!hasSingleInstanceLock) {
   let localCmdAbort: AbortController | null = null;
   let activeCommandRun: Promise<void> | null = null;
   let latestScreenFrame: { dataUrl: string; at: number } | null = null;
+  const screenFrameWaiters: Array<(dataUrl: string) => void> = [];
 
   const barState: BarStatusPayload = {
     mode: "idle",
@@ -1372,6 +1466,7 @@ if (!hasSingleInstanceLock) {
     commandSeq += 1;
     localCmdAbort?.abort(new Error(reason));
     localCmdAbort = null;
+    liveAgent?.stopVoiceSession({ fromEmergency: true });
     executor?.cancel(reason, { fromEmergency: true });
     executor?.clearNumberedTargets();
     windowManager?.clearOverlay();
@@ -1402,7 +1497,18 @@ if (!hasSingleInstanceLock) {
         statusText: executor?.isRunning() ? barState.statusText : "Listening · Speak or type a command",
         reply: "",
       });
+      void liveAgent?.startVoiceSession().catch((err) => {
+        const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
+        updateBarStatus({
+          micActive: false,
+          screenSharing: false,
+          mode: "error",
+          statusText: msg,
+          reply: msg,
+        });
+      });
     } else if (errorReason && errorReason.trim()) {
+      liveAgent?.stopVoiceSession();
       updateBarStatus({
         micActive: false,
         screenSharing: false,
@@ -1410,6 +1516,7 @@ if (!hasSingleInstanceLock) {
         statusText: scrubSecrets(errorReason.trim()),
       });
     } else {
+      liveAgent?.stopVoiceSession();
       updateBarStatus({
         micActive: false,
         screenSharing: false,
@@ -1443,6 +1550,7 @@ if (!hasSingleInstanceLock) {
       commandSeq += 1;
       localCmdAbort?.abort(new Error("Shutting down."));
       localCmdAbort = null;
+      liveAgent?.dispose();
       executor?.cancel("Shutting down.", { fromEmergency: true });
       windowManager?.dispose();
       try {
@@ -1558,6 +1666,97 @@ if (!hasSingleInstanceLock) {
       isMicActive: () => barState.micActive,
     });
 
+    const captureScreenFrameForAgent = async (signal?: AbortSignal): Promise<string | null> => {
+      if (latestScreenFrame && Date.now() - latestScreenFrame.at < 900) {
+        return latestScreenFrame.dataUrl;
+      }
+      if (windowManager) {
+        const waited = await new Promise<string | null>((resolve) => {
+          let settled = false;
+          const finish = (val: string | null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            const idx = screenFrameWaiters.indexOf(onFrame);
+            if (idx >= 0) screenFrameWaiters.splice(idx, 1);
+            signal?.removeEventListener("abort", onAbort);
+            resolve(val);
+          };
+          const onFrame = (url: string) => finish(url);
+          const onAbort = () => finish(null);
+          const timer = setTimeout(() => finish(null), 500);
+          screenFrameWaiters.push(onFrame);
+          signal?.addEventListener("abort", onAbort, { once: true });
+          windowManager?.sendBarRequestFrame();
+        });
+        if (waited) return waited;
+      }
+      signal?.throwIfAborted();
+      return await capturePrimaryScreenDataUrl(driver, signal).catch(() => null);
+    };
+
+    liveAgent = new LiveAgentController({
+      keyVault,
+      mcpHost,
+      executor,
+      windowManager,
+      onUpdateStatus: updateBarStatus,
+      isPauseBlocked: () => barState.mode === "waiting_approval" || Boolean(executor?.isRunning()),
+      captureScreenFrame: captureScreenFrameForAgent,
+      resolveTarget: (query, signal) =>
+        resolveUiaOrOcrTarget(query, {
+          windowManager: windowManager!,
+          driver,
+          ocrEngine: ocrEngine!,
+          settings: keyVault!.loadSettings(),
+          signal,
+        }),
+      inspectActiveWindow: async (signal) => {
+        const inspected = await inspectExternalWindowControls({
+          windowManager: windowManager!,
+          driver,
+          settings: keyVault!.loadSettings(),
+          signal,
+        });
+        return {
+          title: inspected?.title ?? "",
+          controls: inspected?.controls ?? [],
+          displayBounds: inspected?.displayBounds,
+        };
+      },
+      showNumberedControls: async (taskLabel, signal) => {
+        const inspected = await inspectExternalWindowControls({
+          windowManager: windowManager!,
+          driver,
+          settings: keyVault!.loadSettings(),
+          signal,
+        });
+        if (!inspected) {
+          return { ok: false, summary: "Windows UI Automation is unavailable.", controls: [] };
+        }
+        if (inspected.chosen.length === 0) {
+          return {
+            ok: true,
+            summary: "No interactive controls found in active window.",
+            controls: [],
+            displayBounds: inspected.displayBounds,
+          };
+        }
+        const { chosen, displayBounds, controls } = inspected;
+        const targets: NumberedTarget[] = chosen.map((ctrl) => {
+          const physX = Math.round(ctrl.x + ctrl.width / 2);
+          const physY = Math.round(ctrl.y + ctrl.height / 2);
+          const norm = physicalToNormalized(physX, physY, displayBounds);
+          return { control: ctrl, physX, physY, normX: norm.x, normY: norm.y, displayBounds };
+        });
+        executor!.setNumberedTargets(targets);
+        const points = targets.map((t) => ({ x: t.normX, y: t.normY }));
+        const numbersAction = executor!.bindDisplayBounds({ type: "numbers", points }, displayBounds);
+        const res = await executor!.executeBatch([numbersAction], taskLabel, signal);
+        return { ok: res.ok, summary: res.summary, controls, displayBounds };
+      },
+    });
+
     const hotkeyOk = windowManager.createWindows(driver, initialSettings.hotkey);
     if (!hotkeyOk && initialSettings.hotkey !== "CommandOrControl+Space") {
       if (windowManager.registerGlobalHotkey("CommandOrControl+Space")) {
@@ -1580,18 +1779,21 @@ if (!hasSingleInstanceLock) {
     ipcMain.on(IPC_CHANNELS.BAR_AUDIO_CHUNK, (event, pcm16Base64: unknown) => {
       if (!isFromBarMainFrame(event)) return;
       if (typeof pcm16Base64 !== "string" || pcm16Base64.length === 0) return;
-      // Phase 3 live audio session hook consumes incoming PCM16 frames here.
+      liveAgent?.onBarAudioChunk(pcm16Base64);
     });
 
     ipcMain.on(IPC_CHANNELS.BAR_SCREEN_FRAME, (event, jpegDataUrl: unknown) => {
       if (!isFromBarMainFrame(event)) return;
       if (typeof jpegDataUrl !== "string" || !SAFE_FRAME_DATA_URL_RE.test(jpegDataUrl)) return;
       latestScreenFrame = { dataUrl: jpegDataUrl, at: Date.now() };
+      if (screenFrameWaiters.length > 0) {
+        const waiters = screenFrameWaiters.splice(0, screenFrameWaiters.length);
+        for (const resolveWaiter of waiters) resolveWaiter(jpegDataUrl);
+      }
       if (!barState.screenSharing) {
         updateBarStatus({ screenSharing: true });
       }
-      // Keep latest frame timestamp referenced for diagnostics/Phase 3 streaming.
-      void latestScreenFrame.at;
+      liveAgent?.onBarScreenFrame(jpegDataUrl);
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_COMMAND, async (event, text: unknown) => {
@@ -1610,6 +1812,9 @@ if (!hasSingleInstanceLock) {
       if (activeCommandRun) {
         await activeCommandRun.catch(() => {});
       }
+      if (mcpHost) {
+        await mcpHost.waitUntilReady().catch(() => {});
+      }
       if (seq !== commandSeq || cmdAbort.signal.aborted) return;
 
       const run = (async () => {
@@ -1626,25 +1831,16 @@ if (!hasSingleInstanceLock) {
           if (seq !== commandSeq || cmdAbort.signal.aborted) return;
 
           if (!handledLocally) {
-            const settings = keyVault.loadSettings();
-            const hasCloudKey =
-              (settings.provider === "gemini-live" && Boolean(settings.hasGeminiKey)) ||
-              (settings.provider === "openai-realtime" && Boolean(settings.hasOpenaiKey)) ||
-              (settings.provider === "openrouter-live" && Boolean(settings.hasOpenrouterKey));
-
-            const message =
-              settings.provider === "offline"
-                ? 'Offline mode handles local commands: "open calculator", "open notepad", "open settings", "highlight center", "scroll down", "show numbers", "find <text>", "type <text>", "press <keys>", or "clear".'
-                : hasCloudKey || settings.provider === "ollama"
-                  ? 'Local command executor is active. Try "open calculator", "highlight center", "scroll down", "show numbers", "find <text>", or "clear" (live AI streaming connects in Phase 3).'
-                  : `No API key saved for ${settings.provider}. Add one in Settings, or try a local command like "open calculator", "highlight center", "scroll down", or "clear".`;
-
-            updateBarStatus({
-              mode: "done",
-              transcript: trimmed,
-              reply: message,
-              statusText: "Ready",
-            });
+            if (liveAgent) {
+              await liveAgent.handleUserCommand(trimmed, cmdAbort.signal);
+            } else {
+              updateBarStatus({
+                mode: "error",
+                transcript: trimmed,
+                reply: "Live agent is not initialized.",
+                statusText: "Not ready",
+              });
+            }
           }
         } catch (err) {
           if (seq !== commandSeq || cmdAbort.signal.aborted) return;
@@ -1731,6 +1927,7 @@ if (!hasSingleInstanceLock) {
             console.warn("MCP re-initialization failed:", err instanceof Error ? err.message : err);
           });
         }
+        liveAgent?.handleSettingsChanged(previous, updated);
         return updated;
       },
     );
@@ -1747,6 +1944,7 @@ if (!hasSingleInstanceLock) {
           throw new Error("API key must be a string.");
         }
         keyVault.setKey(provider as SecretProvider, key);
+        liveAgent?.handleKeyUpdated(provider as SecretProvider);
         return keyVault.loadSettings();
       },
     );
@@ -1781,6 +1979,7 @@ if (!hasSingleInstanceLock) {
         await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
           console.warn("MCP plugin toggle failed:", err instanceof Error ? err.message : err);
         });
+        liveAgent?.handleSettingsChanged(current, updated);
 
         return mcpHost.listPlugins(updated.enabledPlugins);
       },

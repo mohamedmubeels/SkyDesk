@@ -456,6 +456,18 @@ export function BarApp() {
 
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
+      if (activePlaybackNodesRef.current.size >= 16) {
+        for (const node of activePlaybackNodesRef.current) {
+          try {
+            node.stop();
+            node.disconnect();
+          } catch {
+            // Ignore
+          }
+        }
+        activePlaybackNodesRef.current.clear();
+        nextPlayTimeRef.current = 0;
+      }
     }
 
     const buffer = ctx.createBuffer(1, samples.length, 24000);
@@ -768,6 +780,22 @@ export function BarApp() {
       if (video) {
         video.srcObject = stream;
         await video.play().catch(() => {});
+        if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+          await new Promise<void>((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              video.removeEventListener("loadeddata", finish);
+              video.removeEventListener("loadedmetadata", finish);
+              resolve();
+            };
+            const timer = window.setTimeout(finish, 450);
+            video.addEventListener("loadeddata", finish, { once: true });
+            video.addEventListener("loadedmetadata", finish, { once: true });
+          });
+        }
       }
 
       if (gen !== screenGenRef.current) {
@@ -834,6 +862,10 @@ export function BarApp() {
       setStatus(payload);
     });
     const unsubAudio = api.onAudioOutput((pcmBase64) => {
+      if (pcmBase64 === "") {
+        stopAudioPlayback();
+        return;
+      }
       if (!voiceResponsesRef.current) return;
       playPcm24kChunk(pcmBase64);
     });
@@ -843,7 +875,10 @@ export function BarApp() {
 
     void api
       .getSettings()
-      .then((loaded) => setSettings(loaded))
+      .then((loaded) => {
+        persistedOllamaRef.current = { url: loaded.ollamaUrl, model: loaded.ollamaModel };
+        setSettings(loaded);
+      })
       .catch(() => {});
     void api
       .getPlugins()
@@ -855,7 +890,7 @@ export function BarApp() {
       unsubAudio();
       unsubFrame();
     };
-  }, [playPcm24kChunk, sendActiveMediaFrame]);
+  }, [playPcm24kChunk, sendActiveMediaFrame, stopAudioPlayback]);
 
   // Synchronize mic capture & screen share with status.micActive (from hotkey or main process)
   useEffect(() => {
@@ -917,7 +952,10 @@ export function BarApp() {
     if (api) {
       void api
         .getSettings()
-        .then((loaded) => setSettings(loaded))
+        .then((loaded) => {
+          persistedOllamaRef.current = { url: loaded.ollamaUrl, model: loaded.ollamaModel };
+          setSettings(loaded);
+        })
         .catch(() => {});
       void api
         .getPlugins()
@@ -1044,7 +1082,38 @@ export function BarApp() {
     syncWindowSize();
   }, [targetBarWidth, showReply, showSettings, showApproval, showInlineBanner, syncWindowSize]);
 
+  const ollamaDraftRef = useRef({
+    provider: settings.provider,
+    url: settings.ollamaUrl,
+    model: settings.ollamaModel,
+  });
+  ollamaDraftRef.current = {
+    provider: settings.provider,
+    url: settings.ollamaUrl,
+    model: settings.ollamaModel,
+  };
+  const persistedOllamaRef = useRef({
+    url: PREVIEW_SETTINGS.ollamaUrl,
+    model: PREVIEW_SETTINGS.ollamaModel,
+  });
+
   const handleCloseSettings = useCallback(() => {
+    if (window.skydeskBar && ollamaDraftRef.current.provider === "ollama") {
+      const url = ollamaDraftRef.current.url.trim();
+      const model = ollamaDraftRef.current.model.trim();
+      const partial: Partial<AppSettings> = {};
+      if (url && url !== persistedOllamaRef.current.url) partial.ollamaUrl = url;
+      if (model && model !== persistedOllamaRef.current.model) partial.ollamaModel = model;
+      if (Object.keys(partial).length > 0) {
+        void window.skydeskBar
+          .saveSettings(partial)
+          .then((updated) => {
+            persistedOllamaRef.current = { url: updated.ollamaUrl, model: updated.ollamaModel };
+            setSettings(updated);
+          })
+          .catch(() => {});
+      }
+    }
     setSettingsOpen(false);
     setFeedback(null);
     if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
@@ -1280,6 +1349,7 @@ export function BarApp() {
     if (!trimmed || !window.skydeskBar) return;
     try {
       const updated = await window.skydeskBar.saveSettings({ [field]: trimmed });
+      persistedOllamaRef.current = { url: updated.ollamaUrl, model: updated.ollamaModel };
       setSettings(updated);
     } catch (err) {
       setFeedback({

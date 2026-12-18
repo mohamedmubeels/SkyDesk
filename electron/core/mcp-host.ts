@@ -104,6 +104,10 @@ export class McpPluginHost {
     return run;
   }
 
+  waitUntilReady(): Promise<void> {
+    return this.initLock;
+  }
+
   private async connectFilesystemMcp(
     entry: PluginManifestEntry,
     roots: string[],

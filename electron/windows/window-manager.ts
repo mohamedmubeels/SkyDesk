@@ -569,6 +569,11 @@ export class WindowManager {
     this.barWindow.webContents.send(IPC_CHANNELS.BAR_REQUEST_FRAME);
   }
 
+  sendBarAudio(pcmBase64: string): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    this.barWindow.webContents.send(IPC_CHANNELS.BAR_AUDIO_OUTPUT, pcmBase64);
+  }
+
   private clearOverlayTimers(): void {
     if (this.overlayAutoClearTimer) {
       clearTimeout(this.overlayAutoClearTimer);

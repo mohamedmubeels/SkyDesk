@@ -80,10 +80,10 @@ npm run dist:win
 
 ## Build Roadmap Status
 
-- **Phase 1 — Windows Native Driver & Safety Policy**: Complete & multi-agent audited (Win32 `SendInput` via `koffi`, `.NET UIAutomation` daemon with unfocused cross-window `ProbePoint`, offline `tesseract-wasm` OCR, DPAPI secret vault, deterministic safety policy, MCP filesystem host).
-- **Phase 2 — Floating Dark-Glass Bar & Click-Through Overlay**: Complete & verified in headless Electron (`WindowManager`, sandboxed `preload`, React dark-glass bar + `AudioWorklet` capture, modal `alertdialog` confirmation gate, click-through cursor & Teach-Mode overlay; `17/17` automated unit/integration tests green).
-- **Phase 3 — Live Voice & Vision AI Streaming**: Next up (connecting Gemini Live, OpenAI Realtime, OpenRouter, and local Ollama vision agents to the desktop action loop).
-- **Phase 4 — End-to-End Packaging**: Next up (compiling and verifying the standalone Chrome-style NSIS Windows `.exe` installer).
+- **Phase 1 — Windows Native Driver & Safety Policy**: Complete & multi-agent audited (Win32 `SendInput` via `koffi`, `.NET UIAutomation` daemon with unfocused cross-window `ProbePoint` & focused password checks, offline `tesseract-wasm` OCR, DPAPI secret vault, deterministic safety policy, MCP filesystem host).
+- **Phase 2 — Floating Dark-Glass Bar & Click-Through Overlay**: Complete & verified in headless Electron (`WindowManager`, sandboxed per-window `preload`, React dark-glass bar + `AudioWorklet` capture, modal `alertdialog` confirmation gate, click-through cursor & Teach-Mode overlay).
+- **Phase 3 — Live Voice & Vision AI Streaming**: Complete (`electron/core/live-agent.ts` supporting **Gemini Live (`gemini-3.8-live`)** default, **OpenAI Realtime (`gpt-realtime-2.1`)**, **OpenRouter Live**, and **Ollama Local** vision/tool loops with dynamic `@modelcontextprotocol/server-filesystem` tools, safety approval gates, and `Esc Esc` / barge-in interruption handling; `29/29` automated unit/integration tests green).
+- **Phase 4 — End-to-End Packaging**: Complete (`electron-builder` NSIS packaging compiled standalone **`SkyDesk-Setup-0.1.0-x64.exe`** & `win-unpacked\SkyDesk.exe` with unpacked native/MCP/WASM runtime dependencies).
 
 ---
 
