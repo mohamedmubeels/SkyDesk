@@ -1,0 +1,1627 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  app,
+  desktopCapturer,
+  globalShortcut,
+  ipcMain,
+  safeStorage,
+  screen,
+  type IpcMainEvent,
+  type IpcMainInvokeEvent,
+} from "electron";
+import {
+  KeyVaultStore,
+  LocalOcrEngine,
+  McpPluginHost,
+  assessActionRisk,
+  closeUiaWorker,
+  createWin32Driver,
+  describeDesktopAction,
+  findControlByName,
+  launchWindowsApp,
+  normalizeChord,
+  probeControlAtPoint,
+  scrubSecrets,
+  snapshotActiveWindow,
+  type RiskAssessment,
+  type SecretProvider,
+  type UiaControl,
+  type Win32Driver,
+} from "./core";
+import { IPC_CHANNELS } from "./shared/ipc";
+import type {
+  ActionRecord,
+  AppSettings,
+  ApprovalRequest,
+  BarStatusPayload,
+  DesktopAction,
+  OverlayEvent,
+  PluginStatus,
+} from "./shared/types";
+import { WindowManager, selectPrimaryScreenSource } from "./windows/window-manager";
+
+const APP_USER_MODEL_ID = "com.skydesk.windows";
+const MAX_ACTION_HISTORY = 40;
+const APPROVAL_WAIT_TIMEOUT_MS = 120_000;
+
+const REGION_PRESETS: Record<string, { x: number; y: number; label: string }> = {
+  center: { x: 500, y: 500, label: "Screen Center" },
+  middle: { x: 500, y: 500, label: "Screen Center" },
+  "top left": { x: 140, y: 140, label: "Top Left" },
+  "top-left": { x: 140, y: 140, label: "Top Left" },
+  "top right": { x: 860, y: 140, label: "Top Right" },
+  "top-right": { x: 860, y: 140, label: "Top Right" },
+  "bottom left": { x: 140, y: 860, label: "Bottom Left" },
+  "bottom-left": { x: 140, y: 860, label: "Bottom Left" },
+  "bottom right": { x: 860, y: 860, label: "Bottom Right" },
+  "bottom-right": { x: 860, y: 860, label: "Bottom Right" },
+  top: { x: 500, y: 110, label: "Top Edge" },
+  bottom: { x: 500, y: 890, label: "Bottom Edge" },
+  left: { x: 140, y: 500, label: "Left Side" },
+  right: { x: 860, y: 500, label: "Right Side" },
+};
+
+function clampNorm(value: number): number {
+  return Math.max(0, Math.min(1000, Math.round(value)));
+}
+
+function resolvePluginsManifestPath(): string {
+  const candidates = [
+    path.join(__dirname, "../plugins/registry.json"),
+    path.join(app.getAppPath(), "plugins/registry.json"),
+    path.join(process.cwd(), "plugins/registry.json"),
+  ];
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+}
+
+function normalizedToDisplayDip(nx: number, ny: number): { x: number; y: number } {
+  const { bounds } = screen.getPrimaryDisplay();
+  const cx = clampNorm(nx);
+  const cy = clampNorm(ny);
+  return {
+    x: bounds.x + Math.min(bounds.width - 1, Math.round((cx * bounds.width) / 1000)),
+    y: bounds.y + Math.min(bounds.height - 1, Math.round((cy * bounds.height) / 1000)),
+  };
+}
+
+function normalizedToPhysical(nx: number, ny: number): { x: number; y: number } {
+  const dip = normalizedToDisplayDip(nx, ny);
+  if (process.platform === "win32") {
+    return screen.dipToScreenPoint(dip);
+  }
+  return dip;
+}
+
+function physicalToNormalized(px: number, py: number): { x: number; y: number } {
+  const { bounds } = screen.getPrimaryDisplay();
+  const dip = process.platform === "win32" ? screen.screenToDipPoint({ x: px, y: py }) : { x: px, y: py };
+  return {
+    x: clampNorm(((dip.x - bounds.x) * 1000) / Math.max(1, bounds.width)),
+    y: clampNorm(((dip.y - bounds.y) * 1000) / Math.max(1, bounds.height)),
+  };
+}
+
+function physicalToOverlayCursor(
+  phys: { x: number; y: number },
+  label?: string,
+): OverlayEvent {
+  const { bounds } = screen.getPrimaryDisplay();
+  const dip = process.platform === "win32" ? screen.screenToDipPoint(phys) : phys;
+  const localX = Math.round(dip.x - bounds.x);
+  const localY = Math.round(dip.y - bounds.y);
+  return {
+    type: "cursor",
+    x: clampNorm((localX * 1000) / Math.max(1, bounds.width)),
+    y: clampNorm((localY * 1000) / Math.max(1, bounds.height)),
+    px: localX,
+    py: localY,
+    screenWidth: bounds.width,
+    screenHeight: bounds.height,
+    label,
+  };
+}
+
+class ActionCancelledError extends Error {
+  constructor(message = "Action cancelled.") {
+    super(message);
+    this.name = "ActionCancelledError";
+  }
+}
+
+interface PendingApproval {
+  id: string;
+  resolve: (allow: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+interface NumberedTarget {
+  control: UiaControl;
+  physX: number;
+  physY: number;
+  normX: number;
+  normY: number;
+}
+
+interface ResolvedTarget {
+  x: number;
+  y: number;
+  physX?: number;
+  physY?: number;
+  w?: number;
+  h?: number;
+  label: string;
+}
+
+export class ActionExecutor {
+  private history: ActionRecord[] = [];
+  private activeAbort: AbortController | null = null;
+  private activeRun: Promise<{ ok: boolean; summary: string }> | null = null;
+  private pendingApproval: PendingApproval | null = null;
+  private lastClickedIsPassword = false;
+  private lastClickedHwnd: bigint | null = null;
+  private numberedTargets: NumberedTarget[] = [];
+  private exactPhysicalPoints = new WeakMap<DesktopAction, { physX: number; physY: number; dipX: number; dipY: number }>();
+
+  constructor(
+    private readonly deps: {
+      windowManager: WindowManager;
+      driver: Win32Driver | null;
+      keyVault: KeyVaultStore;
+      mcpHost: McpPluginHost;
+      onUpdateStatus: (patch: Partial<BarStatusPayload>) => void;
+      isMicActive: () => boolean;
+    },
+  ) {}
+
+  isRunning(): boolean {
+    return this.activeAbort !== null;
+  }
+
+  getNumberedTargets(): readonly NumberedTarget[] {
+    return this.numberedTargets;
+  }
+
+  setNumberedTargets(targets: NumberedTarget[]): void {
+    this.numberedTargets = targets;
+  }
+
+  clearNumberedTargets(): void {
+    this.numberedTargets = [];
+  }
+
+  bindExactPoint<T extends DesktopAction>(action: T, physX?: number, physY?: number): T {
+    if (
+      typeof physX === "number" &&
+      typeof physY === "number" &&
+      Number.isFinite(physX) &&
+      Number.isFinite(physY)
+    ) {
+      const dip =
+        process.platform === "win32"
+          ? screen.screenToDipPoint({ x: Math.round(physX), y: Math.round(physY) })
+          : { x: Math.round(physX), y: Math.round(physY) };
+      this.exactPhysicalPoints.set(action, {
+        physX: Math.round(physX),
+        physY: Math.round(physY),
+        dipX: dip.x,
+        dipY: dip.y,
+      });
+    }
+    return action;
+  }
+
+  private resolveActionCoords(action: DesktopAction, nx: number, ny: number): {
+    phys: { x: number; y: number };
+    dip: { x: number; y: number };
+  } {
+    const bound = this.exactPhysicalPoints.get(action);
+    if (bound) {
+      return {
+        phys: { x: bound.physX, y: bound.physY },
+        dip: { x: bound.dipX, y: bound.dipY },
+      };
+    }
+    return {
+      phys: normalizedToPhysical(nx, ny),
+      dip: normalizedToDisplayDip(nx, ny),
+    };
+  }
+
+  resolveApproval(id: string, allow: boolean): boolean {
+    const pending = this.pendingApproval;
+    if (!pending || pending.id !== id) return false;
+    this.pendingApproval = null;
+    clearTimeout(pending.timer);
+    pending.resolve(allow);
+    return true;
+  }
+
+  cancel(reason = "Stopped."): void {
+    if (this.pendingApproval) {
+      const pending = this.pendingApproval;
+      this.pendingApproval = null;
+      clearTimeout(pending.timer);
+      pending.resolve(false);
+    }
+    if (this.activeAbort && !this.activeAbort.signal.aborted) {
+      this.activeAbort.abort(new Error(reason));
+    }
+  }
+
+  async cancelAndWait(reason = "Stopped."): Promise<void> {
+    this.cancel(reason);
+    const current = this.activeRun;
+    if (current) {
+      await current.catch(() => {});
+    }
+  }
+
+  executeBatch(
+    actions: DesktopAction[],
+    task: string,
+  ): Promise<{ ok: boolean; summary: string }> {
+    if (this.activeAbort) {
+      return Promise.reject(new Error("SkyDesk is already running another action."));
+    }
+
+    const controller = new AbortController();
+    this.activeAbort = controller;
+    const run = this.runBatchInternal(actions, task, controller);
+    this.activeRun = run;
+    return run;
+  }
+
+  private async runBatchInternal(
+    actions: DesktopAction[],
+    task: string,
+    controller: AbortController,
+  ): Promise<{ ok: boolean; summary: string }> {
+    let finalSummary = "Done";
+    let placedPersistentOverlay = false;
+
+    this.deps.onUpdateStatus({
+      mode: "working",
+      transcript: task,
+      reply: "",
+      statusText: "Working…",
+      approval: null,
+    });
+
+    try {
+      for (const action of actions) {
+        controller.signal.throwIfAborted();
+        if (action.type === "annotate" || action.type === "numbers") {
+          placedPersistentOverlay = true;
+        } else if (action.type === "clear_annotations") {
+          placedPersistentOverlay = false;
+        }
+
+        const stepMsg = await this.executeSingle(action, task, controller.signal);
+        controller.signal.throwIfAborted();
+        this.recordAction(action, true);
+        if (stepMsg) finalSummary = stepMsg;
+      }
+
+      this.deps.windowManager.sendOverlayEvent({ type: "cursor-hide" });
+      if (!placedPersistentOverlay) {
+        this.deps.windowManager.scheduleOverlayHide(900);
+      }
+      this.deps.windowManager.restoreBar();
+
+      this.deps.onUpdateStatus({
+        mode: "done",
+        reply: finalSummary,
+        statusText: finalSummary,
+        approval: null,
+      });
+
+      return { ok: true, summary: finalSummary };
+    } catch (err) {
+      const abortReason = controller.signal.aborted
+        ? controller.signal.reason instanceof Error
+          ? controller.signal.reason.message
+          : typeof controller.signal.reason === "string" && controller.signal.reason.trim()
+            ? controller.signal.reason
+            : "Stopped."
+        : null;
+      const rawMessage = abortReason ?? (err instanceof Error ? err.message : String(err));
+      const safeMessage = scrubSecrets(rawMessage || "Action stopped.");
+      const isPaused = safeMessage.startsWith("Paused · ");
+      const isCancelled = err instanceof ActionCancelledError || controller.signal.aborted;
+
+      this.deps.windowManager.sendOverlayEvent({ type: "cursor-hide" });
+      this.deps.windowManager.restoreBar();
+
+      if (this.activeAbort === controller) {
+        this.deps.onUpdateStatus({
+          mode: isPaused ? "paused" : isCancelled ? (this.deps.isMicActive() ? "listening" : "idle") : "error",
+          reply: isCancelled && !isPaused ? "" : safeMessage,
+          statusText: safeMessage,
+          approval: null,
+        });
+      }
+
+      return { ok: false, summary: safeMessage };
+    } finally {
+      if (this.activeAbort === controller) {
+        this.activeAbort = null;
+        this.activeRun = null;
+      }
+    }
+  }
+
+  private recordAction(action: DesktopAction, ok: boolean): void {
+    this.history.push({ action, timestamp: Date.now(), ok });
+    if (this.history.length > MAX_ACTION_HISTORY) {
+      this.history.splice(0, this.history.length - MAX_ACTION_HISTORY);
+    }
+  }
+
+  private async requestApproval(
+    risk: RiskAssessment,
+    action: DesktopAction,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted) return false;
+
+    const approval: ApprovalRequest = {
+      id: randomUUID(),
+      title: risk.title || "Confirm action",
+      reason: risk.reason || "This step requires your confirmation before running.",
+      summary: risk.summary || describeDesktopAction(action),
+      kind: risk.kind === "none" ? "risky-action" : risk.kind,
+      x: "x" in action ? action.x : undefined,
+      y: "y" in action ? action.y : undefined,
+    };
+
+    if (approval.x !== undefined && approval.y !== undefined) {
+      this.deps.windowManager.sendOverlayEvent({
+        type: "halo",
+        x: approval.x,
+        y: approval.y,
+        ok: false,
+      });
+    }
+
+    this.deps.windowManager.showBar(true);
+    this.deps.onUpdateStatus({
+      mode: "waiting_approval",
+      statusText: approval.title,
+      approval,
+    });
+
+    return new Promise<boolean>((resolve) => {
+      const onAbort = () => {
+        if (this.pendingApproval?.id === approval.id) {
+          this.pendingApproval = null;
+          clearTimeout(timer);
+          this.deps.onUpdateStatus({ approval: null });
+          resolve(false);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        signal.removeEventListener("abort", onAbort);
+        if (this.pendingApproval?.id === approval.id) {
+          this.pendingApproval = null;
+          this.deps.onUpdateStatus({ approval: null });
+          resolve(false);
+        }
+      }, APPROVAL_WAIT_TIMEOUT_MS);
+      timer.unref?.();
+
+      this.pendingApproval = {
+        id: approval.id,
+        resolve: (allowed) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(allowed);
+        },
+        timer,
+      };
+
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  private assertPluginEnabled(pluginId: string, label: string, settings: AppSettings): void {
+    if (settings.enabledPlugins[pluginId] === false) {
+      throw new Error(`Plugin "${label}" is disabled in Settings.`);
+    }
+  }
+
+  private async ensureExternalFocus(signal: AbortSignal): Promise<void> {
+    const { driver, windowManager } = this.deps;
+    windowManager.releaseFocusToExternalWindow(driver);
+    await delay(45, undefined, { signal });
+    if (!driver) return;
+    const active = driver.activeWindowInfo();
+    if (!active || active.hwnd === 0n || active.pid === process.pid) {
+      throw new Error("Paused · Click a target window first, then try again.");
+    }
+  }
+
+  private async executeSingle(
+    action: DesktopAction,
+    task: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    const settings = this.deps.keyVault.loadSettings();
+    const { driver, windowManager, mcpHost } = this.deps;
+
+    let controlLabel: string | undefined;
+    let isPasswordField = false;
+
+    if (
+      driver &&
+      (action.type === "click" ||
+        action.type === "double_click" ||
+        action.type === "right_click" ||
+        action.type === "drag")
+    ) {
+      windowManager.releaseFocusToExternalWindow(driver);
+      await delay(45, undefined, { signal });
+      const targetX = action.type === "drag" ? action.from_x : action.x;
+      const targetY = action.type === "drag" ? action.from_y : action.y;
+      const { phys } = this.resolveActionCoords(action, targetX, targetY);
+      const probe = await probeControlAtPoint(phys.x, phys.y, process.pid, 4500).catch(() => ({
+        ok: false as const,
+      }));
+      signal.throwIfAborted();
+      if (probe.ok && probe.control) {
+        controlLabel = probe.control.name || undefined;
+        isPasswordField = Boolean(probe.control.isPassword);
+      }
+    } else if (driver && (action.type === "type" || action.type === "key")) {
+      const active = driver.activeWindowInfo();
+      const externalHwnd =
+        active && active.pid !== process.pid
+          ? active.hwnd
+          : windowManager.getLastExternalWindow()?.hwnd ?? null;
+      if (externalHwnd !== null && this.lastClickedHwnd !== null && externalHwnd === this.lastClickedHwnd) {
+        isPasswordField = this.lastClickedIsPassword;
+      }
+    }
+
+    const mcpRequiresApproval =
+      action.type === "mcp_call" ? mcpHost.requiresApproval(action.pluginId, action.tool) : undefined;
+
+    const risk = assessActionRisk(action, {
+      task,
+      history: this.history,
+      controlLabel,
+      isPasswordField,
+      mcpRequiresApproval,
+    });
+
+    if (risk.requiresApproval) {
+      const allowed = await this.requestApproval(risk, action, signal);
+      if (!allowed) {
+        throw new ActionCancelledError("Action cancelled.");
+      }
+      this.deps.onUpdateStatus({
+        mode: "working",
+        statusText: describeDesktopAction(action),
+        approval: null,
+      });
+    }
+
+    this.deps.onUpdateStatus({ statusText: describeDesktopAction(action) });
+
+    switch (action.type) {
+      case "move": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+        const { phys } = this.resolveActionCoords(action, action.x, action.y);
+        await driver.glideTo(phys, {
+          signal,
+          onFrame: (pt) => {
+            windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, action.label));
+          },
+        });
+        windowManager.sendOverlayEvent({ type: "halo", x: action.x, y: action.y, ok: true });
+        return action.label ? `Moved pointer to ${action.label}` : "Moved pointer";
+      }
+
+      case "click":
+      case "double_click":
+      case "right_click": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+
+        const { dip, phys } = this.resolveActionCoords(action, action.x, action.y);
+        windowManager.releaseFocusToExternalWindow(driver);
+        if (windowManager.parkBarForCapture(dip)) {
+          await delay(35, undefined, { signal });
+        }
+
+        await driver.glideTo(phys, {
+          signal,
+          onFrame: (pt) => {
+            windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, action.target));
+          },
+        });
+
+        windowManager.sendOverlayEvent({ type: "halo", x: action.x, y: action.y, ok: true });
+        if (settings.teachMode && action.target) {
+          windowManager.sendOverlayEvent(
+            {
+              type: "mark",
+              action: "label",
+              x: action.x,
+              y: action.y,
+              text: action.target,
+            },
+            { autoClearMs: 4500 },
+          );
+        }
+
+        const button = action.type === "right_click" ? "right" : "left";
+        const count = action.type === "double_click" ? 2 : 1;
+        await driver.click(phys, button, count, signal);
+
+        const active = driver.activeWindowInfo();
+        this.lastClickedHwnd = active?.hwnd ?? null;
+        this.lastClickedIsPassword = isPasswordField;
+        return describeDesktopAction(action);
+      }
+
+      case "drag": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+
+        const fromDip = normalizedToDisplayDip(action.from_x, action.from_y);
+        const fromPhys = normalizedToPhysical(action.from_x, action.from_y);
+        const toPhys = normalizedToPhysical(action.to_x, action.to_y);
+        windowManager.releaseFocusToExternalWindow(driver);
+        if (windowManager.parkBarForCapture(fromDip)) {
+          await delay(35, undefined, { signal });
+        }
+
+        await driver.drag(fromPhys, toPhys, signal, (pt) => {
+          windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, "Dragging"));
+        });
+        windowManager.sendOverlayEvent({ type: "halo", x: action.to_x, y: action.to_y, ok: true });
+        return describeDesktopAction(action);
+      }
+
+      case "scroll": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+
+        windowManager.releaseFocusToExternalWindow(driver);
+        await delay(35, undefined, { signal });
+
+        if (action.x !== undefined && action.y !== undefined) {
+          const phys = normalizedToPhysical(action.x, action.y);
+          await driver.glideTo(phys, {
+            signal,
+            onFrame: (pt) => {
+              windowManager.sendOverlayEvent(physicalToOverlayCursor(pt, "Scroll"));
+            },
+          });
+        } else {
+          // Ensure cursor isn't parked over SkyDesk's top bar when scrolling.
+          const barBounds = windowManager.getBarWindow()?.getBounds();
+          const curDip = screen.getCursorScreenPoint();
+          if (
+            barBounds &&
+            curDip.x >= barBounds.x &&
+            curDip.x <= barBounds.x + barBounds.width &&
+            curDip.y >= barBounds.y &&
+            curDip.y <= barBounds.y + barBounds.height
+          ) {
+            const safeNorm =
+              [
+                { x: 500, y: 500 },
+                { x: 500, y: 760 },
+                { x: 500, y: 240 },
+              ].find((pt) => {
+                const d = normalizedToDisplayDip(pt.x, pt.y);
+                return (
+                  d.x < barBounds.x ||
+                  d.x > barBounds.x + barBounds.width ||
+                  d.y < barBounds.y ||
+                  d.y > barBounds.y + barBounds.height
+                );
+              }) ?? { x: 500, y: 760 };
+            const safePhys = normalizedToPhysical(safeNorm.x, safeNorm.y);
+            await driver.glideTo(safePhys, {
+              signal,
+              durationMs: 140,
+              onFrame: (pt) => {
+                windowManager.sendOverlayEvent(physicalToOverlayCursor(pt));
+              },
+            });
+          }
+        }
+        driver.scroll(action.dy);
+        return action.dy >= 0 ? "Scrolled down" : "Scrolled up";
+      }
+
+      case "type": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+        await this.ensureExternalFocus(signal);
+        await driver.typeText(action.text, signal);
+        if (action.submit) {
+          driver.pressChord("enter");
+        }
+        return "Typed text";
+      }
+
+      case "key": {
+        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+        if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
+        await this.ensureExternalFocus(signal);
+
+        const isEscape = normalizeChord(action.keys) === "escape";
+        const wasArmed = isEscape && windowManager.isDoubleEscapeArmed();
+        if (wasArmed) windowManager.disarmDoubleEscape();
+        try {
+          driver.pressChord(action.keys);
+        } finally {
+          if (wasArmed && !signal.aborted) {
+            windowManager.armDoubleEscape();
+          }
+        }
+        return `Pressed ${normalizeChord(action.keys)}`;
+      }
+
+      case "launch": {
+        this.assertPluginEnabled("win-apps-launcher", "Windows Apps & Shell Bridge", settings);
+        return await launchWindowsApp(action.app);
+      }
+
+      case "annotate": {
+        windowManager.sendOverlayEvent(
+          {
+            type: "mark",
+            action: action.kind,
+            x: action.x,
+            y: action.y,
+            w: action.w,
+            h: action.h,
+            text: action.text,
+          },
+          { autoClearMs: 8000 },
+        );
+        return action.text ? `Highlighted ${action.text}` : "Highlighted area";
+      }
+
+      case "numbers": {
+        windowManager.sendOverlayEvent(
+          { type: "numbers", points: action.points },
+          { autoClearMs: 8000 },
+        );
+        return `Showing ${action.points.length} numbered controls`;
+      }
+
+      case "clear_annotations": {
+        this.clearNumberedTargets();
+        windowManager.clearOverlay();
+        return "Cleared overlay";
+      }
+
+      case "wait": {
+        const ms = Math.min(10_000, Math.max(0, action.ms ?? 400));
+        await delay(ms, undefined, { signal });
+        return `Waited ${ms} ms`;
+      }
+
+      case "mcp_call": {
+        this.assertPluginEnabled(action.pluginId, action.pluginId, settings);
+        const output = await mcpHost.callTool(action.pluginId, action.tool, action.args, {
+          approved: true,
+        });
+        return output.slice(0, 240);
+      }
+
+      case "done": {
+        return action.summary;
+      }
+    }
+  }
+}
+
+function parseCoordinatePair(raw: string): { x: number; y: number } | null {
+  const match = raw.trim().match(/^(\d{1,4})\s*[,\s]\s*(\d{1,4})$/);
+  if (!match) return null;
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x: clampNorm(x), y: clampNorm(y) };
+}
+
+function buildOverlayBoxForRegion(x: number, y: number, label: string): DesktopAction[] {
+  const boxW = 180;
+  const boxH = 120;
+  return [
+    { type: "move", x, y, label },
+    {
+      type: "annotate",
+      kind: "box",
+      x: Math.max(0, x - Math.round(boxW / 2)),
+      y: Math.max(0, y - Math.round(boxH / 2)),
+      w: boxW,
+      h: boxH,
+      text: label,
+    },
+    { type: "done", summary: `Highlighted ${label}` },
+  ];
+}
+
+async function resolveUiaOrOcrTarget(
+  query: string,
+  deps: {
+    windowManager: WindowManager;
+    driver: Win32Driver | null;
+    ocrEngine: LocalOcrEngine;
+    settings: AppSettings;
+    signal?: AbortSignal;
+  },
+): Promise<ResolvedTarget | null> {
+  const { windowManager, driver, ocrEngine, settings, signal } = deps;
+  signal?.throwIfAborted();
+
+  if (driver && settings.enabledPlugins["win32-uia"] !== false) {
+    windowManager.releaseFocusToExternalWindow(driver);
+    await delay(55, undefined, { signal });
+    const snap = await snapshotActiveWindow(process.pid, 2200).catch(() => null);
+    signal?.throwIfAborted();
+    const ctrl = findControlByName(snap, query);
+    if (ctrl) {
+      const topLeft = physicalToNormalized(ctrl.x, ctrl.y);
+      const bottomRight = physicalToNormalized(ctrl.x + ctrl.width, ctrl.y + ctrl.height);
+      return {
+        x: Math.round((topLeft.x + bottomRight.x) / 2),
+        y: Math.round((topLeft.y + bottomRight.y) / 2),
+        physX: Math.round(ctrl.x + ctrl.width / 2),
+        physY: Math.round(ctrl.y + ctrl.height / 2),
+        w: Math.max(12, bottomRight.x - topLeft.x),
+        h: Math.max(12, bottomRight.y - topLeft.y),
+        label: ctrl.name || query,
+      };
+    }
+  }
+
+  if (settings.enabledPlugins["local-ocr"] !== false) {
+    const primary = screen.getPrimaryDisplay();
+    const scale = primary.scaleFactor || 1;
+    const rawW = Math.max(1, Math.round(primary.size.width * scale));
+    const rawH = Math.max(1, Math.round(primary.size.height * scale));
+    const capScale = rawW * rawH > 8_000_000 ? Math.sqrt(8_000_000 / (rawW * rawH)) : 1;
+    const captureSize = {
+      width: Math.max(1, Math.floor(rawW * capScale)),
+      height: Math.max(1, Math.floor(rawH * capScale)),
+    };
+    const parked = windowManager.parkBarForCapture();
+    if (parked) await delay(50, undefined, { signal });
+    try {
+      const sources = await desktopCapturer.getSources({
+        types: ["screen"],
+        thumbnailSize: captureSize,
+      });
+      signal?.throwIfAborted();
+      const source = selectPrimaryScreenSource(sources, primary.id, driver) ?? sources[0];
+      if (!source || source.thumbnail.isEmpty()) return null;
+      const { width, height } = source.thumbnail.getSize();
+      const bitmap = source.thumbnail.toBitmap();
+      const match =
+        (await ocrEngine.findLabelNormalized(bitmap, width, height, query, { isBgra: true })) ??
+        (await ocrEngine.findLabelNormalized(bitmap, width, height, query, {
+          isBgra: true,
+          brightTextOnDark: true,
+        }));
+      signal?.throwIfAborted();
+      if (match) {
+        return {
+          x: match.x,
+          y: match.y,
+          w: Math.max(16, match.width),
+          h: Math.max(14, match.height),
+          label: match.text,
+        };
+      }
+    } finally {
+      windowManager.restoreBar();
+    }
+  }
+
+  return null;
+}
+
+async function dispatchLocalCommand(
+  rawInput: string,
+  deps: {
+    executor: ActionExecutor;
+    windowManager: WindowManager;
+    driver: Win32Driver | null;
+    keyVault: KeyVaultStore;
+    ocrEngine: LocalOcrEngine;
+    onUpdateStatus: (patch: Partial<BarStatusPayload>) => void;
+    signal?: AbortSignal;
+  },
+): Promise<boolean> {
+  const input = rawInput.trim();
+  const lower = input.toLowerCase();
+  const settings = deps.keyVault.loadSettings();
+
+  if (/^(clear|clear overlay|clear marks|hide marks|hide overlay)$/i.test(lower)) {
+    await deps.executor.executeBatch(
+      [{ type: "clear_annotations" }, { type: "done", summary: "Overlay cleared." }],
+      input,
+    );
+    return true;
+  }
+
+  if (/^(help|commands|\?)$/i.test(lower)) {
+    const helpReply =
+      'Local commands: "open calculator", "open notepad", "open chrome", "open settings", "highlight center", "scroll down", "scroll up", "show numbers", "find <label>", "type <text>", "press <keys>", "clear".';
+    deps.onUpdateStatus({
+      mode: "done",
+      transcript: input,
+      reply: helpReply,
+      statusText: "Local commands ready",
+    });
+    return true;
+  }
+
+  if (/^(demo|demo cursor|test cursor)$/i.test(lower)) {
+    await deps.executor.executeBatch(
+      [
+        { type: "move", x: 300, y: 350, label: "Step 1" },
+        { type: "wait", ms: 220 },
+        { type: "move", x: 500, y: 500, label: "Center" },
+        { type: "annotate", kind: "box", x: 420, y: 440, w: 160, h: 120, text: "SkyDesk Target" },
+        { type: "done", summary: "Cursor demo complete." },
+      ],
+      input,
+    );
+    return true;
+  }
+
+  const openMatch = input.match(/^(?:open|launch|start)\s+(.+)$/i);
+  if (openMatch) {
+    const appName = openMatch[1].trim();
+    await deps.executor.executeBatch([{ type: "launch", app: appName }], input);
+    return true;
+  }
+
+  const scrollMatch = lower.match(/^(?:scroll|page)\s+(down|up)(?:\s+(\d+|a lot))?$/i);
+  if (scrollMatch) {
+    const dir = scrollMatch[1].toLowerCase() === "up" ? -1 : 1;
+    const rawAmt = scrollMatch[2]?.toLowerCase();
+    const mag = rawAmt === "a lot" ? 10 : rawAmt ? Math.min(25, Math.max(1, Number(rawAmt))) : lower.startsWith("page") ? 10 : 5;
+    await deps.executor.executeBatch([{ type: "scroll", dy: dir * mag }], input);
+    return true;
+  }
+
+  if (/^(?:show\s+)?numbers$/i.test(lower)) {
+    if (!deps.driver || settings.enabledPlugins["win32-uia"] === false) {
+      deps.onUpdateStatus({
+        mode: "error",
+        transcript: input,
+        reply: "Windows UI Automation is unavailable.",
+        statusText: "UIA unavailable",
+      });
+      return true;
+    }
+    deps.windowManager.releaseFocusToExternalWindow(deps.driver);
+    await delay(55, undefined, { signal: deps.signal });
+    const snap = await snapshotActiveWindow(process.pid, 2500).catch(() => null);
+    deps.signal?.throwIfAborted();
+    if (!snap || snap.controls.length === 0) {
+      deps.onUpdateStatus({
+        mode: "done",
+        transcript: input,
+        reply: "No interactive controls found in the active window.",
+        statusText: "No controls found",
+      });
+      return true;
+    }
+    const chosen = snap.controls.slice(0, 24);
+    const targets: NumberedTarget[] = chosen.map((ctrl) => {
+      const physX = Math.round(ctrl.x + ctrl.width / 2);
+      const physY = Math.round(ctrl.y + ctrl.height / 2);
+      const norm = physicalToNormalized(physX, physY);
+      return { control: ctrl, physX, physY, normX: norm.x, normY: norm.y };
+    });
+    deps.executor.setNumberedTargets(targets);
+    const points = targets.map((t) => ({ x: t.normX, y: t.normY }));
+    await deps.executor.executeBatch([{ type: "numbers", points }], input);
+    return true;
+  }
+
+  const numClickMatch = lower.match(/^(?:click\s+)?(\d{1,2})$/);
+  if (numClickMatch && deps.executor.getNumberedTargets().length > 0) {
+    const index = Number(numClickMatch[1]) - 1;
+    const target = deps.executor.getNumberedTargets()[index];
+    if (!target) {
+      deps.onUpdateStatus({
+        mode: "error",
+        transcript: input,
+        reply: `Control #${numClickMatch[1]} is out of range.`,
+        statusText: "Invalid number",
+      });
+      return true;
+    }
+    deps.executor.clearNumberedTargets();
+    const clickAction = deps.executor.bindExactPoint(
+      {
+        type: "click",
+        x: target.normX,
+        y: target.normY,
+        target: target.control.name || `#${index + 1}`,
+      },
+      target.physX,
+      target.physY,
+    );
+    await deps.executor.executeBatch([{ type: "clear_annotations" }, clickAction], input);
+    return true;
+  }
+
+  const highlightMatch = input.match(/^(?:highlight|mark)\s+(.+)$/i);
+  if (highlightMatch) {
+    const target = highlightMatch[1].trim();
+    const preset = REGION_PRESETS[target.toLowerCase()];
+    if (preset) {
+      await deps.executor.executeBatch(
+        buildOverlayBoxForRegion(preset.x, preset.y, preset.label),
+        input,
+      );
+      return true;
+    }
+    const coords = parseCoordinatePair(target);
+    if (coords) {
+      await deps.executor.executeBatch(
+        buildOverlayBoxForRegion(coords.x, coords.y, `(${coords.x}, ${coords.y})`),
+        input,
+      );
+      return true;
+    }
+    const found = await resolveUiaOrOcrTarget(target, {
+      windowManager: deps.windowManager,
+      driver: deps.driver,
+      ocrEngine: deps.ocrEngine,
+      settings,
+      signal: deps.signal,
+    });
+    if (found) {
+      const boxW = found.w ?? 140;
+      const boxH = found.h ?? 60;
+      const moveAction = deps.executor.bindExactPoint(
+        { type: "move", x: found.x, y: found.y, label: found.label },
+        found.physX,
+        found.physY,
+      );
+      await deps.executor.executeBatch(
+        [
+          moveAction,
+          {
+            type: "annotate",
+            kind: "box",
+            x: Math.max(0, found.x - Math.round(boxW / 2)),
+            y: Math.max(0, found.y - Math.round(boxH / 2)),
+            w: boxW,
+            h: boxH,
+            text: found.label,
+          },
+          { type: "done", summary: `Highlighted "${found.label}"` },
+        ],
+        input,
+      );
+      return true;
+    }
+    deps.onUpdateStatus({
+      mode: "done",
+      transcript: input,
+      reply: `Could not locate "${target}" to highlight.`,
+      statusText: `Not found: ${target}`,
+    });
+    return true;
+  }
+
+  const findMatch = input.match(/^(?:find|locate)\s+(.+)$/i);
+  if (findMatch) {
+    const query = findMatch[1].trim();
+    const found = await resolveUiaOrOcrTarget(query, {
+      windowManager: deps.windowManager,
+      driver: deps.driver,
+      ocrEngine: deps.ocrEngine,
+      settings,
+      signal: deps.signal,
+    });
+    if (found) {
+      const boxW = found.w ?? 140;
+      const boxH = found.h ?? 60;
+      const moveAction = deps.executor.bindExactPoint(
+        { type: "move", x: found.x, y: found.y, label: found.label },
+        found.physX,
+        found.physY,
+      );
+      await deps.executor.executeBatch(
+        [
+          moveAction,
+          {
+            type: "annotate",
+            kind: "box",
+            x: Math.max(0, found.x - Math.round(boxW / 2)),
+            y: Math.max(0, found.y - Math.round(boxH / 2)),
+            w: boxW,
+            h: boxH,
+            text: found.label,
+          },
+          { type: "done", summary: `Found "${found.label}"` },
+        ],
+        input,
+      );
+    } else {
+      deps.onUpdateStatus({
+        mode: "done",
+        transcript: input,
+        reply: `Could not find "${query}" on the screen.`,
+        statusText: `Not found: ${query}`,
+      });
+    }
+    return true;
+  }
+
+  const moveMatch = input.match(/^(?:move(?:\s+to)?|point(?:\s+to)?)\s+(.+)$/i);
+  if (moveMatch) {
+    const target = moveMatch[1].trim();
+    const preset = REGION_PRESETS[target.toLowerCase()];
+    if (preset) {
+      await deps.executor.executeBatch(
+        [{ type: "move", x: preset.x, y: preset.y, label: preset.label }],
+        input,
+      );
+      return true;
+    }
+    const coords = parseCoordinatePair(target);
+    if (coords) {
+      await deps.executor.executeBatch(
+        [{ type: "move", x: coords.x, y: coords.y, label: `(${coords.x}, ${coords.y})` }],
+        input,
+      );
+      return true;
+    }
+  }
+
+  const clickMatch = input.match(/^(double[- ]click|right[- ]click|click)\s+(.+)$/i);
+  if (clickMatch) {
+    const verb = clickMatch[1].toLowerCase();
+    const actionType: "click" | "double_click" | "right_click" = verb.startsWith("double")
+      ? "double_click"
+      : verb.startsWith("right")
+        ? "right_click"
+        : "click";
+    const target = clickMatch[2].trim();
+    const coords = parseCoordinatePair(target);
+    if (coords) {
+      await deps.executor.executeBatch([{ type: actionType, x: coords.x, y: coords.y }], input);
+      return true;
+    }
+    const found = await resolveUiaOrOcrTarget(target, {
+      windowManager: deps.windowManager,
+      driver: deps.driver,
+      ocrEngine: deps.ocrEngine,
+      settings,
+      signal: deps.signal,
+    });
+    if (found) {
+      const clickAction = deps.executor.bindExactPoint(
+        { type: actionType, x: found.x, y: found.y, target: found.label },
+        found.physX,
+        found.physY,
+      );
+      await deps.executor.executeBatch([clickAction], input);
+      return true;
+    }
+    deps.onUpdateStatus({
+      mode: "done",
+      transcript: input,
+      reply: `Could not locate "${target}" to click.`,
+      statusText: `Target not found`,
+    });
+    return true;
+  }
+
+  const labelMatch = input.match(/^(?:label|annotate)\s+(.+)$/i);
+  if (labelMatch) {
+    const text = labelMatch[1].trim();
+    await deps.executor.executeBatch(
+      [{ type: "annotate", kind: "label", x: 500, y: 500, text }],
+      input,
+    );
+    return true;
+  }
+
+  const typeMatch = input.match(/^type\s+(.+)$/i);
+  if (typeMatch) {
+    await deps.executor.executeBatch([{ type: "type", text: typeMatch[1] }], input);
+    return true;
+  }
+
+  const pressMatch = input.match(/^(?:press|hotkey|shortcut)\s+(.+)$/i);
+  if (pressMatch) {
+    await deps.executor.executeBatch([{ type: "key", keys: pressMatch[1].trim() }], input);
+    return true;
+  }
+
+  return false;
+}
+
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) {
+  app.quit();
+} else {
+  let windowManager: WindowManager | null = null;
+  let keyVault: KeyVaultStore | null = null;
+  let mcpHost: McpPluginHost | null = null;
+  let ocrEngine: LocalOcrEngine | null = null;
+  let driver: Win32Driver | null = null;
+  let executor: ActionExecutor | null = null;
+  let isQuitting = false;
+  let cleaningUp = false;
+  let cleanupCompleted = false;
+  let commandSeq = 0;
+  let localCmdAbort: AbortController | null = null;
+  let activeCommandRun: Promise<void> | null = null;
+  let latestScreenFrame: { dataUrl: string; at: number } | null = null;
+
+  const barState: BarStatusPayload = {
+    mode: "idle",
+    transcript: "",
+    reply: "",
+    statusText: "Ready",
+    micActive: false,
+    screenSharing: false,
+    approval: null,
+  };
+
+  const syncEscapeAndTray = () => {
+    if (!windowManager) return;
+    // Allow single-Escape inside BarApp when waiting for human approval; arm OS-wide Esc-Esc during automation/overlay/listening.
+    const isActive =
+      barState.mode !== "waiting_approval" &&
+      (barState.mode === "working" ||
+        barState.mode === "listening" ||
+        windowManager.isOverlayVisible());
+
+    if (isActive) {
+      windowManager.armDoubleEscape();
+    } else {
+      windowManager.disarmDoubleEscape();
+    }
+
+    if (barState.mode === "waiting_approval") {
+      windowManager.setTrayTooltip("SkyDesk · Waiting for approval");
+    } else if (barState.mode === "working") {
+      windowManager.setTrayTooltip("SkyDesk · Working");
+    } else if (barState.micActive || barState.mode === "listening") {
+      windowManager.setTrayTooltip("SkyDesk · Listening");
+    } else {
+      windowManager.setTrayTooltip("SkyDesk");
+    }
+  };
+
+  const updateBarStatus = (patch: Partial<BarStatusPayload>) => {
+    Object.assign(barState, patch);
+    windowManager?.sendBarStatus({ ...barState });
+    syncEscapeAndTray();
+  };
+
+  const emergencyStop = (reason = "Stopped.") => {
+    commandSeq += 1;
+    localCmdAbort?.abort(new Error(reason));
+    localCmdAbort = null;
+    executor?.cancel(reason);
+    executor?.clearNumberedTargets();
+    windowManager?.clearOverlay();
+    windowManager?.restoreBar();
+    updateBarStatus({
+      mode: "idle",
+      micActive: false,
+      screenSharing: false,
+      approval: null,
+      statusText: reason,
+      reply: reason === "Stopped." ? "" : reason,
+    });
+  };
+
+  const toggleMicState = (requested?: boolean, errorReason?: string) => {
+    const nextMic = typeof requested === "boolean" ? requested : !barState.micActive;
+    if (nextMic) {
+      if (windowManager) {
+        const bar = windowManager.getBarWindow();
+        if (bar && !bar.isDestroyed() && !bar.isVisible()) {
+          windowManager.showBar(false);
+        }
+      }
+      updateBarStatus({
+        micActive: true,
+        mode: executor?.isRunning() ? barState.mode : "listening",
+        statusText: executor?.isRunning() ? barState.statusText : "Listening · Speak or type a command",
+        reply: "",
+      });
+    } else if (errorReason && errorReason.trim()) {
+      updateBarStatus({
+        micActive: false,
+        screenSharing: false,
+        mode: executor?.isRunning() ? barState.mode : "error",
+        statusText: scrubSecrets(errorReason.trim()),
+      });
+    } else {
+      updateBarStatus({
+        micActive: false,
+        screenSharing: false,
+        mode: executor?.isRunning()
+          ? barState.mode
+          : barState.mode === "error"
+            ? "error"
+            : "idle",
+        statusText: executor?.isRunning()
+          ? barState.statusText
+          : barState.mode === "error"
+            ? barState.statusText
+            : "Ready",
+      });
+    }
+  };
+
+  const isFromBarMainFrame = (event: IpcMainEvent | IpcMainInvokeEvent): boolean => {
+    const bar = windowManager?.getBarWindow();
+    if (!bar || bar.isDestroyed()) return false;
+    return (
+      event.sender === bar.webContents &&
+      event.senderFrame !== null &&
+      event.senderFrame === bar.webContents.mainFrame
+    );
+  };
+
+  const runCleanupAsync = async (): Promise<void> => {
+    if (cleaningUp) return;
+    cleaningUp = true;
+
+    commandSeq += 1;
+    localCmdAbort?.abort(new Error("Shutting down."));
+    localCmdAbort = null;
+    executor?.cancel("Shutting down.");
+    windowManager?.dispose();
+    try {
+      globalShortcut.unregisterAll();
+    } catch {
+      // Ignore
+    }
+    try {
+      closeUiaWorker();
+    } catch {
+      // Ignore
+    }
+    await Promise.race([
+      Promise.allSettled([
+        mcpHost?.dispose() ?? Promise.resolve(),
+        ocrEngine?.destroy() ?? Promise.resolve(),
+      ]),
+      delay(1200),
+    ]);
+  };
+
+  app.on("second-instance", () => {
+    windowManager?.showBar(true);
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+  });
+
+  app.on("window-all-closed", () => {
+    if (!isQuitting) {
+      app.quit();
+    }
+  });
+
+  app.on("will-quit", (event) => {
+    isQuitting = true;
+    if (!cleanupCompleted) {
+      event.preventDefault();
+      void runCleanupAsync().finally(() => {
+        cleanupCompleted = true;
+        app.quit();
+      });
+    }
+  });
+
+  void app.whenReady().then(() => {
+    keyVault = new KeyVaultStore(app.getPath("userData"), safeStorage);
+    mcpHost = new McpPluginHost(resolvePluginsManifestPath());
+    ocrEngine = new LocalOcrEngine();
+
+    if (process.platform === "win32") {
+      try {
+        driver = createWin32Driver();
+      } catch (err) {
+        console.warn("Win32Driver initialization skipped:", err instanceof Error ? err.message : err);
+        driver = null;
+      }
+    }
+
+    const initialSettings = keyVault.loadSettings();
+    mcpHost.loadManifest();
+    void mcpHost.initialize(initialSettings.enabledPlugins).catch((err) => {
+      console.warn("MCP plugin initialization failed:", err instanceof Error ? err.message : err);
+    });
+
+    windowManager = new WindowManager({
+      onShowBar: () => windowManager?.showBar(true),
+      onToggleListening: () => toggleMicState(),
+      onStopAction: () => emergencyStop("Stopped."),
+      onEmergencyAbort: () => emergencyStop("Emergency stop (Esc Esc)"),
+      onQuit: () => {
+        isQuitting = true;
+        app.quit();
+      },
+      canEmergencyAbort: () =>
+        barState.mode !== "waiting_approval" &&
+        (barState.mode === "working" ||
+          barState.mode === "listening" ||
+          Boolean(windowManager?.isOverlayVisible())),
+      onBarReady: () => {
+        windowManager?.sendBarStatus({ ...barState });
+      },
+      onBarClosed: () => {
+        if (!isQuitting) {
+          app.quit();
+        }
+      },
+      onDisplayChanged: () => {
+        if (executor?.isRunning()) {
+          emergencyStop("Paused · Display configuration changed.");
+        }
+      },
+      onOverlayVisibilityChange: () => {
+        syncEscapeAndTray();
+      },
+      onOverlayCleared: () => {
+        executor?.clearNumberedTargets();
+        syncEscapeAndTray();
+      },
+    });
+
+    executor = new ActionExecutor({
+      windowManager,
+      driver,
+      keyVault,
+      mcpHost,
+      onUpdateStatus: updateBarStatus,
+      isMicActive: () => barState.micActive,
+    });
+
+    windowManager.createWindows(driver, initialSettings.hotkey);
+    registerIpcHandlers();
+  });
+
+  function registerIpcHandlers(): void {
+    ipcMain.on(IPC_CHANNELS.BAR_RESIZE, (event, width: unknown, height: unknown) => {
+      if (!isFromBarMainFrame(event)) return;
+      if (typeof width !== "number" || typeof height !== "number") return;
+      windowManager?.resizeBar(width, height);
+    });
+
+    ipcMain.on(IPC_CHANNELS.BAR_AUDIO_CHUNK, (event, pcm16Base64: unknown) => {
+      if (!isFromBarMainFrame(event)) return;
+      if (typeof pcm16Base64 !== "string" || pcm16Base64.length === 0) return;
+      // Phase 3 live audio session hook consumes incoming PCM16 frames here.
+    });
+
+    ipcMain.on(IPC_CHANNELS.BAR_SCREEN_FRAME, (event, jpegDataUrl: unknown) => {
+      if (!isFromBarMainFrame(event)) return;
+      if (typeof jpegDataUrl !== "string" || !jpegDataUrl.startsWith("data:image/")) return;
+      latestScreenFrame = { dataUrl: jpegDataUrl, at: Date.now() };
+      if (!barState.screenSharing) {
+        updateBarStatus({ screenSharing: true });
+      }
+      // Keep latest frame timestamp referenced for diagnostics/Phase 3 streaming.
+      void latestScreenFrame.at;
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_COMMAND, async (event, text: unknown) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (typeof text !== "string") throw new Error("Command text must be a string.");
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      if (!executor || !windowManager || !keyVault || !ocrEngine) return;
+
+      const seq = ++commandSeq;
+      localCmdAbort?.abort(new Error("Replaced by new command."));
+      const cmdAbort = new AbortController();
+      localCmdAbort = cmdAbort;
+
+      await executor.cancelAndWait("Replaced by new command.");
+      if (activeCommandRun) {
+        await activeCommandRun.catch(() => {});
+      }
+      if (seq !== commandSeq || cmdAbort.signal.aborted) return;
+
+      const run = (async () => {
+        try {
+          const handledLocally = await dispatchLocalCommand(trimmed, {
+            executor,
+            windowManager,
+            driver,
+            keyVault,
+            ocrEngine,
+            onUpdateStatus: updateBarStatus,
+            signal: cmdAbort.signal,
+          });
+          if (seq !== commandSeq || cmdAbort.signal.aborted) return;
+
+          if (!handledLocally) {
+            const settings = keyVault.loadSettings();
+            const hasCloudKey =
+              (settings.provider === "gemini-live" && Boolean(settings.hasGeminiKey)) ||
+              (settings.provider === "openai-realtime" && Boolean(settings.hasOpenaiKey)) ||
+              (settings.provider === "openrouter-live" && Boolean(settings.hasOpenrouterKey));
+
+            const message =
+              settings.provider === "offline"
+                ? 'Offline mode handles local commands: "open calculator", "open notepad", "open settings", "highlight center", "scroll down", "show numbers", "find <text>", "type <text>", "press <keys>", or "clear".'
+                : hasCloudKey || settings.provider === "ollama"
+                  ? 'Local command executor is active. Try "open calculator", "highlight center", "scroll down", "show numbers", "find <text>", or "clear" (live AI streaming connects in Phase 3).'
+                  : `No API key saved for ${settings.provider}. Add one in Settings, or try a local command like "open calculator", "highlight center", "scroll down", or "clear".`;
+
+            updateBarStatus({
+              mode: "done",
+              transcript: trimmed,
+              reply: message,
+              statusText: "Ready",
+            });
+          }
+        } catch (err) {
+          if (seq !== commandSeq || cmdAbort.signal.aborted) return;
+          const safeMessage = scrubSecrets(err instanceof Error ? err.message : String(err));
+          updateBarStatus({
+            mode: "error",
+            transcript: trimmed,
+            reply: safeMessage,
+            statusText: safeMessage,
+            approval: null,
+          });
+        } finally {
+          if (localCmdAbort === cmdAbort) {
+            localCmdAbort = null;
+          }
+        }
+      })();
+      activeCommandRun = run.finally(() => {
+        if (activeCommandRun === run) {
+          activeCommandRun = null;
+        }
+      });
+      await run;
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_TOGGLE_MIC, async (event, active?: unknown, errorReason?: unknown) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (active !== undefined && typeof active !== "boolean") {
+        throw new Error("Invalid mic toggle argument.");
+      }
+      if (errorReason !== undefined && typeof errorReason !== "string") {
+        throw new Error("Invalid mic error message.");
+      }
+      toggleMicState(active, errorReason);
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_STOP, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      emergencyStop("Stopped.");
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_APPROVAL_REPLY, async (event, id: unknown, allow: unknown) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (typeof id !== "string" || typeof allow !== "boolean") {
+        throw new Error("Invalid approval reply payload.");
+      }
+      executor?.resolveApproval(id, allow);
+    });
+
+    ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event): AppSettings => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (!keyVault) throw new Error("Settings store not initialized.");
+      return keyVault.loadSettings();
+    });
+
+    ipcMain.handle(
+      IPC_CHANNELS.SETTINGS_SAVE,
+      async (event, partial: unknown): Promise<AppSettings> => {
+        if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+        if (!keyVault) throw new Error("Settings store not initialized.");
+        if (!partial || typeof partial !== "object" || Array.isArray(partial)) {
+          throw new Error("Invalid settings payload.");
+        }
+
+        const previous = keyVault.loadSettings();
+        let updated = keyVault.saveSettings(partial as Partial<AppSettings>);
+
+        if (updated.hotkey !== previous.hotkey) {
+          const registered = windowManager ? windowManager.registerGlobalHotkey(updated.hotkey) : true;
+          if (!registered) {
+            updated = keyVault.saveSettings({ hotkey: previous.hotkey });
+            throw new Error(`Hotkey "${String((partial as Partial<AppSettings>).hotkey)}" could not be registered; kept "${previous.hotkey}".`);
+          }
+        }
+        if (
+          mcpHost &&
+          JSON.stringify(updated.enabledPlugins) !== JSON.stringify(previous.enabledPlugins)
+        ) {
+          commandSeq += 1;
+          localCmdAbort?.abort(new Error("Plugin configuration changed."));
+          await executor?.cancelAndWait("Plugin configuration changed.");
+          if (activeCommandRun) await activeCommandRun.catch(() => {});
+          await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
+            console.warn("MCP re-initialization failed:", err instanceof Error ? err.message : err);
+          });
+        }
+        return updated;
+      },
+    );
+
+    ipcMain.handle(
+      IPC_CHANNELS.KEY_SET,
+      (event, provider: unknown, key: unknown): AppSettings => {
+        if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+        if (!keyVault) throw new Error("Settings store not initialized.");
+        if (provider !== "gemini" && provider !== "openai" && provider !== "openrouter") {
+          throw new Error("Unsupported API key provider.");
+        }
+        if (typeof key !== "string") {
+          throw new Error("API key must be a string.");
+        }
+        keyVault.setKey(provider as SecretProvider, key);
+        return keyVault.loadSettings();
+      },
+    );
+
+    ipcMain.handle(IPC_CHANNELS.PLUGINS_GET, (event): PluginStatus[] => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (!mcpHost || !keyVault) return [];
+      return mcpHost.listPlugins(keyVault.loadSettings().enabledPlugins);
+    });
+
+    ipcMain.handle(
+      IPC_CHANNELS.PLUGIN_TOGGLE,
+      async (event, pluginId: unknown, enabled: unknown): Promise<PluginStatus[]> => {
+        if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+        if (!mcpHost || !keyVault) throw new Error("Plugin host not initialized.");
+        if (typeof pluginId !== "string" || typeof enabled !== "boolean") {
+          throw new Error("Invalid plugin toggle arguments.");
+        }
+
+        const current = keyVault.loadSettings();
+        const updated = keyVault.saveSettings({
+          enabledPlugins: {
+            ...current.enabledPlugins,
+            [pluginId]: enabled,
+          },
+        });
+
+        commandSeq += 1;
+        localCmdAbort?.abort(new Error("Plugin toggled."));
+        await executor?.cancelAndWait("Plugin toggled.");
+        if (activeCommandRun) await activeCommandRun.catch(() => {});
+        await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
+          console.warn("MCP plugin toggle failed:", err instanceof Error ? err.message : err);
+        });
+
+        return mcpHost.listPlugins(updated.enabledPlugins);
+      },
+    );
+  }
+}

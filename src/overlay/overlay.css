@@ -1,0 +1,454 @@
+@import "../shared/tokens.css";
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  font-family: var(--font-ui);
+  color: var(--color-text);
+}
+
+.overlay-root {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.overlay-layer {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* ── Autonomous Virtual AI Cursor ───────────────────────────────────────── */
+
+.agent-cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 40;
+  will-change: transform;
+  transform: translate3d(0px, 0px, 0);
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-cursor {
+    transition: none;
+  }
+}
+
+.agent-cursor[hidden] {
+  display: none;
+}
+
+/* Anchor arrow tip cleanly at (0, 0) matching SVG tip coordinates (2, 2). */
+.agent-cursor-arrow {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  width: 32px;
+  height: 40px;
+  overflow: visible;
+  filter:
+    drop-shadow(0 3px 7px var(--color-shadow))
+    drop-shadow(0 0 10px rgba(102, 215, 255, 0.65));
+}
+
+.agent-cursor.is-active .agent-cursor-arrow {
+  filter:
+    drop-shadow(0 4px 8px var(--color-shadow))
+    drop-shadow(0 0 14px rgba(102, 215, 255, 0.95));
+}
+
+.agent-cursor-tag {
+  position: absolute;
+  left: 24px;
+  top: 26px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-solid);
+  border: 1.5px solid var(--color-ice);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow:
+    0 4px 14px var(--color-shadow),
+    0 0 12px var(--color-glow);
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
+  transition:
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
+}
+
+.agent-cursor-tag.is-flip-x {
+  left: auto;
+  right: 10px;
+}
+
+.agent-cursor-tag.is-flip-y {
+  top: -30px;
+}
+
+.agent-cursor.is-active .agent-cursor-tag.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-cursor-tag {
+    transform: none;
+    transition: opacity 120ms ease-out;
+  }
+
+  .agent-cursor.is-active .agent-cursor-tag.is-visible {
+    transform: none;
+  }
+}
+
+/* ── Click Halo Ripples ─────────────────────────────────────────────────── */
+
+.halo {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 35;
+  will-change: transform;
+}
+
+.halo-ring {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+  box-sizing: border-box;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.4);
+  will-change: transform, opacity;
+}
+
+.halo-ring--inner {
+  width: 34px;
+  height: 34px;
+  border: 2.5px solid var(--color-ice);
+  box-shadow:
+    0 0 14px rgba(102, 215, 255, 0.72),
+    inset 0 0 8px rgba(44, 146, 255, 0.42);
+  animation: halo-ripple-inner 900ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.halo-ring--outer {
+  width: 48px;
+  height: 48px;
+  border: 2px solid var(--color-sky);
+  box-shadow: 0 0 18px var(--color-glow);
+  animation: halo-ripple-outer 900ms cubic-bezier(0.2, 0.8, 0.2, 1) 60ms forwards;
+}
+
+.halo.is-fail .halo-ring--inner {
+  border-color: var(--color-stop);
+  box-shadow:
+    0 0 14px rgba(255, 126, 118, 0.75),
+    inset 0 0 8px rgba(255, 200, 97, 0.45);
+}
+
+.halo.is-fail .halo-ring--outer {
+  border-color: var(--color-warn);
+  box-shadow: 0 0 18px rgba(255, 200, 97, 0.55);
+}
+
+@keyframes halo-ripple-inner {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0;
+  }
+  20% {
+    transform: translate(-50%, -50%) scale(0.95);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes halo-ripple-outer {
+  0% {
+    transform: translate(-50%, -50%) scale(0.4);
+    opacity: 0;
+  }
+  24% {
+    transform: translate(-50%, -50%) scale(1.05);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.05);
+    opacity: 0;
+  }
+}
+
+@keyframes halo-reduced {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+  20% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .halo-ring--inner,
+  .halo-ring--outer {
+    animation: halo-reduced 650ms ease-out forwards;
+  }
+}
+
+/* ── Teach-Mode Vector Annotations ──────────────────────────────────────── */
+
+.mark-layer {
+  z-index: 20;
+}
+
+.mark-box-anchor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 20;
+  will-change: transform;
+}
+
+.mark-box {
+  box-sizing: border-box;
+  border: 3px solid var(--color-sky);
+  border-radius: var(--radius-card);
+  background: rgba(44, 146, 255, 0.08);
+  box-shadow:
+    0 0 0 2px var(--color-primary),
+    0 0 24px var(--color-glow);
+  pointer-events: none;
+  transform: scale(1);
+  will-change: transform, opacity;
+}
+
+.mark-pill {
+  position: fixed;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  padding: 6px 12px;
+  border-radius: var(--radius-tile);
+  background: var(--color-accent);
+  border: 2px solid var(--color-primary);
+  box-shadow:
+    0 6px 18px var(--color-shadow),
+    0 0 14px var(--color-glow);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  width: max-content;
+  max-width: 280px;
+  max-height: calc(100vh - 16px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.mark-label {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.mark-label-pointer-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform: scale(1);
+  transform-origin: 0 0;
+  will-change: transform, opacity;
+}
+
+.mark-label-pointer {
+  position: absolute;
+  left: -20px;
+  bottom: 0;
+  width: 40px;
+  height: 32px;
+  overflow: visible;
+  transform: rotate(180deg);
+  filter: drop-shadow(0 2px 6px var(--color-shadow));
+}
+
+.mark-label.is-below .mark-label-pointer {
+  bottom: auto;
+  top: 0;
+  transform: none;
+}
+
+.mark-label-pointer path {
+  fill: var(--color-accent);
+  stroke: var(--color-primary);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.mark-line-svg {
+  position: fixed;
+  inset: 0;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+  transform: scale(1);
+  will-change: transform, opacity;
+  filter: drop-shadow(0 2px 6px var(--color-shadow));
+}
+
+.mark-line-outline {
+  stroke: var(--color-primary);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+.mark-line-stroke {
+  stroke: var(--color-sky);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mark-box,
+  .mark-line-svg,
+  .mark-label-pointer-wrap {
+    animation: mark-fade-scale 260ms var(--ease-out) both;
+  }
+
+  .mark-pill {
+    animation: mark-fade-only 220ms var(--ease-out) both;
+  }
+}
+
+@keyframes mark-fade-scale {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mark-fade-only {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* ── Numbered Target Badges ─────────────────────────────────────────────── */
+
+.numbers-layer {
+  z-index: 30;
+}
+
+.number-badge {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.number-badge-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%) scale(1);
+  display: grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border-radius: var(--radius-control);
+  background: var(--color-accent);
+  color: var(--color-text);
+  border: 2px solid var(--color-primary);
+  box-shadow:
+    0 4px 12px var(--color-shadow),
+    0 0 12px var(--color-glow);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .number-badge-pill {
+    animation: badge-arrive 220ms var(--ease-out) both;
+  }
+}
+
+@keyframes badge-arrive {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .agent-cursor-tag,
+  .mark-pill,
+  .number-badge-pill {
+    border-width: 2px;
+  }
+}

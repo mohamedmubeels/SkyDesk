@@ -1,0 +1,65 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
+import type {
+  IPC_CHANNELS as IpcChannelsMap,
+  SkyDeskBarApi,
+  SkyDeskOverlayApi,
+} from "./shared/ipc";
+import type { AppSettings, BarStatusPayload, OverlayEvent } from "./shared/types";
+
+// Sandboxed preloads cannot require local relative modules at runtime;
+// keep channel names inline and type-checked against IPC_CHANNELS.
+const IPC_CHANNELS = {
+  BAR_STATUS: "skydesk:bar-status",
+  BAR_RESIZE: "skydesk:bar-resize",
+  BAR_COMMAND: "skydesk:bar-command",
+  BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
+  BAR_STOP: "skydesk:bar-stop",
+  BAR_APPROVAL_REPLY: "skydesk:bar-approval-reply",
+  BAR_AUDIO_CHUNK: "skydesk:bar-audio-chunk",
+  BAR_AUDIO_OUTPUT: "skydesk:bar-audio-output",
+  BAR_SCREEN_FRAME: "skydesk:bar-screen-frame",
+  BAR_REQUEST_FRAME: "skydesk:bar-request-frame",
+  SETTINGS_GET: "skydesk:settings-get",
+  SETTINGS_SAVE: "skydesk:settings-save",
+  KEY_SET: "skydesk:key-set",
+  PLUGINS_GET: "skydesk:plugins-get",
+  PLUGIN_TOGGLE: "skydesk:plugin-toggle",
+  OVERLAY_EVENT: "skydesk:overlay-event",
+} as const satisfies typeof IpcChannelsMap;
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_event: IpcRendererEvent, data: T) => cb(data);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
+const barApi: SkyDeskBarApi = {
+  onStatus: (cb) => subscribe<BarStatusPayload>(IPC_CHANNELS.BAR_STATUS, cb),
+  onAudioOutput: (cb) => subscribe<string>(IPC_CHANNELS.BAR_AUDIO_OUTPUT, cb),
+  onRequestFrame: (cb) => subscribe<void>(IPC_CHANNELS.BAR_REQUEST_FRAME, () => cb()),
+  resizeBar: (width, height) => ipcRenderer.send(IPC_CHANNELS.BAR_RESIZE, width, height),
+  sendTextCommand: (text) => ipcRenderer.invoke(IPC_CHANNELS.BAR_COMMAND, text),
+  toggleMic: (active, errorReason) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BAR_TOGGLE_MIC, active, errorReason),
+  stopExecution: () => ipcRenderer.invoke(IPC_CHANNELS.BAR_STOP),
+  respondApproval: (id, allow) => ipcRenderer.invoke(IPC_CHANNELS.BAR_APPROVAL_REPLY, id, allow),
+  sendAudioChunk: (pcm16Base64) => ipcRenderer.send(IPC_CHANNELS.BAR_AUDIO_CHUNK, pcm16Base64),
+  sendScreenFrame: (jpegDataUrl) => ipcRenderer.send(IPC_CHANNELS.BAR_SCREEN_FRAME, jpegDataUrl),
+  getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
+  saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SAVE, partial),
+  setApiKey: (provider, key) => ipcRenderer.invoke(IPC_CHANNELS.KEY_SET, provider, key),
+  getPlugins: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGINS_GET),
+  togglePlugin: (pluginId, enabled) => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_TOGGLE, pluginId, enabled),
+};
+
+const overlayApi: SkyDeskOverlayApi = {
+  onOverlayEvent: (cb) => subscribe<OverlayEvent>(IPC_CHANNELS.OVERLAY_EVENT, cb),
+};
+
+const isOverlayWindow =
+  typeof location !== "undefined" && location.pathname.toLowerCase().endsWith("overlay.html");
+
+if (!isOverlayWindow) {
+  contextBridge.exposeInMainWorld("skydeskBar", barApi);
+}
+contextBridge.exposeInMainWorld("skydeskOverlay", overlayApi);

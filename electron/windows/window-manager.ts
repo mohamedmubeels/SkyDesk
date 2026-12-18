@@ -1,0 +1,781 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import {
+  BrowserWindow,
+  Menu,
+  Tray,
+  desktopCapturer,
+  globalShortcut,
+  nativeImage,
+  screen,
+  session,
+  type DesktopCapturerSource,
+  type Display,
+  type Rectangle,
+} from "electron";
+import { IPC_CHANNELS } from "../shared/ipc";
+import type { BarStatusPayload, OverlayEvent } from "../shared/types";
+import type { ActiveWindowInfo, Win32Driver } from "../core/win32-driver";
+
+export const BAR_DEFAULT_WIDTH = 260;
+export const BAR_DEFAULT_HEIGHT = 56;
+const BAR_MIN_WIDTH = 220;
+const BAR_MAX_WIDTH = 720;
+const BAR_MIN_HEIGHT = 48;
+const BAR_TOP_OFFSET = 10;
+const DOUBLE_ESCAPE_WINDOW_MS = 450;
+
+export interface WindowManagerCallbacks {
+  onShowBar: () => void;
+  onToggleListening: () => void;
+  onStopAction: () => void;
+  onEmergencyAbort: () => void;
+  onQuit: () => void;
+  canEmergencyAbort?: () => boolean;
+  onBarReady?: () => void;
+  onBarClosed?: () => void;
+  onDisplayChanged?: () => void;
+  onOverlayVisibilityChange?: () => void;
+  onOverlayCleared?: () => void;
+}
+
+function resolvePreloadPath(): string {
+  return path.join(__dirname, "../preload.js");
+}
+
+function loadRendererPage(win: BrowserWindow, page: "bar.html" | "overlay.html"): void {
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
+  if (devServerUrl) {
+    const base = devServerUrl.replace(/\/+$/, "");
+    void win.loadURL(`${base}/${page}`);
+    return;
+  }
+  const distPath =
+    page === "bar.html"
+      ? path.join(__dirname, "../../dist/bar.html")
+      : path.join(__dirname, "../../dist/overlay.html");
+  void win.loadFile(distPath);
+}
+
+function lockWindowNavigation(win: BrowserWindow): void {
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => {
+    event.preventDefault();
+  });
+}
+
+function resolveTrayIcon(): Electron.NativeImage {
+  const candidates = [
+    path.join(__dirname, "../../build/tray.png"),
+    path.join(__dirname, "../../build/icon.png"),
+    path.join(process.resourcesPath ?? "", "build/tray.png"),
+    path.join(process.resourcesPath ?? "", "build/icon.png"),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate || !existsSync(candidate)) continue;
+    const loaded = nativeImage.createFromPath(candidate);
+    if (!loaded.isEmpty()) {
+      return loaded.resize({ width: 18, height: 18 });
+    }
+  }
+  return nativeImage.createEmpty();
+}
+
+export function selectPrimaryScreenSource(
+  sources: DesktopCapturerSource[],
+  primaryDisplayId: number,
+  driver: Win32Driver | null,
+): DesktopCapturerSource | null {
+  const only = (list: DesktopCapturerSource[]) => (list.length === 1 ? list[0] : null);
+  const named = sources.filter((source) => source.display_id === String(primaryDisplayId));
+  if (named.length > 0) return only(named);
+  if (sources.length <= 1) return only(sources);
+  // Windows non-DXGI capture can omit display_id; fall back to Win32 primary index.
+  if (!driver || sources.some((source) => Boolean(source.display_id))) return null;
+  const primaryIndex = driver.primaryDisplayIndex();
+  if (primaryIndex === null || !Number.isSafeInteger(primaryIndex)) return null;
+  return only(sources.filter((source) => source.id.startsWith(`screen:${primaryIndex}:`)));
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.min(max, Math.max(min, value));
+}
+
+export class WindowManager {
+  private overlayWindow: BrowserWindow | null = null;
+  private barWindow: BrowserWindow | null = null;
+  private tray: Tray | null = null;
+  private driver: Win32Driver | null = null;
+
+  private parked = false;
+  private lastBarBounds: Rectangle | null = null;
+  private anchorCenterX: number | null = null;
+  private anchorTopY: number | null = null;
+  private lastExternalWindow: ActiveWindowInfo | null = null;
+  private externalWatchTimer: NodeJS.Timeout | null = null;
+
+  private registeredHotkey: string | null = null;
+  private hotkeyCallback: (() => void) | null = null;
+  private escapeArmed = false;
+  private lastEscapeAt = 0;
+
+  private overlayAutoClearTimer: NodeJS.Timeout | null = null;
+  private overlayHideTimer: NodeJS.Timeout | null = null;
+  private displayListenersAttached = false;
+  private mediaHandlersRegistered = false;
+
+  private readonly handleDisplayChange = () => {
+    this.syncOverlayBounds();
+    if (this.barWindow && !this.barWindow.isDestroyed()) {
+      const current = this.barWindow.getBounds();
+      this.resizeBar(current.width, current.height);
+    }
+    this.callbacks.onDisplayChanged?.();
+  };
+
+  constructor(private readonly callbacks: WindowManagerCallbacks) {}
+
+  createWindows(driver: Win32Driver | null, initialHotkey = "CommandOrControl+Space"): void {
+    this.driver = driver;
+    const primary = screen.getPrimaryDisplay();
+
+    this.createOverlayWindow(primary);
+    this.createBarWindow(primary);
+    this.registerMediaHandlers();
+    this.createTray();
+    this.registerGlobalHotkey(initialHotkey, () => this.callbacks.onToggleListening());
+    this.trackLastExternalWindow(driver);
+    this.attachDisplayListeners();
+  }
+
+  private createOverlayWindow(primary: Display): void {
+    if (this.overlayWindow && !this.overlayWindow.isDestroyed()) return;
+
+    const overlay = new BrowserWindow({
+      x: primary.bounds.x,
+      y: primary.bounds.y,
+      width: primary.bounds.width,
+      height: primary.bounds.height,
+      frame: false,
+      transparent: true,
+      focusable: false,
+      resizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: resolvePreloadPath(),
+        sandbox: true,
+        contextIsolation: true,
+        backgroundThrottling: false,
+      },
+    });
+
+    overlay.setIgnoreMouseEvents(true);
+    overlay.setAlwaysOnTop(true, "screen-saver");
+    overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    lockWindowNavigation(overlay);
+    loadRendererPage(overlay, "overlay.html");
+
+    overlay.on("show", () => {
+      this.callbacks.onOverlayVisibilityChange?.();
+    });
+
+    overlay.on("hide", () => {
+      this.callbacks.onOverlayVisibilityChange?.();
+    });
+
+    overlay.on("closed", () => {
+      if (this.overlayWindow === overlay) {
+        this.overlayWindow = null;
+      }
+      this.callbacks.onOverlayVisibilityChange?.();
+    });
+
+    this.overlayWindow = overlay;
+  }
+
+  private createBarWindow(primary: Display): void {
+    if (this.barWindow && !this.barWindow.isDestroyed()) return;
+
+    const initialBounds = this.computeBarBounds(
+      primary.workArea,
+      BAR_DEFAULT_WIDTH,
+      BAR_DEFAULT_HEIGHT,
+      true,
+    );
+    this.lastBarBounds = initialBounds;
+
+    const bar = new BrowserWindow({
+      x: initialBounds.x,
+      y: initialBounds.y,
+      width: initialBounds.width,
+      height: initialBounds.height,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: resolvePreloadPath(),
+        sandbox: true,
+        contextIsolation: true,
+        backgroundThrottling: false,
+      },
+    });
+
+    bar.setAlwaysOnTop(true, "floating");
+    bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    lockWindowNavigation(bar);
+
+    bar.webContents.on("before-input-event", (_event, input) => {
+      if (
+        !this.escapeArmed &&
+        this.callbacks.canEmergencyAbort?.() &&
+        input.type === "keyDown" &&
+        input.key === "Escape" &&
+        !input.isAutoRepeat
+      ) {
+        this.handleEscapePress();
+      }
+    });
+
+    bar.once("ready-to-show", () => {
+      this.showBar(true);
+      this.callbacks.onBarReady?.();
+    });
+
+    bar.webContents.on("did-finish-load", () => {
+      this.callbacks.onBarReady?.();
+    });
+
+    bar.on("closed", () => {
+      if (this.barWindow === bar) {
+        this.barWindow = null;
+      }
+      this.callbacks.onBarClosed?.();
+    });
+
+    loadRendererPage(bar, "bar.html");
+    this.barWindow = bar;
+  }
+
+  private registerMediaHandlers(): void {
+    if (this.mediaHandlersRegistered) return;
+    this.mediaHandlersRegistered = true;
+
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      try {
+        const bar = this.barWindow;
+        if (!bar || bar.isDestroyed() || !request.frame || request.frame !== bar.webContents.mainFrame) {
+          callback(null);
+          return;
+        }
+        const primary = screen.getPrimaryDisplay();
+        const sources = await desktopCapturer.getSources({
+          types: ["screen"],
+          thumbnailSize: { width: 0, height: 0 },
+        });
+        const source = selectPrimaryScreenSource(sources, primary.id, this.driver);
+        callback(source ? { video: source } : null);
+      } catch {
+        try {
+          callback(null);
+        } catch {
+          // Callback may fail if requesting frame has already disposed.
+        }
+      }
+    });
+
+    session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+      const bar = this.barWindow;
+      const isBarWebContents = Boolean(bar && !bar.isDestroyed() && webContents === bar.webContents);
+      return isBarWebContents && (permission === "media" || permission === "display-capture");
+    });
+
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+      const bar = this.barWindow;
+      const isBarWebContents = Boolean(bar && !bar.isDestroyed() && webContents === bar.webContents);
+      const allowed = isBarWebContents && (permission === "media" || permission === "display-capture");
+      callback(allowed);
+    });
+  }
+
+  private createTray(): void {
+    if (this.tray) return;
+    const tray = new Tray(resolveTrayIcon());
+    tray.setToolTip("SkyDesk");
+
+    const menu = Menu.buildFromTemplate([
+      {
+        label: "Show SkyDesk",
+        click: () => this.callbacks.onShowBar(),
+      },
+      {
+        label: "Toggle Listening (Ctrl+Space)",
+        click: () => this.callbacks.onToggleListening(),
+      },
+      {
+        label: "Stop Action (Esc Esc)",
+        click: () => this.callbacks.onStopAction(),
+      },
+      { type: "separator" },
+      {
+        label: "Quit",
+        click: () => this.callbacks.onQuit(),
+      },
+    ]);
+
+    tray.setContextMenu(menu);
+    tray.on("click", () => this.callbacks.onShowBar());
+    this.tray = tray;
+  }
+
+  private attachDisplayListeners(): void {
+    if (this.displayListenersAttached) return;
+    this.displayListenersAttached = true;
+    screen.on("display-metrics-changed", this.handleDisplayChange);
+    screen.on("display-removed", this.handleDisplayChange);
+    screen.on("display-added", this.handleDisplayChange);
+  }
+
+  private detachDisplayListeners(): void {
+    if (!this.displayListenersAttached) return;
+    this.displayListenersAttached = false;
+    screen.removeListener("display-metrics-changed", this.handleDisplayChange);
+    screen.removeListener("display-removed", this.handleDisplayChange);
+    screen.removeListener("display-added", this.handleDisplayChange);
+  }
+
+  private computeBarBounds(
+    workArea: Rectangle,
+    requestedWidth: number,
+    requestedHeight: number,
+    resetAnchor = false,
+  ): Rectangle {
+    const width = clamp(
+      Math.ceil(requestedWidth),
+      Math.min(BAR_MIN_WIDTH, workArea.width),
+      Math.min(BAR_MAX_WIDTH, workArea.width),
+    );
+    const height = clamp(
+      Math.ceil(requestedHeight),
+      BAR_MIN_HEIGHT,
+      Math.max(BAR_MIN_HEIGHT, workArea.height - 16),
+    );
+
+    if (resetAnchor || this.anchorCenterX === null || this.anchorTopY === null) {
+      this.anchorCenterX = workArea.x + workArea.width / 2;
+      this.anchorTopY = workArea.y + BAR_TOP_OFFSET;
+    }
+
+    const x = clamp(
+      Math.round(this.anchorCenterX - width / 2),
+      workArea.x,
+      workArea.x + workArea.width - width,
+    );
+    const y = clamp(
+      Math.round(this.anchorTopY),
+      workArea.y,
+      workArea.y + workArea.height - height,
+    );
+
+    return { x, y, width, height };
+  }
+
+  getBarWindow(): BrowserWindow | null {
+    return this.barWindow;
+  }
+
+  getOverlayWindow(): BrowserWindow | null {
+    return this.overlayWindow;
+  }
+
+  resizeBar(width: number, height: number): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+
+    const current = this.barWindow.getBounds();
+    const workArea = screen.getDisplayMatching(current).workArea;
+
+    // Detect intentional user drag (>2px tolerance for fractional DPI rounding) to update the horizontal anchor.
+    if (
+      !this.lastBarBounds ||
+      Math.abs(current.x - this.lastBarBounds.x) > 2 ||
+      Math.abs(current.y - this.lastBarBounds.y) > 2
+    ) {
+      this.anchorCenterX = current.x + current.width / 2;
+      this.anchorTopY = current.y;
+    }
+
+    const next = this.computeBarBounds(workArea, width, height, false);
+    this.lastBarBounds = next;
+
+    if (
+      next.x !== current.x ||
+      next.y !== current.y ||
+      next.width !== current.width ||
+      next.height !== current.height
+    ) {
+      this.barWindow.setBounds(next);
+    }
+  }
+
+  showBar(focus = true): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    this.parked = false;
+    if (focus) {
+      this.barWindow.show();
+      this.barWindow.focus();
+    } else {
+      this.barWindow.showInactive();
+    }
+  }
+
+  hideBar(): void {
+    this.parked = false;
+    if (this.barWindow && !this.barWindow.isDestroyed() && this.barWindow.isVisible()) {
+      this.barWindow.hide();
+    }
+  }
+
+  parkBarForCapture(point?: { x: number; y: number }): boolean {
+    if (!this.barWindow || this.barWindow.isDestroyed() || !this.barWindow.isVisible()) {
+      return false;
+    }
+    if (point) {
+      const bounds = this.barWindow.getBounds();
+      const pad = 6;
+      const overlaps =
+        point.x >= bounds.x - pad &&
+        point.y >= bounds.y - pad &&
+        point.x <= bounds.x + bounds.width + pad &&
+        point.y <= bounds.y + bounds.height + pad;
+      if (!overlaps) return false;
+    }
+    this.parked = true;
+    this.barWindow.hide();
+    return true;
+  }
+
+  restoreBar(): void {
+    if (!this.parked) return;
+    this.parked = false;
+    if (this.barWindow && !this.barWindow.isDestroyed() && !this.barWindow.isVisible()) {
+      this.barWindow.showInactive();
+    }
+  }
+
+  trackLastExternalWindow(driver: Win32Driver | null, intervalMs = 200): () => void {
+    if (this.externalWatchTimer) {
+      clearInterval(this.externalWatchTimer);
+      this.externalWatchTimer = null;
+    }
+    this.driver = driver;
+    if (!driver) return () => {};
+
+    const sample = () => {
+      if (!this.barWindow || this.barWindow.isDestroyed()) {
+        if (this.externalWatchTimer) {
+          clearInterval(this.externalWatchTimer);
+          this.externalWatchTimer = null;
+        }
+        return;
+      }
+      if (this.barWindow.isFocused()) return;
+      try {
+        const info = driver.activeWindowInfo();
+        if (info && info.hwnd !== 0n && info.pid !== process.pid) {
+          this.lastExternalWindow = info;
+        }
+      } catch {
+        // Ignore transient Win32 foreground inspection failures.
+      }
+    };
+
+    sample();
+    this.externalWatchTimer = setInterval(sample, intervalMs);
+    this.externalWatchTimer.unref?.();
+
+    return () => {
+      if (this.externalWatchTimer) {
+        clearInterval(this.externalWatchTimer);
+        this.externalWatchTimer = null;
+      }
+    };
+  }
+
+  getLastExternalWindow(): ActiveWindowInfo | null {
+    return this.lastExternalWindow;
+  }
+
+  releaseFocusToExternalWindow(driver: Win32Driver | null = this.driver): boolean {
+    const bar = this.barWindow;
+    if (!bar || bar.isDestroyed()) return false;
+
+    const focusLastExternal = (): void => {
+      if (!driver || !this.lastExternalWindow || this.lastExternalWindow.hwnd === 0n) return;
+      const focused = driver.focusWindow(this.lastExternalWindow.hwnd);
+      if (!focused) {
+        this.lastExternalWindow = null;
+      }
+    };
+
+    if (bar.isFocused()) {
+      bar.blur();
+      focusLastExternal();
+      // Windows may retain foreground focus after blur(); hide + showInactive only if still focused.
+      const stillSelfFocused =
+        bar.isFocused() && (!driver || driver.activeWindowInfo()?.pid === process.pid);
+      if (stillSelfFocused && bar.isVisible()) {
+        bar.hide();
+        bar.showInactive();
+      }
+    }
+
+    if (!driver) return !bar.isFocused();
+
+    const current = driver.activeWindowInfo();
+    if (current && current.pid === process.pid) {
+      focusLastExternal();
+    }
+
+    const verified = driver.activeWindowInfo();
+    return Boolean(verified && verified.hwnd !== 0n && verified.pid !== process.pid && !bar.isFocused());
+  }
+
+  sendBarStatus(payload: BarStatusPayload): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    this.barWindow.webContents.send(IPC_CHANNELS.BAR_STATUS, payload);
+  }
+
+  sendBarRequestFrame(): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    this.barWindow.webContents.send(IPC_CHANNELS.BAR_REQUEST_FRAME);
+  }
+
+  private syncOverlayBounds(): void {
+    if (!this.overlayWindow || this.overlayWindow.isDestroyed()) return;
+    const bounds = screen.getPrimaryDisplay().bounds;
+    const current = this.overlayWindow.getBounds();
+    if (
+      current.x !== bounds.x ||
+      current.y !== bounds.y ||
+      current.width !== bounds.width ||
+      current.height !== bounds.height
+    ) {
+      this.overlayWindow.setBounds(bounds);
+    }
+  }
+
+  sendOverlayEvent(event: OverlayEvent, options: { autoClearMs?: number } = {}): void {
+    const overlay = this.overlayWindow;
+    if (!overlay || overlay.isDestroyed()) return;
+
+    if (event.type === "clear") {
+      this.clearOverlay();
+      return;
+    }
+
+    if (this.overlayHideTimer) {
+      clearTimeout(this.overlayHideTimer);
+      this.overlayHideTimer = null;
+    }
+
+    if (event.type !== "cursor-hide") {
+      this.syncOverlayBounds();
+      if (!overlay.isVisible()) {
+        overlay.showInactive();
+        this.callbacks.onOverlayVisibilityChange?.();
+      }
+    }
+
+    overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
+
+    if (options.autoClearMs && options.autoClearMs > 0) {
+      if (this.overlayAutoClearTimer) clearTimeout(this.overlayAutoClearTimer);
+      this.overlayAutoClearTimer = setTimeout(() => {
+        this.overlayAutoClearTimer = null;
+        this.clearOverlay();
+      }, options.autoClearMs);
+      this.overlayAutoClearTimer.unref?.();
+    }
+  }
+
+  scheduleOverlayHide(delayMs = 850): void {
+    if (this.overlayAutoClearTimer) return;
+    if (this.overlayHideTimer) clearTimeout(this.overlayHideTimer);
+    this.overlayHideTimer = setTimeout(() => {
+      this.overlayHideTimer = null;
+      if (this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible()) {
+        this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
+          type: "cursor-hide",
+        } satisfies OverlayEvent);
+        this.overlayWindow.hide();
+        this.callbacks.onOverlayVisibilityChange?.();
+      }
+    }, delayMs);
+    this.overlayHideTimer.unref?.();
+  }
+
+  clearOverlay(): void {
+    if (this.overlayAutoClearTimer) {
+      clearTimeout(this.overlayAutoClearTimer);
+      this.overlayAutoClearTimer = null;
+    }
+    if (this.overlayHideTimer) {
+      clearTimeout(this.overlayHideTimer);
+      this.overlayHideTimer = null;
+    }
+    if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
+      const wasVisible = this.overlayWindow.isVisible();
+      this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
+        type: "clear",
+      } satisfies OverlayEvent);
+      if (wasVisible) {
+        this.overlayWindow.hide();
+        this.callbacks.onOverlayVisibilityChange?.();
+      }
+    }
+    this.callbacks.onOverlayCleared?.();
+  }
+
+  isOverlayVisible(): boolean {
+    return Boolean(this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible());
+  }
+
+  registerGlobalHotkey(accelerator: string, onTrigger?: () => void): boolean {
+    if (onTrigger) this.hotkeyCallback = onTrigger;
+
+    const trimmed = accelerator.trim();
+    if (!trimmed) return false;
+    // Reserve Escape / Esc for the global emergency abort trigger.
+    if (/^(?:esc|escape)$/i.test(trimmed)) return false;
+
+    const previous = this.registeredHotkey;
+    if (previous) {
+      try {
+        globalShortcut.unregister(previous);
+      } catch {
+        // Ignore cleanup errors on already-unregistered accelerators.
+      }
+      this.registeredHotkey = null;
+    }
+
+    try {
+      const ok = globalShortcut.register(trimmed, () => {
+        this.hotkeyCallback?.();
+      });
+      if (ok) {
+        this.registeredHotkey = trimmed;
+        return true;
+      }
+    } catch {
+      // Fall through and restore previous accelerator if possible.
+    }
+
+    if (previous) {
+      try {
+        if (
+          globalShortcut.register(previous, () => {
+            this.hotkeyCallback?.();
+          })
+        ) {
+          this.registeredHotkey = previous;
+        }
+      } catch {
+        // Ignore restore errors
+      }
+    }
+    return false;
+  }
+
+  armDoubleEscape(): void {
+    if (this.escapeArmed) return;
+    try {
+      this.escapeArmed = globalShortcut.register("Escape", () => {
+        this.handleEscapePress();
+      });
+    } catch {
+      this.escapeArmed = false;
+    }
+  }
+
+  disarmDoubleEscape(): void {
+    this.lastEscapeAt = 0;
+    if (!this.escapeArmed) return;
+    try {
+      globalShortcut.unregister("Escape");
+    } catch {
+      // Ignore
+    }
+    this.escapeArmed = false;
+  }
+
+  isDoubleEscapeArmed(): boolean {
+    return this.escapeArmed;
+  }
+
+  private handleEscapePress(): void {
+    const now = Date.now();
+    if (this.lastEscapeAt > 0 && now - this.lastEscapeAt <= DOUBLE_ESCAPE_WINDOW_MS) {
+      this.lastEscapeAt = 0;
+      this.callbacks.onEmergencyAbort();
+      return;
+    }
+    this.lastEscapeAt = now;
+  }
+
+  setTrayTooltip(text: string): void {
+    if (this.tray && !this.tray.isDestroyed()) {
+      this.tray.setToolTip(text);
+    }
+  }
+
+  destroyTray(): void {
+    if (this.tray && !this.tray.isDestroyed()) {
+      this.tray.destroy();
+    }
+    this.tray = null;
+  }
+
+  dispose(): void {
+    this.detachDisplayListeners();
+    if (this.externalWatchTimer) {
+      clearInterval(this.externalWatchTimer);
+      this.externalWatchTimer = null;
+    }
+    if (this.overlayAutoClearTimer) {
+      clearTimeout(this.overlayAutoClearTimer);
+      this.overlayAutoClearTimer = null;
+    }
+    if (this.overlayHideTimer) {
+      clearTimeout(this.overlayHideTimer);
+      this.overlayHideTimer = null;
+    }
+    this.disarmDoubleEscape();
+    if (this.registeredHotkey) {
+      try {
+        globalShortcut.unregister(this.registeredHotkey);
+      } catch {
+        // Ignore
+      }
+      this.registeredHotkey = null;
+    }
+    if (this.mediaHandlersRegistered) {
+      try {
+        session.defaultSession.setDisplayMediaRequestHandler(null);
+        session.defaultSession.setPermissionRequestHandler(null);
+        session.defaultSession.setPermissionCheckHandler(null);
+      } catch {
+        // Ignore session teardown errors if app is quitting
+      }
+      this.mediaHandlersRegistered = false;
+    }
+    this.destroyTray();
+  }
+}

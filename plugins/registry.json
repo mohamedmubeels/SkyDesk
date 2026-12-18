@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "description": "Modular plugin registry for SkyDesk Windows desktop agent (MCP + native Windows plugins)",
+  "plugins": [
+    {
+      "id": "win32-input",
+      "name": "Windows Native Input Controller",
+      "kind": "native-win32",
+      "enabled": true,
+      "capabilities": ["mouse.move", "mouse.click", "mouse.scroll", "keyboard.type", "keyboard.shortcut"],
+      "driver": "koffi (user32.dll SendInput / SetCursorPos)"
+    },
+    {
+      "id": "win32-uia",
+      "name": "Windows UI Automation Inspector",
+      "kind": "native-uia",
+      "enabled": true,
+      "capabilities": ["window.active", "controls.tree", "controls.hitTest"],
+      "driver": "Persistent .NET UIAutomationClient daemon (Per-Monitor DPI Aware v2)"
+    },
+    {
+      "id": "local-ocr",
+      "name": "Offline Screen OCR Engine",
+      "kind": "wasm",
+      "enabled": true,
+      "capabilities": ["screen.ocr", "screen.findText"],
+      "package": "tesseract-wasm"
+    },
+    {
+      "id": "mcp-filesystem",
+      "name": "Filesystem MCP Plugin",
+      "kind": "mcp-stdio",
+      "enabled": true,
+      "capabilities": ["fs.read", "fs.write", "fs.list", "fs.search"],
+      "package": "@modelcontextprotocol/server-filesystem",
+      "requireApprovalFor": ["write_file", "edit_file", "append_file", "copy_file", "move_file", "create_directory"]
+    },
+    {
+      "id": "win-apps-launcher",
+      "name": "Windows Apps & Shell Bridge",
+      "kind": "native-windows",
+      "enabled": true,
+      "capabilities": ["app.launch", "app.listInstalled"],
+      "requireApprovalFor": ["app.launch.shell", "app.launch.url"]
+    }
+  ]
+}

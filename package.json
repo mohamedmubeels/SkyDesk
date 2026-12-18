@@ -1,0 +1,94 @@
+{
+  "name": "skydesk-win",
+  "productName": "SkyDesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Windows desktop voice-and-vision assistant with Skydive-grade overlay, virtual cursor, and MCP plugins.",
+  "license": "MIT",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build:ui": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:ui && npm run build:electron",
+    "start": "electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^3.11.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server-filesystem": "^2.4.3",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "electron-updater": "^6.8.11",
+    "koffi": "^3.5.1",
+    "lucide-react": "^1.94.0",
+    "openai": "^7.77.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tesseract-wasm": "^0.11.0",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  },
+  "build": {
+    "appId": "com.skydesk.windows",
+    "productName": "SkyDesk",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "plugins/**/*",
+      "build/tray.png",
+      "build/icon.png",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/@modelcontextprotocol/**",
+      "node_modules/@hono/**",
+      "node_modules/hono/**",
+      "node_modules/@isaacs/**",
+      "node_modules/@opentelemetry/**",
+      "node_modules/balanced-match/**",
+      "node_modules/brace-expansion/**",
+      "node_modules/diff/**",
+      "node_modules/minimatch/**",
+      "node_modules/zod/**",
+      "node_modules/koffi/**",
+      "node_modules/tesseract-wasm/**",
+      "node_modules/@tesseract.js-data/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "SkyDesk-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SkyDesk"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+import type {
+  AppSettings,
+  BarStatusPayload,
+  OverlayEvent,
+  PluginStatus,
+} from "./types";
+
+export const IPC_CHANNELS = {
+  BAR_STATUS: "skydesk:bar-status",
+  BAR_RESIZE: "skydesk:bar-resize",
+  BAR_COMMAND: "skydesk:bar-command",
+  BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
+  BAR_STOP: "skydesk:bar-stop",
+  BAR_APPROVAL_REPLY: "skydesk:bar-approval-reply",
+  BAR_AUDIO_CHUNK: "skydesk:bar-audio-chunk",
+  BAR_AUDIO_OUTPUT: "skydesk:bar-audio-output",
+  BAR_SCREEN_FRAME: "skydesk:bar-screen-frame",
+  BAR_REQUEST_FRAME: "skydesk:bar-request-frame",
+  SETTINGS_GET: "skydesk:settings-get",
+  SETTINGS_SAVE: "skydesk:settings-save",
+  KEY_SET: "skydesk:key-set",
+  PLUGINS_GET: "skydesk:plugins-get",
+  PLUGIN_TOGGLE: "skydesk:plugin-toggle",
+  OVERLAY_EVENT: "skydesk:overlay-event",
+} as const;
+
+export interface SkyDeskBarApi {
+  onStatus(cb: (payload: BarStatusPayload) => void): () => void;
+  onAudioOutput(cb: (pcmBase64: string) => void): () => void;
+  onRequestFrame(cb: () => void): () => void;
+  resizeBar(width: number, height: number): void;
+  sendTextCommand(text: string): Promise<void>;
+  toggleMic(active?: boolean, errorReason?: string): Promise<void>;
+  stopExecution(): Promise<void>;
+  respondApproval(id: string, allow: boolean): Promise<void>;
+  sendAudioChunk(pcm16Base64: string): void;
+  sendScreenFrame(jpegDataUrl: string): void;
+  getSettings(): Promise<AppSettings>;
+  saveSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
+  setApiKey(provider: "gemini" | "openai" | "openrouter", key: string): Promise<AppSettings>;
+  getPlugins(): Promise<PluginStatus[]>;
+  togglePlugin(pluginId: string, enabled: boolean): Promise<PluginStatus[]>;
+}
+
+export interface SkyDeskOverlayApi {
+  onOverlayEvent(cb: (event: OverlayEvent) => void): () => void;
+}

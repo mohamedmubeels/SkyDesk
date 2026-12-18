@@ -1,0 +1,432 @@
+import { setTimeout as delay } from "node:timers/promises";
+import koffi from "koffi";
+import { checkUserTakeover, type Point } from "./input-guard";
+import { normalizeChord } from "./policy";
+
+const KEY_CODES: Record<string, number> = {
+  enter: 0x0d,
+  tab: 0x09,
+  space: 0x20,
+  escape: 0x1b,
+  backspace: 0x08,
+  delete: 0x2e,
+  left: 0x25,
+  up: 0x26,
+  right: 0x27,
+  down: 0x28,
+  home: 0x24,
+  end: 0x23,
+  pageup: 0x21,
+  pagedown: 0x22,
+  insert: 0x2d,
+  ctrl: 0x11,
+  shift: 0x10,
+  alt: 0x12,
+  meta: 0x5b,
+  "-": 0xbd,
+  "=": 0xbb,
+  ",": 0xbc,
+  ".": 0xbe,
+  "/": 0xbf,
+  ";": 0xba,
+  "'": 0xde,
+  "[": 0xdb,
+  "]": 0xdd,
+  "\\": 0xdc,
+  "`": 0xc0,
+};
+
+for (let i = 0; i < 26; i += 1) KEY_CODES[String.fromCharCode(97 + i)] = 65 + i;
+for (let i = 0; i < 10; i += 1) KEY_CODES[String(i)] = 48 + i;
+for (let i = 1; i <= 12; i += 1) KEY_CODES[`f${i}`] = 0x70 + (i - 1);
+
+const EXTENDED_KEYS = new Set([0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2d, 0x2e, 0x5b]);
+
+const INPUT_MOUSE = 0;
+const INPUT_KEYBOARD = 1;
+const MOUSEEVENTF_MOVE = 0x0001;
+const MOUSEEVENTF_LEFTDOWN = 0x0002;
+const MOUSEEVENTF_LEFTUP = 0x0004;
+const MOUSEEVENTF_RIGHTDOWN = 0x0008;
+const MOUSEEVENTF_RIGHTUP = 0x0010;
+const MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+const MOUSEEVENTF_MIDDLEUP = 0x0040;
+const MOUSEEVENTF_WHEEL = 0x0800;
+const MOUSEEVENTF_HWHEEL = 0x1000;
+const MOUSEEVENTF_VIRTUALDESK = 0x4000;
+const MOUSEEVENTF_ABSOLUTE = 0x8000;
+
+export interface ActiveWindowInfo {
+  hwnd: bigint;
+  pid: number;
+  title: string;
+  bounds: { x: number; y: number; width: number; height: number } | null;
+}
+
+export interface VirtualScreenBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Win32Driver {
+  activeWindow(): bigint;
+  activeWindowInfo(): ActiveWindowInfo | null;
+  focusWindow(hwnd: bigint | number): boolean;
+  virtualScreenBounds(): VirtualScreenBounds;
+  cursorPos(): Point;
+  heldKey(vk: number): number;
+  primaryDisplayIndex(): number | null;
+  move(pt: Point): void;
+  glideTo(
+    target: Point,
+    options?: {
+      from?: Point;
+      durationMs?: number;
+      signal?: AbortSignal;
+      allowedMouseButtons?: readonly number[];
+      onFrame?: (pt: Point) => void;
+    },
+  ): Promise<void>;
+  click(pt: Point, button?: "left" | "right" | "middle", count?: number, signal?: AbortSignal): Promise<void>;
+  drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void): Promise<void>;
+  scroll(dy: number, dx?: number): void;
+  typeText(text: string, signal?: AbortSignal): Promise<void>;
+  pressChord(chord: string): void;
+}
+
+/** Minimum-jerk trajectory s(t) = 10t^3 - 15t^4 + 6t^5 for smooth human-like motion. */
+export function minimumJerk(t: number): number {
+  if (!Number.isFinite(t)) return 0;
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * c * (10 + c * (-15 + 6 * c));
+}
+
+let structsRegistered = false;
+function ensureWin32Structs(): void {
+  if (structsRegistered) return;
+  koffi.struct("POINT", { x: "int32_t", y: "int32_t" });
+  koffi.struct("RECT", {
+    left: "int32_t",
+    top: "int32_t",
+    right: "int32_t",
+    bottom: "int32_t",
+  });
+  structsRegistered = true;
+}
+
+export function createWin32Driver(): Win32Driver {
+  if (process.platform !== "win32") {
+    throw new Error("Win32Driver is supported only on Windows.");
+  }
+  if (process.arch !== "x64") {
+    throw new Error(`Win32Driver x64 INPUT struct requires x64 Windows (found ${process.arch}).`);
+  }
+
+  ensureWin32Structs();
+  const user32 = koffi.load("user32.dll");
+
+  // Set process and thread Per-Monitor DPI Awareness v2 when supported.
+  let setThreadDpi: ((ctx: number) => number) | null = null;
+  try {
+    const setProcessDpi = user32.func("int SetProcessDpiAwarenessContext(intptr_t)");
+    setProcessDpi(-4);
+    setThreadDpi = user32.func("int SetThreadDpiAwarenessContext(intptr_t)");
+    setThreadDpi(-4);
+  } catch {
+    setThreadDpi = null;
+  }
+
+  const setCursorPos = user32.func("int SetCursorPos(int, int)");
+  const getCursorPos = user32.func("int GetCursorPos(_Out_ POINT *)");
+  const sendInput = user32.func("uint32_t SendInput(uint32_t, const void *, int)");
+  const getForegroundWindow = user32.func("uintptr_t GetForegroundWindow()");
+  const setForegroundWindow = user32.func("int SetForegroundWindow(uintptr_t)");
+  const getWindowTextW = user32.func("int GetWindowTextW(uintptr_t, uint16_t *, int)");
+  const getWindowThreadProcessId = user32.func("uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)");
+  const getWindowRect = user32.func("int GetWindowRect(uintptr_t, _Out_ RECT *)");
+  const getAsyncKeyState = user32.func("int16_t GetAsyncKeyState(int)");
+  const getSystemMetrics = user32.func("int GetSystemMetrics(int)");
+  const enumDisplayDevicesW = user32.func(
+    "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
+  );
+
+  function ensureThreadDpi(): void {
+    try {
+      setThreadDpi?.(-4);
+    } catch {
+      // Ignore on unsupported hosts
+    }
+  }
+
+  function virtualScreenBounds(): VirtualScreenBounds {
+    ensureThreadDpi();
+    return {
+      x: getSystemMetrics(76),
+      y: getSystemMetrics(77),
+      width: Math.max(1, getSystemMetrics(78)),
+      height: Math.max(1, getSystemMetrics(79)),
+    };
+  }
+
+  function cursorPos(): Point {
+    ensureThreadDpi();
+    const pt = { x: 0, y: 0 };
+    getCursorPos(pt);
+    return { x: pt.x, y: pt.y };
+  }
+
+  function sendMouseInput(flags: number, dx = 0, dy = 0, mouseData = 0): void {
+    // x64 Windows INPUT struct = 40 bytes:
+    // type(0..3), dx(8..11), dy(12..15), mouseData(16..19), dwFlags(20..23)
+    const buf = Buffer.alloc(40);
+    buf.writeUInt32LE(INPUT_MOUSE, 0);
+    buf.writeInt32LE(dx, 8);
+    buf.writeInt32LE(dy, 12);
+    buf.writeUInt32LE(mouseData >>> 0, 16);
+    buf.writeUInt32LE(flags >>> 0, 20);
+    if (!sendInput(1, buf, 40)) {
+      throw new Error("Windows blocked mouse input to the active window.");
+    }
+  }
+
+  function sendKeyEvent(code: number, down: boolean, unicode = false): void {
+    const buf = Buffer.alloc(40);
+    buf.writeUInt32LE(INPUT_KEYBOARD, 0);
+    buf.writeUInt16LE(code, unicode ? 10 : 8);
+    const flags = (unicode ? 0x0004 : EXTENDED_KEYS.has(code) ? 0x0001 : 0) | (down ? 0 : 0x0002);
+    buf.writeUInt32LE(flags, 12);
+    if (!sendInput(1, buf, 40)) {
+      throw new Error("Windows blocked keyboard input to the active window.");
+    }
+  }
+
+  function move(pt: Point): void {
+    ensureThreadDpi();
+    const rx = Math.round(pt.x);
+    const ry = Math.round(pt.y);
+    const v = virtualScreenBounds();
+    const absX = Math.max(0, Math.min(65535, Math.round(((rx - v.x) * 65535) / Math.max(1, v.width - 1))));
+    const absY = Math.max(0, Math.min(65535, Math.round(((ry - v.y) * 65535) / Math.max(1, v.height - 1))));
+    try {
+      sendMouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, absX, absY);
+    } catch {
+      if (!setCursorPos(rx, ry)) {
+        throw new Error("Windows could not move the pointer.");
+      }
+      return;
+    }
+    const landed = cursorPos();
+    if (landed.x !== rx || landed.y !== ry) {
+      setCursorPos(rx, ry);
+    }
+  }
+
+  function assertNoTakeover(
+    expected?: Point,
+    signal?: AbortSignal,
+    allowedMouseButtons: readonly number[] = [],
+  ): void {
+    signal?.throwIfAborted();
+    const actual = expected ? cursorPos() : undefined;
+    const reason = checkUserTakeover(getAsyncKeyState, expected, actual, { allowedMouseButtons });
+    if (reason) throw new Error(reason);
+  }
+
+  async function glideTo(
+    target: Point,
+    options: {
+      from?: Point;
+      durationMs?: number;
+      signal?: AbortSignal;
+      allowedMouseButtons?: readonly number[];
+      onFrame?: (pt: Point) => void;
+    } = {},
+  ): Promise<void> {
+    const rx = Math.round(target.x);
+    const ry = Math.round(target.y);
+    assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
+    const start = options.from ?? cursorPos();
+    const dist = Math.hypot(rx - start.x, ry - start.y);
+    if (dist < 2) {
+      move({ x: rx, y: ry });
+      options.onFrame?.(cursorPos());
+      return;
+    }
+    const duration = options.durationMs ?? Math.min(320, Math.max(85, Math.round(dist * 0.24)));
+    const steps = Math.max(6, Math.min(24, Math.round(duration / 14)));
+    let expected = start;
+
+    for (let i = 1; i <= steps; i += 1) {
+      assertNoTakeover(i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
+      const t = minimumJerk(i / steps);
+      const next: Point = {
+        x: Math.round(start.x + (rx - start.x) * t),
+        y: Math.round(start.y + (ry - start.y) * t),
+      };
+      move(next);
+      expected = cursorPos();
+      options.onFrame?.(expected);
+      if (i < steps) {
+        await delay(Math.max(8, Math.round(duration / steps)), undefined, {
+          signal: options.signal,
+        });
+      }
+    }
+  }
+
+  function activeWindowInfo(): ActiveWindowInfo | null {
+    ensureThreadDpi();
+    const hwnd = BigInt(getForegroundWindow());
+    if (hwnd === 0n) return null;
+    const pidOut = [0];
+    getWindowThreadProcessId(hwnd, pidOut);
+    const titleBuf = new Uint16Array(256);
+    const len = getWindowTextW(hwnd, titleBuf, titleBuf.length);
+    const title = len > 0 ? Buffer.from(titleBuf.buffer, 0, len * 2).toString("utf16le") : "";
+    const rect = { left: 0, top: 0, right: 0, bottom: 0 };
+    const hasRect = Boolean(getWindowRect(hwnd, rect));
+    return {
+      hwnd,
+      pid: pidOut[0] ?? 0,
+      title,
+      bounds: hasRect
+        ? {
+            x: rect.left,
+            y: rect.top,
+            width: Math.max(0, rect.right - rect.left),
+            height: Math.max(0, rect.bottom - rect.top),
+          }
+        : null,
+    };
+  }
+
+  return {
+    activeWindow: () => BigInt(getForegroundWindow()),
+    activeWindowInfo,
+    focusWindow: (hwnd: bigint | number) => Boolean(setForegroundWindow(hwnd)),
+    virtualScreenBounds,
+    cursorPos,
+    heldKey: (vk: number) => getAsyncKeyState(vk),
+    primaryDisplayIndex(): number | null {
+      const attachedPrimary: number[] = [];
+      let attachedIndex = 0;
+      for (let i = 0; i < 64; i += 1) {
+        const info = Buffer.alloc(840);
+        info.writeUInt32LE(info.length, 0);
+        if (!enumDisplayDevicesW(null, i, info, 0)) break;
+        const stateFlags = info.readUInt32LE(324);
+        if ((stateFlags & 1) === 0) continue;
+        if ((stateFlags & 4) !== 0) attachedPrimary.push(attachedIndex);
+        attachedIndex += 1;
+      }
+      return attachedPrimary.length === 1 ? attachedPrimary[0] : null;
+    },
+    move,
+    glideTo,
+    async click(pt, button = "left", count = 1, signal) {
+      await glideTo(pt, { signal });
+      assertNoTakeover(cursorPos(), signal);
+      const downFlag =
+        button === "right"
+          ? MOUSEEVENTF_RIGHTDOWN
+          : button === "middle"
+            ? MOUSEEVENTF_MIDDLEDOWN
+            : MOUSEEVENTF_LEFTDOWN;
+      const upFlag =
+        button === "right"
+          ? MOUSEEVENTF_RIGHTUP
+          : button === "middle"
+            ? MOUSEEVENTF_MIDDLEUP
+            : MOUSEEVENTF_LEFTUP;
+      for (let i = 0; i < count; i += 1) {
+        let isDown = false;
+        try {
+          sendMouseInput(downFlag);
+          isDown = true;
+          await delay(24, undefined, { signal });
+        } finally {
+          if (isDown) sendMouseInput(upFlag);
+        }
+        if (i < count - 1) await delay(70, undefined, { signal });
+      }
+    },
+    async drag(from, to, signal, onFrame) {
+      await glideTo(from, { signal, onFrame });
+      assertNoTakeover(cursorPos(), signal);
+      let isDown = false;
+      try {
+        sendMouseInput(MOUSEEVENTF_LEFTDOWN);
+        isDown = true;
+        await delay(40, undefined, { signal });
+        await glideTo(to, {
+          from: cursorPos(),
+          durationMs: 360,
+          signal,
+          allowedMouseButtons: [1],
+          onFrame,
+        });
+      } finally {
+        if (isDown) sendMouseInput(MOUSEEVENTF_LEFTUP);
+      }
+    },
+    scroll(dy: number, dx = 0) {
+      if (dy !== 0) {
+        sendMouseInput(MOUSEEVENTF_WHEEL, 0, 0, -Math.round(dy) * 120);
+      }
+      if (dx !== 0) {
+        sendMouseInput(MOUSEEVENTF_HWHEEL, 0, 0, Math.round(dx) * 120);
+      }
+    },
+    async typeText(text: string, signal?: AbortSignal) {
+      const targetWin = BigInt(getForegroundWindow());
+      // Transmit newlines as Enter keystrokes and UTF-16 code units via Unicode events.
+      for (let i = 0; i < text.length; i += 1) {
+        assertNoTakeover(undefined, signal);
+        if (BigInt(getForegroundWindow()) !== targetWin) {
+          throw new Error("Paused · Foreground window changed");
+        }
+        const ch = text[i];
+        if (ch === "\r" || ch === "\n") {
+          if (ch === "\r" && text[i + 1] === "\n") {
+            i += 1;
+          }
+          sendKeyEvent(0x0d, true, false);
+          sendKeyEvent(0x0d, false, false);
+        } else {
+          const code = text.charCodeAt(i);
+          sendKeyEvent(code, true, true);
+          sendKeyEvent(code, false, true);
+        }
+        await delay(10, undefined, { signal });
+      }
+    },
+    pressChord(chord: string) {
+      const parts = normalizeChord(chord).split("+").filter(Boolean);
+      if (parts.length === 0 || parts.length > 5) {
+        throw new Error(`Unsupported key chord: ${chord}`);
+      }
+      const codes = parts.map((part) => {
+        const vk = KEY_CODES[part];
+        if (!vk) throw new Error(`Unsupported key in chord: ${part}`);
+        return vk;
+      });
+      const held: number[] = [];
+      try {
+        for (const vk of codes) {
+          sendKeyEvent(vk, true, false);
+          held.unshift(vk);
+        }
+      } finally {
+        for (const vk of held) {
+          try {
+            sendKeyEvent(vk, false, false);
+          } catch {
+            // Best-effort release of remaining held modifiers
+          }
+        }
+      }
+    },
+  };
+}
