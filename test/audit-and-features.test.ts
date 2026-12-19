@@ -174,7 +174,7 @@ test("live-agent strict numeric guards, OpenAiToolTurnTracker orphan safety, and
       model: "/",
       ollamaModel: "qwen2.5vl",
     }),
-    "google/gemini-2.5-flash",
+    "google/gemini-3.5-flash-lite",
   );
 
   const executed: DesktopAction[] = [];
@@ -385,4 +385,47 @@ test("testProviderApiKey reports Gemini validity, missing model list, and scrubb
   assert.ok(invalidKey.message.includes("HTTP 400"));
   assert.ok(invalidKey.message.includes("API_KEY_INVALID"));
   assert.ok(!invalidKey.message.includes("AIzaSy"));
+
+  // Pagination test: gemini-3.8-live appears on page 2.
+  let callCount = 0;
+  const pagedOk = await testProviderApiKey(
+    "gemini",
+    "AIzaFakeValidTestKey1234567890",
+    "gemini-3.8-live",
+    (async (url: string | URL | Request) => {
+      callCount += 1;
+      const u = String(url);
+      if (!u.includes("pageToken=")) {
+        return new Response(
+          JSON.stringify({
+            models: [{ name: "models/other-model", supportedGenerationMethods: ["generateContent"] }],
+            nextPageToken: "page-2",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          models: [{ name: "models/gemini-3.8-live", supportedGenerationMethods: ["bidiGenerateContent"] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch,
+  );
+  assert.equal(pagedOk.ok, true);
+  assert.equal(callCount, 2);
+});
+
+test("live-agent pins Gemini SDK apiVersion to v1beta and eliminates double glideTo on click", () => {
+  const liveSrc = readFileSync(join(process.cwd(), "electron/core/live-agent.ts"), "utf8");
+  assert.ok(liveSrc.includes('apiVersion: "v1beta"'));
+  assert.equal(/new GoogleGenAI\(\{\s*apiKey\s*\}\)/.test(liveSrc), false);
+  assert.ok(liveSrc.includes("preConnectAudioBuf"));
+
+  const mainSrc = readFileSync(join(process.cwd(), "electron/main.ts"), "utf8");
+  assert.ok(mainSrc.includes("skipGlide: true"));
+  assert.ok(mainSrc.includes("prewarmUiaWorker()"));
+
+  const tokensSrc = readFileSync(join(process.cwd(), "src/shared/tokens.css"), "utf8");
+  assert.ok(tokensSrc.includes("color-scheme: light"));
 });

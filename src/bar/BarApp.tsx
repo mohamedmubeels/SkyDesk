@@ -18,7 +18,6 @@ import {
   EyeOff,
   History,
   Mic,
-  Navigation,
   RotateCcw,
   Settings,
   Square,
@@ -41,14 +40,16 @@ import "./bar.css";
 type SecretProvider = "gemini" | "openai" | "openrouter";
 type SettingsTab = "general" | "models" | "plugins" | "history";
 
-const SHELL_PAD = 12; // Matches 6px outer padding on .bar-shell
-const COMPACT_WIDTH = 288;
-const WIDE_WIDTH = 380;
-const SHEET_WIDTH = 420;
-const SHRINK_DELAY_MS = 320;
+const SHELL_PAD_X = 52; // Matches 26px left + 26px right on .bar-shell
+const SHELL_PAD_Y = 50; // Matches 18px top + 32px bottom on .bar-shell
+const COMPACT_WIDTH = 316;
+const WIDE_WIDTH = 396;
+const SHEET_WIDTH = 440;
+const SHRINK_DELAY_MS = 280;
 const LIVE_DIFF_TICK_MS = 260;
 const LIVE_DIFF_THRESHOLD = 2.4;
 const LIVE_HEARTBEAT_MS = 3500;
+const MIN_STREAM_FRAME_INTERVAL_MS = 380;
 const DEFAULT_HOTKEY = "CommandOrControl+Space";
 
 const INITIAL_STATUS: BarStatusPayload = {
@@ -69,7 +70,7 @@ const PREVIEW_SETTINGS: AppSettings = {
   providerModels: {
     "gemini-live": "gemini-3.8-live",
     "openai-realtime": "gpt-realtime-2.1",
-    "openrouter-live": "google/gemini-2.5-flash",
+    "openrouter-live": "google/gemini-3.5-flash-lite",
     ollama: "qwen2.5vl",
     offline: "offline",
   },
@@ -105,7 +106,8 @@ const MODEL_PRESETS: Record<ProviderId, Array<{ value: string; label: string }>>
     { value: "gpt-realtime-2.1", label: "GPT Realtime 2.1" },
   ],
   "openrouter-live": [
-    { value: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (OpenRouter)" },
+    { value: "google/gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (OpenRouter)" },
+    { value: "google/gemini-3.8-flash", label: "Gemini 3.8 Flash (OpenRouter)" },
     { value: "openai/gpt-4o", label: "GPT-4o (OpenRouter)" },
     { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4 (OpenRouter)" },
   ],
@@ -250,35 +252,46 @@ function isSafePreviewImageUrl(url?: string): url is string {
   return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(url);
 }
 
-function downsampleInt16(
+export function downsampleInt16(
   input: Int16Array,
   sourceRate: number,
   targetRate = 16000,
   state?: { prevSample: number | null; phase: number },
 ): Int16Array {
-  if (sourceRate <= 0 || Math.abs(sourceRate - targetRate) < 1) {
+  if (
+    !Number.isFinite(sourceRate) ||
+    !Number.isFinite(targetRate) ||
+    sourceRate <= 0 ||
+    targetRate <= 0 ||
+    Math.abs(sourceRate - targetRate) < 1
+  ) {
     return input;
   }
   if (input.length === 0) return input;
   const ratio = sourceRate / targetRate;
+  if (!Number.isFinite(ratio) || ratio <= 0) return input;
   const prev = state?.prevSample ?? input[0];
   let phase = state?.phase ?? 0;
 
-  const outSamples: number[] = [];
+  const out = new Int16Array(Math.max(1, Math.ceil(Math.max(0, input.length - phase) / ratio) + 2));
+  let outIdx = 0;
   while (phase < input.length - 1e-6) {
     const idx = Math.floor(phase);
     const frac = phase - idx;
     const s0 = idx === 0 ? prev : input[idx - 1];
     const s1 = input[Math.min(input.length - 1, idx)];
     const val = s0 + (s1 - s0) * frac;
-    outSamples.push(Math.max(-32768, Math.min(32767, Math.round(val))));
+    if (outIdx < out.length) {
+      out[outIdx] = Math.max(-32768, Math.min(32767, Math.round(val)));
+      outIdx += 1;
+    }
     phase += ratio;
   }
   if (state) {
     state.prevSample = input[input.length - 1];
     state.phase = Math.max(0, phase - input.length);
   }
-  return Int16Array.from(outSamples);
+  return out.subarray(0, outIdx);
 }
 
 function int16ToBase64(samples: Int16Array): string {
@@ -411,6 +424,8 @@ export function BarApp() {
   const screenPromiseRef = useRef<Promise<boolean> | null>(null);
   const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const prevThumbRef = useRef<Uint8Array | null>(null);
+  const currThumbRef = useRef<Uint8Array | null>(null);
+  const hasPrevThumbRef = useRef<boolean>(false);
   const lastFrameSentAtRef = useRef<number>(0);
   const diffTimerRef = useRef<number | null>(null);
 
@@ -430,6 +445,15 @@ export function BarApp() {
   const wantedWidthRef = useRef<number>(COMPACT_WIDTH);
   const lastSentSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const shrinkTimerRef = useRef<number | null>(null);
+  const tabRefs = useRef<Record<SettingsTab, HTMLButtonElement | null>>({
+    general: null,
+    models: null,
+    plugins: null,
+    history: null,
+  });
+  const reducedMotionRef = useRef<MediaQueryList | null>(null);
+  const providerRef = useRef<ProviderId>(settings.provider);
+  providerRef.current = settings.provider;
 
   // Microphone capture refs
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -474,7 +498,6 @@ export function BarApp() {
   const voiceResponsesHintId = useId();
   const hideFromCaptureId = useId();
   const hideFromCaptureHintId = useId();
-  const pluginsHeadingId = useId();
   const approvalTitleId = useId();
   const approvalDescId = useId();
 
@@ -506,7 +529,7 @@ export function BarApp() {
     (isHovered ||
       isFocused ||
       inputValue.trim().length > 0 ||
-      (status.mode === "listening" && status.transcript.trim().length > 0) ||
+      status.mode === "listening" ||
       status.mode === "working" ||
       status.mode === "waiting_approval" ||
       status.mode === "paused" ||
@@ -532,7 +555,7 @@ export function BarApp() {
     return () => window.removeEventListener("resize", updateAvail);
   }, []);
   const maxSheetHeightPx = useMemo(
-    () => Math.max(210, Math.min(496, availHeightPx - 146)),
+    () => Math.max(210, Math.min(548, availHeightPx - 140)),
     [availHeightPx],
   );
   const assistantDisplayName = status.assistantName || settings.assistantName || "SkyDesk";
@@ -577,10 +600,7 @@ export function BarApp() {
     nextPlayTimeRef.current = 0;
   }, []);
 
-  const playPcm24kChunk = useCallback((pcmBase64: string) => {
-    const samples = base64ToInt16(pcmBase64);
-    if (!samples || samples.length === 0) return;
-
+  const ensurePlaybackContext = useCallback((): AudioContext => {
     let ctx = playbackCtxRef.current;
     if (!ctx || ctx.state === "closed") {
       try {
@@ -594,19 +614,16 @@ export function BarApp() {
 
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
-      if (activePlaybackNodesRef.current.size >= 16) {
-        for (const node of activePlaybackNodesRef.current) {
-          try {
-            node.stop();
-            node.disconnect();
-          } catch {
-            // Ignore
-          }
-        }
-        activePlaybackNodesRef.current.clear();
-        nextPlayTimeRef.current = 0;
-      }
     }
+
+    return ctx;
+  }, []);
+
+  const playPcm24kChunk = useCallback((pcmBase64: string) => {
+    const samples = base64ToInt16(pcmBase64);
+    if (!samples || samples.length === 0) return;
+
+    const ctx = ensurePlaybackContext();
 
     const buffer = ctx.createBuffer(1, samples.length, 24000);
     const channelData = buffer.getChannelData(0);
@@ -616,17 +633,27 @@ export function BarApp() {
     }
 
     const now = ctx.currentTime;
-    const startAt = Math.max(now + 0.015, nextPlayTimeRef.current);
+    const isFreshStart = nextPlayTimeRef.current <= now;
+    const startAt = isFreshStart ? now + 0.04 : nextPlayTimeRef.current;
     const source = ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(ctx.destination);
     activePlaybackNodesRef.current.add(source);
     source.onended = () => {
       activePlaybackNodesRef.current.delete(source);
+      try {
+        source.disconnect();
+      } catch {
+        // Ignore already disconnected source
+      }
     };
     source.start(startAt);
     nextPlayTimeRef.current = startAt + buffer.duration;
-  }, []);
+  }, [ensurePlaybackContext]);
+
+  const warmPlaybackContext = useCallback(() => {
+    ensurePlaybackContext();
+  }, [ensurePlaybackContext]);
 
   const stopMicCapture = useCallback(() => {
     micSessionGenRef.current += 1;
@@ -634,6 +661,11 @@ export function BarApp() {
     micRunningRef.current = false;
 
     if (micWorkletRef.current) {
+      try {
+        micWorkletRef.current.port.postMessage({ type: "stop" });
+      } catch {
+        // Ignore closed worklet port
+      }
       micWorkletRef.current.port.onmessage = null;
       try {
         micWorkletRef.current.disconnect();
@@ -689,10 +721,11 @@ export function BarApp() {
     const loudness = computeRmsLoudness(int16);
     waveRendererRef.current?.setLevel(loudness);
 
-    const resampled = downsampleInt16(int16, sourceSampleRate, 16000, resampleStateRef.current);
+    const targetRate = providerRef.current === "openai-realtime" ? 24000 : 16000;
+    const resampled = downsampleInt16(int16, sourceSampleRate, targetRate, resampleStateRef.current);
     if (resampled.length === 0) return;
     const b64 = int16ToBase64(resampled);
-    window.skydeskBar?.sendAudioChunk(b64);
+    window.skydeskBar?.sendAudioChunk(b64, targetRate);
   }, []);
 
   const startMicCapture = useCallback(async () => {
@@ -733,8 +766,9 @@ export function BarApp() {
         return;
       }
 
+      const desiredRate = providerRef.current === "openai-realtime" ? 24000 : 16000;
       try {
-        ctx = new AudioContext({ sampleRate: 16000 });
+        ctx = new AudioContext({ sampleRate: desiredRate });
       } catch {
         ctx = new AudioContext();
       }
@@ -773,9 +807,11 @@ export function BarApp() {
             if (gen !== micSessionGenRef.current) return;
             const payload = event.data as { pcm?: ArrayBuffer; sampleRate?: number } | ArrayBuffer;
             if (payload instanceof ArrayBuffer) {
-              handleAudioFrame(payload, ctx?.sampleRate ?? 16000);
+              handleAudioFrame(payload, ctx?.sampleRate ?? desiredRate);
+              workletNode?.port.postMessage({ type: "recycle", pcm: payload }, [payload]);
             } else if (payload && payload.pcm instanceof ArrayBuffer) {
-              handleAudioFrame(payload.pcm, payload.sampleRate ?? ctx?.sampleRate ?? 16000);
+              handleAudioFrame(payload.pcm, payload.sampleRate ?? ctx?.sampleRate ?? desiredRate);
+              workletNode?.port.postMessage({ type: "recycle", pcm: payload.pcm }, [payload.pcm]);
             }
           };
           source.connect(workletNode);
@@ -869,7 +905,7 @@ export function BarApp() {
       window.clearInterval(diffTimerRef.current);
       diffTimerRef.current = null;
     }
-    prevThumbRef.current = null;
+    hasPrevThumbRef.current = false;
   }, []);
 
   const stopScreenShare = useCallback(() => {
@@ -913,7 +949,7 @@ export function BarApp() {
       try {
         try {
           stream = await navigator.mediaDevices.getDisplayMedia({
-            video: { frameRate: { ideal: 6, max: 12 } },
+            video: { frameRate: { ideal: 3, max: 6 } },
             audio: false,
           });
         } catch (err) {
@@ -996,35 +1032,41 @@ export function BarApp() {
     const video = screenVideoRef.current;
     if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
 
+    const now = Date.now();
+    // Respect main's frame throttle before running expensive drawImage + JPEG encode.
+    if (onlyIfChanged && now - lastFrameSentAtRef.current < MIN_STREAM_FRAME_INTERVAL_MS) {
+      return;
+    }
+
     // Fast 48x27 grayscale diff check so idle screens skip redundant uploads and active screens push immediately.
-    if (onlyIfChanged) {
-      const now = Date.now();
-      let dCanvas = diffCanvasRef.current;
-      if (!dCanvas) {
-        dCanvas = document.createElement("canvas");
-        dCanvas.width = 48;
-        dCanvas.height = 27;
-        diffCanvasRef.current = dCanvas;
+    let dCanvas = diffCanvasRef.current;
+    if (!dCanvas) {
+      dCanvas = document.createElement("canvas");
+      dCanvas.width = 48;
+      dCanvas.height = 27;
+      diffCanvasRef.current = dCanvas;
+    }
+    const dCtx = dCanvas.getContext("2d", { willReadFrequently: true });
+    if (dCtx) {
+      dCtx.drawImage(video, 0, 0, 48, 27);
+      const rgba = dCtx.getImageData(0, 0, 48, 27).data;
+      const prev = prevThumbRef.current ?? (prevThumbRef.current = new Uint8Array(48 * 27));
+      const curr = currThumbRef.current ?? (currThumbRef.current = new Uint8Array(48 * 27));
+      const hasPrev = hasPrevThumbRef.current;
+      let sumDiff = 0;
+      for (let i = 0, p = 0; i < curr.length; i += 1, p += 4) {
+        const lum = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+        curr[i] = lum;
+        if (hasPrev) sumDiff += Math.abs(lum - prev[i]);
       }
-      const dCtx = dCanvas.getContext("2d", { willReadFrequently: true });
-      if (dCtx) {
-        dCtx.drawImage(video, 0, 0, 48, 27);
-        const rgba = dCtx.getImageData(0, 0, 48, 27).data;
-        const curr = new Uint8Array(48 * 27);
-        let sumDiff = 0;
-        const prev = prevThumbRef.current;
-        for (let i = 0, p = 0; i < curr.length; i += 1, p += 4) {
-          const lum = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
-          curr[i] = lum;
-          if (prev) sumDiff += Math.abs(lum - prev[i]);
-        }
-        const avgDiff = prev ? sumDiff / curr.length : 999;
-        const heartbeatDue = now - lastFrameSentAtRef.current >= LIVE_HEARTBEAT_MS;
-        if (prev && avgDiff < LIVE_DIFF_THRESHOLD && !heartbeatDue) {
-          return;
-        }
-        prevThumbRef.current = curr;
+      const avgDiff = hasPrev ? sumDiff / curr.length : 999;
+      const heartbeatDue = now - lastFrameSentAtRef.current >= LIVE_HEARTBEAT_MS;
+      if (onlyIfChanged && hasPrev && avgDiff < LIVE_DIFF_THRESHOLD && !heartbeatDue) {
+        return;
       }
+      prevThumbRef.current = curr;
+      currThumbRef.current = prev;
+      hasPrevThumbRef.current = true;
     }
 
     let canvas = screenCanvasRef.current;
@@ -1310,9 +1352,9 @@ export function BarApp() {
     if (!barEl) return;
 
     const rect = barEl.getBoundingClientRect();
-    const measuredW = Math.ceil(rect.width) + SHELL_PAD;
-    const measuredH = Math.ceil(rect.height) + SHELL_PAD;
-    const targetW = Math.max(measuredW, wantedWidthRef.current + SHELL_PAD);
+    const measuredW = Math.ceil(rect.width) + SHELL_PAD_X;
+    const measuredH = Math.ceil(rect.height) + SHELL_PAD_Y;
+    const targetW = Math.max(measuredW, wantedWidthRef.current + SHELL_PAD_X);
     const last = lastSentSizeRef.current;
 
     const sendResize = (w: number, h: number) => {
@@ -1335,14 +1377,13 @@ export function BarApp() {
       return;
     }
 
-    if (measuredW < last.w || measuredH < last.h) {
-      if (shrinkTimerRef.current !== null) {
-        window.clearTimeout(shrinkTimerRef.current);
+    if (targetW < last.w || measuredH < last.h) {
+      // Schedule shrink once per target change instead of resetting on intermediate frames.
+      if (shrinkTimerRef.current !== null) return;
+      if (reducedMotionRef.current === null && typeof window.matchMedia === "function") {
+        reducedMotionRef.current = window.matchMedia("(prefers-reduced-motion: reduce)");
       }
-      const reducedMotion =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const delay = reducedMotion ? 0 : SHRINK_DELAY_MS;
+      const delay = reducedMotionRef.current?.matches ? 0 : SHRINK_DELAY_MS;
 
       shrinkTimerRef.current = window.setTimeout(() => {
         shrinkTimerRef.current = null;
@@ -1350,10 +1391,10 @@ export function BarApp() {
         if (!currentEl) return;
         const settled = currentEl.getBoundingClientRect();
         const settledW = Math.max(
-          Math.ceil(settled.width) + SHELL_PAD,
-          wantedWidthRef.current + SHELL_PAD,
+          Math.ceil(settled.width) + SHELL_PAD_X,
+          wantedWidthRef.current + SHELL_PAD_X,
         );
-        const settledH = Math.ceil(settled.height) + SHELL_PAD;
+        const settledH = Math.ceil(settled.height) + SHELL_PAD_Y;
         sendResize(settledW, settledH);
       }, delay);
     }
@@ -1487,12 +1528,19 @@ export function BarApp() {
     if (nextActive) {
       setSettingsOpen(false);
       setDismissedReply(status.reply || null);
+      warmPlaybackContext();
+      const canLive =
+        settings.provider === "gemini-live" || settings.provider === "openai-realtime";
       if (window.skydeskBar) {
-        void startMicCapture();
+        if (canLive) {
+          void startMicCapture();
+          void ensureScreenShare();
+        }
         try {
           await window.skydeskBar.toggleMic(true);
         } catch (err) {
           stopMicCapture();
+          stopScreenShare();
           setStatus((prev) => ({
             ...prev,
             mode: "error",
@@ -1900,7 +1948,7 @@ export function BarApp() {
   const hasCurrentSecret = hasStoredSecret(settings, secretProvider);
   const mappedCloudSecret = secretProviderForModel(settings.provider);
 
-  const barClasses = ["bar-root", isWide ? "is-wide" : "", hasSheet ? "is-sheet" : ""]
+  const barClasses = [isWide ? "is-wide" : "", hasSheet ? "is-sheet" : ""]
     .filter(Boolean)
     .join(" ");
 
@@ -1926,19 +1974,15 @@ export function BarApp() {
   const tabOrder: SettingsTab[] = ["general", "models", "plugins", "history"];
   const handleTabKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
     const idx = tabOrder.indexOf(settingsTab);
-    if (ev.key === "ArrowRight") {
-      ev.preventDefault();
-      setSettingsTab(tabOrder[(idx + 1) % tabOrder.length]);
-    } else if (ev.key === "ArrowLeft") {
-      ev.preventDefault();
-      setSettingsTab(tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length]);
-    } else if (ev.key === "Home") {
-      ev.preventDefault();
-      setSettingsTab(tabOrder[0]);
-    } else if (ev.key === "End") {
-      ev.preventDefault();
-      setSettingsTab(tabOrder[tabOrder.length - 1]);
-    }
+    let nextTab: SettingsTab | null = null;
+    if (ev.key === "ArrowRight") nextTab = tabOrder[(idx + 1) % tabOrder.length];
+    else if (ev.key === "ArrowLeft") nextTab = tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length];
+    else if (ev.key === "Home") nextTab = tabOrder[0];
+    else if (ev.key === "End") nextTab = tabOrder[tabOrder.length - 1];
+    if (!nextTab) return;
+    ev.preventDefault();
+    setSettingsTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
   };
 
   return (
@@ -1978,7 +2022,8 @@ export function BarApp() {
           onSubmit={(e) => void handleCommandSubmit(e)}
         >
           <div className={orbClasses} title={`Drag ${assistantDisplayName}`} aria-hidden="true">
-            <Navigation size={13} strokeWidth={2.3} />
+            <span className="orb-opal" />
+            <span className="orb-core" />
             {status.wakeListening && <span className="wake-dot" />}
           </div>
 
@@ -2278,9 +2323,15 @@ export function BarApp() {
               {(["general", "models", "plugins", "history"] as SettingsTab[]).map((tab) => (
                 <button
                   key={tab}
+                  ref={(el) => {
+                    tabRefs.current[tab] = el;
+                  }}
+                  id={`${settingsPanelId}-tab-${tab}`}
                   type="button"
                   role="tab"
+                  tabIndex={settingsTab === tab ? 0 : -1}
                   aria-selected={settingsTab === tab}
+                  aria-controls={`${settingsPanelId}-panel-${tab}`}
                   className="drawer-tab"
                   onClick={() => {
                     setFeedback(null);
@@ -2293,13 +2344,23 @@ export function BarApp() {
                       ? "Models"
                       : tab === "plugins"
                         ? "Plugins"
-                        : `History${history.length > 0 ? ` (${history.length})` : ""}`}
+                        : (
+                          <>
+                            History
+                            {history.length > 0 && <span className="tab-count-pill">{history.length}</span>}
+                          </>
+                        )}
                 </button>
               ))}
             </div>
 
             {settingsTab === "general" && (
-              <div role="tabpanel" aria-label="General settings" className="settings-form">
+              <div
+                id={`${settingsPanelId}-panel-general`}
+                role="tabpanel"
+                aria-labelledby={`${settingsPanelId}-tab-general`}
+                className="settings-form"
+              >
                 <form
                   className="field-group"
                   onSubmit={(e) => {
@@ -2371,7 +2432,7 @@ export function BarApp() {
                         <span className="field-hint">Press new shortcut (e.g. Ctrl+Alt+S)…</span>
                       ) : (
                         hotkeyParts.map((part, idx) => (
-                          <span key={`${part}-${idx}`} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                          <span key={`${part}-${idx}`} className="hotkey-key-segment">
                             {idx > 0 && <span className="hotkey-plus">+</span>}
                             <kbd className="hotkey-keycap">{part}</kbd>
                           </span>
@@ -2391,8 +2452,7 @@ export function BarApp() {
                       </button>
                       <button
                         type="button"
-                        className="icon-btn icon-btn-subtle"
-                        style={{ minWidth: 26, minHeight: 26, width: 26, height: 26 }}
+                        className="icon-btn icon-btn-subtle icon-btn-compact"
                         title="Reset shortcut to Ctrl+Space"
                         aria-label="Reset shortcut to Ctrl+Space"
                         onClick={() => void handleResetHotkey()}
@@ -2469,18 +2529,34 @@ export function BarApp() {
                 </div>
 
                 {feedback && (
-                  <p
-                    className={`feedback-msg is-${feedback.kind}`}
+                  <div
+                    className={`feedback-msg is-${feedback.kind}${feedback.kind === "error" ? " feedback-with-copy" : ""}`}
                     role={feedback.kind === "error" ? "alert" : "status"}
                   >
-                    {feedback.text}
-                  </p>
+                    <span>{feedback.text}</span>
+                    {feedback.kind === "error" && (
+                      <button
+                        type="button"
+                        className="btn-copy-inline"
+                        title="Copy error"
+                        aria-label="Copy error"
+                        onClick={() => void handleCopyText(feedback.text, "general-feedback")}
+                      >
+                        {copiedId === "general-feedback" ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
 
             {settingsTab === "models" && (
-              <div role="tabpanel" aria-label="Models and API keys" className="settings-form">
+              <div
+                id={`${settingsPanelId}-panel-models`}
+                role="tabpanel"
+                aria-labelledby={`${settingsPanelId}-tab-models`}
+                className="settings-form"
+              >
                 <div className="field-group">
                   <label htmlFor={providerId} className="field-label">
                     AI Backend
@@ -2682,8 +2758,13 @@ export function BarApp() {
             )}
 
             {settingsTab === "plugins" && (
-              <div role="tabpanel" aria-label="Plugins and MCP tools" className="settings-form">
-                <ul className="plugins-list" role="list" aria-labelledby={pluginsHeadingId}>
+              <div
+                id={`${settingsPanelId}-panel-plugins`}
+                role="tabpanel"
+                aria-labelledby={`${settingsPanelId}-tab-plugins`}
+                className="settings-form"
+              >
+                <ul className="plugins-list" role="list" aria-label="Installed plugins and MCP tools">
                   {plugins.map((plugin) => {
                     const labelId = `${settingsPanelId}-plugin-${plugin.id}`;
                     const dotClass = plugin.error
@@ -2691,15 +2772,18 @@ export function BarApp() {
                       : plugin.enabled && plugin.connected
                         ? "plugin-dot is-connected"
                         : "plugin-dot";
-                    const toolsSummary =
+                    const toolsBase =
                       plugin.tools.length > 0
                         ? plugin.tools.slice(0, 4).join(", ") +
                           (plugin.tools.length > 4 ? ` +${plugin.tools.length - 4}` : "")
-                        : !plugin.enabled
-                          ? "Disabled"
-                          : plugin.connected
-                            ? "Connected"
-                            : "Waiting for connection…";
+                        : "";
+                    const toolsSummary = !plugin.enabled
+                      ? "Disabled"
+                      : plugin.connected
+                        ? toolsBase || "Connected"
+                        : toolsBase
+                          ? `Disconnected · ${toolsBase}`
+                          : "Disconnected";
 
                     return (
                       <li key={plugin.id} className="plugin-item">
@@ -2750,7 +2834,12 @@ export function BarApp() {
             )}
 
             {settingsTab === "history" && (
-              <div role="tabpanel" aria-label="Conversation history" className="settings-form">
+              <div
+                id={`${settingsPanelId}-panel-history`}
+                role="tabpanel"
+                aria-labelledby={`${settingsPanelId}-tab-history`}
+                className="settings-form"
+              >
                 <div className="history-toolbar">
                   <span className="field-hint">
                     {history.length === 0

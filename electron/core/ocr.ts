@@ -15,9 +15,20 @@ export interface OcrTarget {
 const MAX_PIXELS = 8_500_000;
 const DEFAULT_IDLE_UNLOAD_MS = 120_000;
 
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+
 /** Convert BGRA bitmap bytes (Electron nativeImage) into RGBA Uint8ClampedArray for Tesseract. */
 export function bgraToRgba(bgra: Uint8Array | Uint8ClampedArray): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(bgra.length);
+  if (IS_LITTLE_ENDIAN && bgra.byteOffset % 4 === 0 && bgra.length % 4 === 0) {
+    const src = new Uint32Array(bgra.buffer, bgra.byteOffset, bgra.byteLength >>> 2);
+    const dst = new Uint32Array(rgba.buffer, rgba.byteOffset, rgba.byteLength >>> 2);
+    for (let i = 0; i < src.length; i += 1) {
+      const px = src[i];
+      dst[i] = (px & 0xff00ff00) | ((px & 0x000000ff) << 16) | ((px >>> 16) & 0x000000ff);
+    }
+    return rgba;
+  }
   for (let i = 0; i < bgra.length; i += 4) {
     rgba[i] = bgra[i + 2];
     rgba[i + 1] = bgra[i + 1];
@@ -247,20 +258,30 @@ export function matchTextLabel(
   const matches: OcrTarget[] = [];
   let line: Array<TextItem & { cleanText: string }> = [];
 
-  const pushMatch = (slice: Array<TextItem & { cleanText: string }>, text: string): boolean => {
-    if (!slice.every((item) => item.confidence >= 0.72)) return false;
-    const left = Math.min(...slice.map((item) => item.rect.left));
-    const right = Math.max(...slice.map((item) => item.rect.right));
-    const top = Math.min(...slice.map((item) => item.rect.top));
-    const bottom = Math.max(...slice.map((item) => item.rect.bottom));
-    const avgConf = slice.reduce((acc, item) => acc + item.confidence, 0) / slice.length;
+  const pushMatchRange = (startIdx: number, endIdx: number, text: string): boolean => {
+    const count = endIdx - startIdx + 1;
+    if (count <= 0) return false;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    let confSum = 0;
+    for (let k = startIdx; k <= endIdx; k += 1) {
+      const item = line[k];
+      if (item.confidence < 0.72) return false;
+      if (item.rect.left < left) left = item.rect.left;
+      if (item.rect.right > right) right = item.rect.right;
+      if (item.rect.top < top) top = item.rect.top;
+      if (item.rect.bottom > bottom) bottom = item.rect.bottom;
+      confSum += item.confidence;
+    }
     matches.push({
       text,
       x: Math.round((500 * (left + right)) / width),
       y: Math.round((500 * (top + bottom)) / height),
       width: Math.round((1000 * (right - left)) / width),
       height: Math.round((1000 * (bottom - top)) / height),
-      confidence: avgConf,
+      confidence: confSum / count,
     });
     return true;
   };
@@ -269,7 +290,7 @@ export function matchTextLabel(
     if (line.length === 0) return;
     const whole = line.map((item) => item.cleanText).join(" ");
     if (candidates.includes(whole)) {
-      pushMatch(line, whole);
+      pushMatchRange(0, line.length - 1, whole);
     } else {
       // Match longest candidates first and skip word spans already claimed on this line
       // so "Save button" doesn't collide with its own substring "Save".
@@ -279,13 +300,24 @@ export function matchTextLabel(
         if (tokens.length === 0 || tokens.length > line.length) continue;
         for (let i = 0; i <= line.length - tokens.length; i += 1) {
           const end = i + tokens.length - 1;
-          const overlaps = claimedSpans.some((s) => !(end < s.start || i > s.end));
-          if (overlaps) continue;
-          const slice = line.slice(i, i + tokens.length);
-          if (slice.every((item, idx) => item.cleanText === tokens[idx])) {
-            if (pushMatch(slice, candidate)) {
-              claimedSpans.push({ start: i, end });
+          let overlaps = false;
+          for (let s = 0; s < claimedSpans.length; s += 1) {
+            const span = claimedSpans[s];
+            if (!(end < span.start || i > span.end)) {
+              overlaps = true;
+              break;
             }
+          }
+          if (overlaps) continue;
+          let allMatch = true;
+          for (let k = 0; k < tokens.length; k += 1) {
+            if (line[i + k].cleanText !== tokens[k]) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (allMatch && pushMatchRange(i, end, candidate)) {
+            claimedSpans.push({ start: i, end });
           }
         }
       }

@@ -44,7 +44,7 @@ export interface SkyDeskBarApi {
   toggleMic(active?: boolean, errorReason?: string): Promise<void>;
   stopExecution(): Promise<void>;
   respondApproval(id: string, allow: boolean): Promise<void>;
-  sendAudioChunk(pcm16Base64: string): void;
+  sendAudioChunk(pcm16Base64: string, sampleRate?: number): void;
   sendScreenFrame(jpegDataUrl: string): void;
   suspendHotkey(): Promise<void>;
   resumeHotkey(): Promise<void>;

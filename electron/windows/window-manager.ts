@@ -7,6 +7,7 @@ import {
   desktopCapturer,
   globalShortcut,
   nativeImage,
+  nativeTheme,
   screen,
   session,
   type DesktopCapturerSource,
@@ -17,12 +18,12 @@ import { IPC_CHANNELS } from "../shared/ipc";
 import type { BarStatusPayload, OverlayEvent } from "../shared/types";
 import type { ActiveWindowInfo, Win32Driver } from "../core/win32-driver";
 
-export const BAR_DEFAULT_WIDTH = 288;
-export const BAR_DEFAULT_HEIGHT = 58;
-const BAR_MIN_WIDTH = 260;
-const BAR_MAX_WIDTH = 720;
-const BAR_MIN_HEIGHT = 48;
-const BAR_TOP_OFFSET = 10;
+export const BAR_DEFAULT_WIDTH = 368;
+export const BAR_DEFAULT_HEIGHT = 98;
+const BAR_MIN_WIDTH = 312;
+const BAR_MAX_WIDTH = 760;
+const BAR_MIN_HEIGHT = 88;
+const BAR_TOP_OFFSET = 0;
 const DOUBLE_ESCAPE_WINDOW_MS = 450;
 
 export interface WindowManagerCallbacks {
@@ -124,6 +125,7 @@ export class WindowManager {
   private pendingOverlayEvents: OverlayEvent[] = [];
   private activeAssistantName = "SkyDesk";
   private contentProtected = false;
+  private lastTrayTooltip = "";
 
   private overlayAutoClearTimer: NodeJS.Timeout | null = null;
   private overlayHideTimer: NodeJS.Timeout | null = null;
@@ -151,6 +153,12 @@ export class WindowManager {
   ): boolean {
     this.driver = driver;
     this.contentProtected = Boolean(hideFromCapture);
+    // Align native menus, scrollbars, and dialogs with SkyDesk's light frosted glass theme.
+    try {
+      nativeTheme.themeSource = "light";
+    } catch {
+      // Ignore on unsupported hosts
+    }
     const primary = screen.getPrimaryDisplay();
 
     this.createOverlayWindow(primary);
@@ -335,15 +343,25 @@ export class WindowManager {
       }
     });
 
-    session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    session.defaultSession.setPermissionCheckHandler((webContents, permission, _origin, details) => {
       const bar = this.barWindow;
-      const isBarWebContents = Boolean(bar && !bar.isDestroyed() && webContents === bar.webContents);
+      const isBarWebContents = Boolean(
+        bar &&
+          !bar.isDestroyed() &&
+          webContents === bar.webContents &&
+          details?.isMainFrame !== false,
+      );
       return isBarWebContents && (permission === "media" || permission === "display-capture");
     });
 
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
       const bar = this.barWindow;
-      const isBarWebContents = Boolean(bar && !bar.isDestroyed() && webContents === bar.webContents);
+      const isBarWebContents = Boolean(
+        bar &&
+          !bar.isDestroyed() &&
+          webContents === bar.webContents &&
+          details?.isMainFrame !== false,
+      );
       const allowed = isBarWebContents && (permission === "media" || permission === "display-capture");
       callback(allowed);
     });
@@ -574,6 +592,9 @@ export class WindowManager {
       }
       if (this.barWindow.isFocused()) return;
       try {
+        const fgHwnd = driver.activeWindow();
+        if (fgHwnd === 0n) return;
+        if (this.lastExternalWindow && fgHwnd === this.lastExternalWindow.hwnd) return;
         const info = driver.activeWindowInfo();
         if (info && info.hwnd !== 0n && info.pid !== process.pid) {
           this.lastExternalWindow = info;
@@ -600,11 +621,20 @@ export class WindowManager {
   }
 
   releaseFocusToExternalWindow(driver: Win32Driver | null = this.driver): boolean {
+    return this.releaseFocusWithDetails(driver).hasExternalFocus;
+  }
+
+  releaseFocusWithDetails(driver: Win32Driver | null = this.driver): {
+    hasExternalFocus: boolean;
+    changedFocus: boolean;
+  } {
     const bar = this.barWindow;
-    if (!bar || bar.isDestroyed()) return false;
+    if (!bar || bar.isDestroyed()) return { hasExternalFocus: false, changedFocus: false };
+    let changedFocus = false;
 
     const focusLastExternal = (): void => {
       if (!driver || !this.lastExternalWindow || this.lastExternalWindow.hwnd === 0n) return;
+      changedFocus = true;
       const focused = driver.focusWindow(this.lastExternalWindow.hwnd);
       if (!focused) {
         this.lastExternalWindow = null;
@@ -612,9 +642,9 @@ export class WindowManager {
     };
 
     if (bar.isFocused()) {
+      changedFocus = true;
       bar.blur();
       focusLastExternal();
-      // Windows may retain foreground focus after blur(); hide + showInactive only if still focused.
       const stillSelfFocused =
         bar.isFocused() && (!driver || driver.activeWindowInfo()?.pid === process.pid);
       if (stillSelfFocused && bar.isVisible()) {
@@ -623,15 +653,24 @@ export class WindowManager {
       }
     }
 
-    if (!driver) return !bar.isFocused();
+    if (!driver) return { hasExternalFocus: !bar.isFocused(), changedFocus };
 
     const current = driver.activeWindowInfo();
     if (current && current.pid === process.pid) {
       focusLastExternal();
+      const verified = driver.activeWindowInfo();
+      return {
+        hasExternalFocus: Boolean(
+          verified && verified.hwnd !== 0n && verified.pid !== process.pid && !bar.isFocused(),
+        ),
+        changedFocus,
+      };
     }
 
-    const verified = driver.activeWindowInfo();
-    return Boolean(verified && verified.hwnd !== 0n && verified.pid !== process.pid && !bar.isFocused());
+    return {
+      hasExternalFocus: Boolean(current && current.hwnd !== 0n && current.pid !== process.pid && !bar.isFocused()),
+      changedFocus,
+    };
   }
 
   sendBarStatus(payload: BarStatusPayload): void {
@@ -745,9 +784,11 @@ export class WindowManager {
     this.overlayHideTimer = setTimeout(() => {
       this.overlayHideTimer = null;
       if (this.overlayWindow && !this.overlayWindow.isDestroyed() && this.overlayWindow.isVisible()) {
-        this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
-          type: "cursor-hide",
-        } satisfies OverlayEvent);
+        if (!this.overlayWindow.webContents.isDestroyed()) {
+          this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
+            type: "cursor-hide",
+          } satisfies OverlayEvent);
+        }
         this.overlayWindow.hide();
         this.callbacks.onOverlayVisibilityChange?.();
       }
@@ -758,11 +799,14 @@ export class WindowManager {
   clearOverlay(): void {
     this.clearOverlayTimers();
     this.overlayDisplayBounds = null;
+    this.pendingOverlayEvents = [];
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
       const wasVisible = this.overlayWindow.isVisible();
-      this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
-        type: "clear",
-      } satisfies OverlayEvent);
+      if (!this.overlayWindow.webContents.isDestroyed()) {
+        this.overlayWindow.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, {
+          type: "clear",
+        } satisfies OverlayEvent);
+      }
       if (wasVisible) {
         this.overlayWindow.hide();
         this.callbacks.onOverlayVisibilityChange?.();
@@ -881,7 +925,9 @@ export class WindowManager {
   }
 
   setTrayTooltip(text: string): void {
+    if (text === this.lastTrayTooltip) return;
     if (this.tray && !this.tray.isDestroyed()) {
+      this.lastTrayTooltip = text;
       this.tray.setToolTip(text);
     }
   }

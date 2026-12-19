@@ -40,7 +40,8 @@ interface ConnectedMcpServer {
   tools: Array<{ name: string; description?: string; inputSchema: Record<string, unknown> }>;
 }
 
-const MCP_OP_TIMEOUT_MS = 10_000;
+const MCP_CONNECT_TIMEOUT_MS = 20_000;
+const MCP_OP_TIMEOUT_MS = 20_000;
 
 export class McpPluginHost {
   private manifest: PluginManifest = { version: 1, plugins: [] };
@@ -49,8 +50,17 @@ export class McpPluginHost {
   private initLock: Promise<void> = Promise.resolve();
   private sessionGen = 0;
   private disposed = false;
+  private readonly defaultTimeoutMs: number;
 
-  constructor(private readonly manifestPath: string) {}
+  constructor(
+    private readonly manifestPath: string,
+    options?: { timeoutMs?: number },
+  ) {
+    this.defaultTimeoutMs =
+      typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : MCP_CONNECT_TIMEOUT_MS;
+  }
 
   loadManifest(): PluginManifestEntry[] {
     if (!existsSync(this.manifestPath)) return [];
@@ -77,11 +87,16 @@ export class McpPluginHost {
   initialize(
     enabledOverrides: Record<string, boolean> = {},
     allowedFsRoots: string[] = [join(homedir(), "Documents"), join(homedir(), "Desktop")],
+    options?: { timeoutMs?: number },
   ): Promise<void> {
     if (this.disposed) return Promise.resolve();
     const myGen = ++this.sessionGen;
     const safeOverrides = isPlainObject(enabledOverrides) ? { ...enabledOverrides } : {};
     const safeRoots = Array.isArray(allowedFsRoots) ? [...allowedFsRoots] : [];
+    const opTimeoutMs =
+      typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : this.defaultTimeoutMs;
 
     const run = this.initLock.then(async () => {
       if (this.disposed || myGen !== this.sessionGen) return;
@@ -96,7 +111,7 @@ export class McpPluginHost {
         const enabled = typeof override === "boolean" ? override : entry.enabled;
         if (!enabled || entry.kind !== "mcp-stdio") continue;
         if (entry.package === "@modelcontextprotocol/server-filesystem") {
-          await this.connectFilesystemMcp(entry, safeRoots, myGen);
+          await this.connectFilesystemMcp(entry, safeRoots, myGen, opTimeoutMs);
         }
       }
     });
@@ -112,6 +127,7 @@ export class McpPluginHost {
     entry: PluginManifestEntry,
     roots: string[],
     expectedGen: number,
+    timeoutMs: number = this.defaultTimeoutMs,
   ): Promise<void> {
     const safeRoots = roots
       .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
@@ -152,12 +168,12 @@ export class McpPluginHost {
 
     const client = new Client({ name: "skydesk-host", version: "0.1.0" });
     try {
-      await withTimeout(client.connect(transport), MCP_OP_TIMEOUT_MS, "MCP connect timed out");
+      await withTimeout(client.connect(transport), timeoutMs, "MCP connect timed out");
       if (this.disposed || expectedGen !== this.sessionGen) {
         await transport.close().catch(() => {});
         return;
       }
-      const list = await withTimeout(client.listTools(), MCP_OP_TIMEOUT_MS, "MCP listTools timed out");
+      const list = await withTimeout(client.listTools(), timeoutMs, "MCP listTools timed out");
       if (this.disposed || expectedGen !== this.sessionGen) {
         await transport.close().catch(() => {});
         return;
@@ -244,7 +260,7 @@ export class McpPluginHost {
     pluginId: string,
     toolName: string,
     args: Record<string, unknown>,
-    options?: { approved?: boolean },
+    options?: { approved?: boolean; timeoutMs?: number },
   ): Promise<string> {
     if (this.requiresApproval(pluginId, toolName) && options?.approved !== true) {
       throw new Error(`MCP tool "${pluginId}.${toolName}" requires explicit user approval.`);
@@ -253,9 +269,13 @@ export class McpPluginHost {
     if (!srv) {
       throw new Error(`MCP plugin "${pluginId}" is not connected.`);
     }
+    const callTimeoutMs =
+      typeof options?.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? options.timeoutMs
+        : Math.max(MCP_OP_TIMEOUT_MS, this.defaultTimeoutMs);
     const result = await withTimeout(
       srv.client.callTool({ name: toolName, arguments: args }),
-      MCP_OP_TIMEOUT_MS,
+      callTimeoutMs,
       `MCP tool "${toolName}" timed out`,
     );
     const parts = Array.isArray(result.content) ? result.content : [];

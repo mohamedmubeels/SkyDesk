@@ -63,13 +63,19 @@ export function normalizeForSecurityCheck(text: string): string {
     .trim();
 }
 
-/** De-obfuscate inline quote/caret/backtick splits between word/flag characters (e.g. "d"el, re`move-item, -^f). */
+/** De-obfuscate inline quote/caret/backtick splits and partial-word quoting in shell commands. */
 export function normalizeShellCommandForCheck(text: string): string {
-  return normalizeForSecurityCheck(text)
-    .replace(/(?<=[a-z0-9\-/])["'`^]+(?=[a-z0-9\-/])/gi, "")
-    .replace(/(^|\s)["']([a-z0-9._\\/:=-]{1,40})["'](?=\s|$)/gi, "$1$2")
-    .replace(/\^+(?=\s|$)/g, "")
-    .slice(0, 4096);
+  let out = normalizeForSecurityCheck(text);
+  for (let pass = 0; pass < 2; pass += 1) {
+    out = out
+      .replace(/(?<=^|\s|["'`])\^+(?=[a-z0-9\-/"'`\\])/gi, "")
+      .replace(/\^+(?=["'`\s]|$)/g, "")
+      .replace(/(?<=[a-z0-9\-/])["'`^]+(?=[a-z0-9\-/])/gi, "")
+      .replace(/(^|\s)["'`]([a-z0-9._\\/:=*-]{1,64})["'`](?=\s|$)/gi, "$1$2")
+      .replace(/(?<=[a-z0-9\-/])["'`]+(?=\s|$)/gi, "")
+      .replace(/(?<=^|\s)["'`]+(?=[a-z0-9\-/])/gi, "");
+  }
+  return out.slice(0, 4096);
 }
 
 /** Redact common API keys, tokens, credentials, and query secrets before logging or rendering diagnostics. */
@@ -87,11 +93,11 @@ export function scrubSecrets(text: string): string {
     .replace(/\beyJ[A-Za-z0-9\-_]{10,}\.eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\b/g, "[REDACTED_JWT]")
     .replace(/\b(?:Bearer|Basic)\s+[0-9A-Za-z.\-_+/=]{12,}/gi, (m) => `${m.split(/\s+/)[0]} [REDACTED_TOKEN]`)
     .replace(
-      /([?&](?:key|api_?key|access_?token|client_?secret|token|secret|password|sig)=)[^&\s]+/gi,
+      /([?&#](?:key|api_?key|access_?token|id_?token|refresh_?token|client_?secret|token|secret|password|sig)=)[^&#\s]+/gi,
       "$1[REDACTED]",
     )
     .replace(
-      /\b((?:OPENAI|GEMINI|ANTHROPIC|OPENROUTER|AWS_SECRET|API|ACCESS|AUTH)[A-Z0-9_]*_(?:KEY|TOKEN|SECRET)\s*[=:]\s*["']?)[^\s"',;]{8,}/gi,
+      /\b((?:(?:x[-_](?:goog[-_])?)?(?:openai|gemini|anthropic|openrouter|aws[-_]secret|api|access|auth|client|id|refresh))[a-z0-9_-]{0,48}(?:key|token|secret)["']?\s*[=:]\s*["']?)[^\s"',;}]{8,}/gi,
       "$1[REDACTED]",
     );
 }

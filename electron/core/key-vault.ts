@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AppSettings, ConversationEntry, ProviderId, VoiceMode } from "../shared/types";
 import { scrubSecrets } from "./policy";
@@ -28,13 +28,20 @@ const MAX_SETTINGS_STR_CHARS = 128;
 export const DEFAULT_HOTKEY = "CommandOrControl+Space";
 export const DEFAULT_ASSISTANT_NAME = "SkyDesk";
 
+function migrateRetiredModel(model: string): string {
+  const trimmed = model.trim();
+  if (/^gemini-2\.5-flash$/i.test(trimmed)) return "gemini-3.5-flash-lite";
+  if (/^google\/gemini-2\.5-flash$/i.test(trimmed)) return "google/gemini-3.5-flash-lite";
+  return trimmed;
+}
+
 const DEFAULT_SETTINGS: AppSettings = {
   provider: "gemini-live",
   model: "gemini-3.8-live",
   providerModels: {
     "gemini-live": "gemini-3.8-live",
     "openai-realtime": "gpt-realtime-2.1",
-    "openrouter-live": "google/gemini-2.5-flash",
+    "openrouter-live": "google/gemini-3.5-flash-lite",
     ollama: "qwen2.5vl",
     offline: "offline",
   },
@@ -150,11 +157,17 @@ function isLoopbackHost(hostname: string): boolean {
 }
 
 function isBlockedMetadataHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   return (
     host === "169.254.169.254" ||
     host.startsWith("169.254.") ||
     host.startsWith("fe80:") ||
+    /^::ffff:a9fe:/i.test(host) ||
+    /^::ffff:169\.254\./i.test(host) ||
+    host === "fd00:ec2::254" ||
+    host === "0.0.0.0" ||
+    host === "::" ||
+    /^::ffff:0:0$/i.test(host) ||
     host === "metadata.google.internal"
   );
 }
@@ -205,6 +218,9 @@ export class KeyVaultStore {
   private readonly settingsPath: string;
   private readonly secretsPath: string;
   private readonly historyPath: string;
+  private settingsCache: { mtimeMs: number; size: number; data: AppSettings } | null = null;
+  private secretsCache: { mtimeMs: number; size: number; decrypted: Partial<Record<SecretProvider, string>> } | null = null;
+  private historyCache: { mtimeMs: number; size: number; entries: ConversationEntry[] } | null = null;
 
   constructor(
     private readonly userDataDir: string,
@@ -213,6 +229,48 @@ export class KeyVaultStore {
     this.settingsPath = join(userDataDir, "skydesk-settings.json");
     this.secretsPath = join(userDataDir, "skydesk-secrets.json");
     this.historyPath = join(userDataDir, "skydesk-history.json");
+  }
+
+  private getFileSig(filePath: string): { mtimeMs: number; size: number } | null {
+    try {
+      const st = statSync(filePath);
+      return { mtimeMs: st.mtimeMs, size: st.size };
+    } catch {
+      return null;
+    }
+  }
+
+  private readDecryptedSecrets(): Partial<Record<SecretProvider, string>> {
+    const sig = this.getFileSig(this.secretsPath);
+    if (!sig) {
+      this.secretsCache = null;
+      return {};
+    }
+    if (this.secretsCache && this.secretsCache.mtimeMs === sig.mtimeMs && this.secretsCache.size === sig.size) {
+      return this.secretsCache.decrypted;
+    }
+    const decrypted: Partial<Record<SecretProvider, string>> = {};
+    if (this.crypto.isEncryptionAvailable()) {
+      let map: Record<string, string> = {};
+      try {
+        map = this.readSecretsMapSafe();
+      } catch {
+        map = {};
+      }
+      for (const provider of VALID_SECRET_PROVIDERS) {
+        const encoded = map[provider];
+        if (typeof encoded === "string" && encoded.length > 0) {
+          try {
+            const val = this.crypto.decryptString(Buffer.from(encoded, "base64")).trim();
+            if (val) decrypted[provider] = val;
+          } catch {
+            // Skip unreadable entry; fallback to env checked at read time.
+          }
+        }
+      }
+    }
+    this.secretsCache = { mtimeMs: sig.mtimeMs, size: sig.size, decrypted };
+    return decrypted;
   }
 
   private readSecretsMapSafe(): Record<string, string> {
@@ -231,93 +289,97 @@ export class KeyVaultStore {
   }
 
   private readSecretsPresence(): { hasGeminiKey: boolean; hasOpenaiKey: boolean; hasOpenrouterKey: boolean } {
-    let map: Record<string, string> = {};
-    try {
-      map = this.readSecretsMapSafe();
-    } catch {
-      map = {};
-    }
-    const canDecrypt = this.crypto.isEncryptionAvailable();
-    const check = (provider: SecretProvider, envVal: string | undefined): boolean => {
-      const encoded = map[provider];
-      if (typeof encoded === "string" && encoded.length > 0 && canDecrypt) {
-        try {
-          if (this.crypto.decryptString(Buffer.from(encoded, "base64")).trim()) return true;
-        } catch {
-          // Fall back to env check
-        }
-      }
-      return Boolean(envVal?.trim());
-    };
+    const decrypted = this.readDecryptedSecrets();
     return {
-      hasGeminiKey: check("gemini", process.env.GEMINI_API_KEY),
-      hasOpenaiKey: check("openai", process.env.OPENAI_API_KEY),
-      hasOpenrouterKey: check("openrouter", process.env.OPENROUTER_API_KEY),
+      hasGeminiKey: Boolean(decrypted.gemini || process.env.GEMINI_API_KEY?.trim()),
+      hasOpenaiKey: Boolean(decrypted.openai || process.env.OPENAI_API_KEY?.trim()),
+      hasOpenrouterKey: Boolean(decrypted.openrouter || process.env.OPENROUTER_API_KEY?.trim()),
     };
   }
 
   loadSettings(): AppSettings {
-    const base = structuredClone(DEFAULT_SETTINGS);
-    if (existsSync(this.settingsPath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(this.settingsPath, "utf8")) as unknown;
-        if (isPlainObject(parsed)) {
-          if (typeof parsed.provider === "string" && VALID_PROVIDERS.has(parsed.provider as ProviderId)) {
-            base.provider = parsed.provider as ProviderId;
-          }
-          if (typeof parsed.model === "string" && parsed.model.trim()) {
-            base.model = parsed.model.trim().slice(0, MAX_SETTINGS_STR_CHARS);
-          }
-          if (isPlainObject(parsed.providerModels)) {
-            for (const [k, v] of Object.entries(parsed.providerModels)) {
-              if (VALID_PROVIDERS.has(k as ProviderId) && typeof v === "string" && v.trim()) {
-                base.providerModels[k as ProviderId] = v.trim().slice(0, MAX_SETTINGS_STR_CHARS);
+    const sig = this.getFileSig(this.settingsPath);
+    let parsedBase: AppSettings;
+    if (
+      sig &&
+      this.settingsCache &&
+      this.settingsCache.mtimeMs === sig.mtimeMs &&
+      this.settingsCache.size === sig.size
+    ) {
+      parsedBase = structuredClone(this.settingsCache.data);
+    } else if (!sig && this.settingsCache && this.settingsCache.mtimeMs === -1) {
+      parsedBase = structuredClone(this.settingsCache.data);
+    } else {
+      parsedBase = structuredClone(DEFAULT_SETTINGS);
+      if (sig) {
+        try {
+          const parsed = JSON.parse(readFileSync(this.settingsPath, "utf8")) as unknown;
+          if (isPlainObject(parsed)) {
+            if (typeof parsed.provider === "string" && VALID_PROVIDERS.has(parsed.provider as ProviderId)) {
+              parsedBase.provider = parsed.provider as ProviderId;
+            }
+            if (typeof parsed.model === "string" && parsed.model.trim()) {
+              parsedBase.model = migrateRetiredModel(parsed.model).slice(0, MAX_SETTINGS_STR_CHARS);
+            }
+            if (isPlainObject(parsed.providerModels)) {
+              for (const [k, v] of Object.entries(parsed.providerModels)) {
+                if (VALID_PROVIDERS.has(k as ProviderId) && typeof v === "string" && v.trim()) {
+                  parsedBase.providerModels[k as ProviderId] = migrateRetiredModel(v).slice(
+                    0,
+                    MAX_SETTINGS_STR_CHARS,
+                  );
+                }
+              }
+            }
+            parsedBase.ollamaUrl = sanitizeOllamaUrl(parsed.ollamaUrl, parsedBase.ollamaUrl);
+            if (typeof parsed.ollamaModel === "string" && parsed.ollamaModel.trim()) {
+              parsedBase.ollamaModel = parsed.ollamaModel.trim().slice(0, MAX_SETTINGS_STR_CHARS);
+            }
+            if (typeof parsed.hotkey === "string" && parsed.hotkey.trim()) {
+              const check = validateHotkeyAccelerator(parsed.hotkey);
+              if (check.ok) parsedBase.hotkey = check.value;
+            }
+            parsedBase.assistantName = sanitizeAssistantName(parsed.assistantName, parsedBase.assistantName);
+            parsedBase.wakeWord = sanitizeAssistantName(parsed.wakeWord, parsedBase.assistantName);
+            if (typeof parsed.voiceMode === "string" && VALID_VOICE_MODES.has(parsed.voiceMode as VoiceMode)) {
+              parsedBase.voiceMode = parsed.voiceMode as VoiceMode;
+            } else if (parsed.alwaysOnMic === true && parsed.wakeWordEnabled === true) {
+              parsedBase.voiceMode = "wake";
+            }
+            parsedBase.alwaysOnMic = parsedBase.voiceMode === "wake";
+            parsedBase.wakeWordEnabled = parsedBase.voiceMode === "wake";
+            if (typeof parsed.teachMode === "boolean") parsedBase.teachMode = parsed.teachMode;
+            if (typeof parsed.voiceResponses === "boolean") parsedBase.voiceResponses = parsed.voiceResponses;
+            if (typeof parsed.hideFromCapture === "boolean") parsedBase.hideFromCapture = parsed.hideFromCapture;
+            if (isPlainObject(parsed.enabledPlugins)) {
+              for (const [k, v] of Object.entries(parsed.enabledPlugins)) {
+                if (
+                  k !== "__proto__" &&
+                  k !== "constructor" &&
+                  k !== "prototype" &&
+                  k.length <= 64 &&
+                  typeof v === "boolean"
+                ) {
+                  parsedBase.enabledPlugins[k] = v;
+                }
               }
             }
           }
-          base.ollamaUrl = sanitizeOllamaUrl(parsed.ollamaUrl, base.ollamaUrl);
-          if (typeof parsed.ollamaModel === "string" && parsed.ollamaModel.trim()) {
-            base.ollamaModel = parsed.ollamaModel.trim().slice(0, MAX_SETTINGS_STR_CHARS);
-          }
-          if (typeof parsed.hotkey === "string" && parsed.hotkey.trim()) {
-            const check = validateHotkeyAccelerator(parsed.hotkey);
-            if (check.ok) base.hotkey = check.value;
-          }
-          base.assistantName = sanitizeAssistantName(parsed.assistantName, base.assistantName);
-          base.wakeWord = sanitizeAssistantName(parsed.wakeWord, base.assistantName);
-          if (typeof parsed.voiceMode === "string" && VALID_VOICE_MODES.has(parsed.voiceMode as VoiceMode)) {
-            base.voiceMode = parsed.voiceMode as VoiceMode;
-          } else if (parsed.alwaysOnMic === true && parsed.wakeWordEnabled === true) {
-            base.voiceMode = "wake";
-          }
-          base.alwaysOnMic = base.voiceMode === "wake";
-          base.wakeWordEnabled = base.voiceMode === "wake";
-          if (typeof parsed.teachMode === "boolean") base.teachMode = parsed.teachMode;
-          if (typeof parsed.voiceResponses === "boolean") base.voiceResponses = parsed.voiceResponses;
-          if (typeof parsed.hideFromCapture === "boolean") base.hideFromCapture = parsed.hideFromCapture;
-          if (isPlainObject(parsed.enabledPlugins)) {
-            for (const [k, v] of Object.entries(parsed.enabledPlugins)) {
-              if (
-                k !== "__proto__" &&
-                k !== "constructor" &&
-                k !== "prototype" &&
-                k.length <= 64 &&
-                typeof v === "boolean"
-              ) {
-                base.enabledPlugins[k] = v;
-              }
-            }
-          }
+        } catch {
+          // Return defaults on corrupted settings file
         }
-      } catch {
-        // Return defaults on corrupted settings file
       }
+      this.settingsCache = {
+        mtimeMs: sig ? sig.mtimeMs : -1,
+        size: sig ? sig.size : 0,
+        data: structuredClone(parsedBase),
+      };
     }
     const presence = this.readSecretsPresence();
-    base.hasGeminiKey = presence.hasGeminiKey;
-    base.hasOpenaiKey = presence.hasOpenaiKey;
-    base.hasOpenrouterKey = presence.hasOpenrouterKey;
-    return base;
+    parsedBase.hasGeminiKey = presence.hasGeminiKey;
+    parsedBase.hasOpenaiKey = presence.hasOpenaiKey;
+    parsedBase.hasOpenrouterKey = presence.hasOpenrouterKey;
+    return parsedBase;
   }
 
   saveSettings(partial: Partial<AppSettings>): AppSettings {
@@ -331,14 +393,14 @@ export class KeyVaultStore {
     if (isPlainObject(partial.providerModels)) {
       for (const [k, v] of Object.entries(partial.providerModels)) {
         if (VALID_PROVIDERS.has(k as ProviderId) && typeof v === "string" && v.trim()) {
-          providerModels[k as ProviderId] = v.trim().slice(0, MAX_SETTINGS_STR_CHARS);
+          providerModels[k as ProviderId] = migrateRetiredModel(v).slice(0, MAX_SETTINGS_STR_CHARS);
         }
       }
     }
     const nextModel =
       typeof partial.model === "string" && partial.model.trim()
-        ? partial.model.trim().slice(0, MAX_SETTINGS_STR_CHARS)
-        : providerModels[provider] || current.model;
+        ? migrateRetiredModel(partial.model).slice(0, MAX_SETTINGS_STR_CHARS)
+        : migrateRetiredModel(providerModels[provider] || current.model).slice(0, MAX_SETTINGS_STR_CHARS);
     if (typeof partial.model === "string" && partial.model.trim()) {
       providerModels[provider] = nextModel;
     }
@@ -412,6 +474,7 @@ export class KeyVaultStore {
     }
 
     atomicWriteJson(this.settingsPath, merged);
+    this.settingsCache = null;
     return this.loadSettings();
   }
 
@@ -436,35 +499,30 @@ export class KeyVaultStore {
       map[provider] = this.crypto.encryptString(trimmed).toString("base64");
     }
     atomicWriteJson(this.secretsPath, map);
+    this.secretsCache = null;
   }
 
   getKey(provider: SecretProvider): string | null {
     if (!VALID_SECRET_PROVIDERS.has(provider)) return null;
+    const decrypted = this.readDecryptedSecrets();
+    if (decrypted[provider]) return decrypted[provider]!;
     const envFallback: Record<SecretProvider, string | undefined> = {
       gemini: process.env.GEMINI_API_KEY,
       openai: process.env.OPENAI_API_KEY,
       openrouter: process.env.OPENROUTER_API_KEY,
     };
-    let map: Record<string, string> = {};
-    try {
-      map = this.readSecretsMapSafe();
-    } catch {
-      map = {};
-    }
-    const encoded = map[provider];
-    if (typeof encoded === "string" && encoded.length > 0 && this.crypto.isEncryptionAvailable()) {
-      try {
-        const decrypted = this.crypto.decryptString(Buffer.from(encoded, "base64")).trim();
-        if (decrypted) return decrypted;
-      } catch {
-        // Fall back to environment key if stored ciphertext is unreadable
-      }
-    }
     return envFallback[provider]?.trim() || null;
   }
 
   loadHistory(): ConversationEntry[] {
-    if (!existsSync(this.historyPath)) return [];
+    const sig = this.getFileSig(this.historyPath);
+    if (!sig) {
+      this.historyCache = null;
+      return [];
+    }
+    if (this.historyCache && this.historyCache.mtimeMs === sig.mtimeMs && this.historyCache.size === sig.size) {
+      return this.historyCache.entries;
+    }
     try {
       const parsed = JSON.parse(readFileSync(this.historyPath, "utf8")) as unknown;
       if (!Array.isArray(parsed)) return [];
@@ -483,6 +541,7 @@ export class KeyVaultStore {
             : {}),
         });
       }
+      this.historyCache = { mtimeMs: sig.mtimeMs, size: sig.size, entries: out };
       return out;
     } catch {
       return [];
@@ -507,6 +566,8 @@ export class KeyVaultStore {
     const capped = [...list.slice(-(MAX_HISTORY_ENTRIES - 1)), next];
     try {
       atomicWriteJson(this.historyPath, capped);
+      const sig = this.getFileSig(this.historyPath);
+      this.historyCache = sig ? { mtimeMs: sig.mtimeMs, size: sig.size, entries: capped } : null;
     } catch {
       // Non-fatal history write error
     }
@@ -516,8 +577,10 @@ export class KeyVaultStore {
   clearHistory(): ConversationEntry[] {
     try {
       atomicWriteJson(this.historyPath, []);
+      const sig = this.getFileSig(this.historyPath);
+      this.historyCache = sig ? { mtimeMs: sig.mtimeMs, size: sig.size, entries: [] } : null;
     } catch {
-      // Ignore cleanup errors
+      this.historyCache = null;
     }
     return [];
   }

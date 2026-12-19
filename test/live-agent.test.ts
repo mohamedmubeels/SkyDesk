@@ -24,7 +24,7 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
     providerModels: {
       "gemini-live": "gemini-3.8-live",
       "openai-realtime": "gpt-realtime-2.1",
-      "openrouter-live": "google/gemini-2.5-flash",
+      "openrouter-live": "google/gemini-3.5-flash-lite",
       ollama: "qwen2.5vl",
       offline: "offline",
     },
@@ -185,7 +185,7 @@ test("resolveEffectiveModel keeps matching provider models and falls back safely
   );
   assert.equal(
     resolveEffectiveModel(makeSettings({ provider: "openrouter-live", model: "gemini-3.8-live" })),
-    "google/gemini-2.5-flash",
+    "google/gemini-3.5-flash-lite",
   );
   assert.equal(
     resolveEffectiveModel(makeSettings({ provider: "openrouter-live", model: "anthropic/claude-3.7-sonnet" })),

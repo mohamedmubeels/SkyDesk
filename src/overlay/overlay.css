@@ -15,13 +15,7 @@ body,
   color: var(--color-text);
 }
 
-.overlay-root {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
+.overlay-root,
 .overlay-layer {
   position: fixed;
   inset: 0;
@@ -29,7 +23,7 @@ body,
   pointer-events: none;
 }
 
-/* ── Autonomous Virtual AI Cursor ───────────────────────────────────────── */
+/* ── Autonomous Pearlescent Virtual AI Cursor (Dual-Contour for light & dark apps) ── */
 
 .agent-cursor {
   position: fixed;
@@ -54,7 +48,6 @@ body,
   display: none;
 }
 
-/* Anchor outer painted arrow tip cleanly at (0, 0). */
 .agent-cursor-arrow {
   position: absolute;
   left: -1px;
@@ -63,14 +56,14 @@ body,
   height: 38px;
   overflow: visible;
   filter:
-    drop-shadow(0 2px 5px rgba(2, 7, 21, 0.72))
-    drop-shadow(0 0 10px rgba(102, 215, 255, 0.58));
+    drop-shadow(0 0 1px rgba(255, 255, 255, 0.96))
+    drop-shadow(0 3px 8px rgba(17, 19, 24, 0.30));
 }
 
 .agent-cursor.is-active .agent-cursor-arrow {
   filter:
-    drop-shadow(0 3px 8px rgba(2, 7, 21, 0.8))
-    drop-shadow(0 0 15px rgba(102, 215, 255, 0.92));
+    drop-shadow(0 0 2px rgba(255, 255, 255, 0.96))
+    drop-shadow(0 4px 12px rgba(17, 19, 24, 0.34));
 }
 
 .agent-cursor-reticle {
@@ -81,8 +74,8 @@ body,
   height: 10px;
   border-radius: 50%;
   transform: translate(-50%, -50%) scale(0.7);
-  border: 1.5px solid rgba(102, 215, 255, 0.85);
-  box-shadow: 0 0 0 1px rgba(4, 14, 38, 0.55);
+  border: 1.5px solid #181c24;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.92);
   opacity: 0;
   pointer-events: none;
 }
@@ -113,29 +106,23 @@ body,
   gap: 6px;
   padding: 5px 11px;
   border-radius: var(--radius-pill);
-  background: rgba(14, 24, 52, 0.86);
-  backdrop-filter: blur(14px) saturate(155%);
-  -webkit-backdrop-filter: blur(14px) saturate(155%);
-  border: 1px solid rgba(102, 215, 255, 0.58);
-  color: var(--color-text);
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(17, 19, 24, 0.20);
+  color: #111318;
   font-family: var(--font-ui);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.25;
-  letter-spacing: 0.005em;
   white-space: nowrap;
   max-width: 240px;
   overflow: hidden;
-  text-overflow: ellipsis;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.2),
-    0 6px 18px rgba(2, 7, 21, 0.72),
-    0 0 12px rgba(102, 215, 255, 0.28);
+    inset 0 1px 0 #ffffff,
+    0 0 0 1px rgba(255, 255, 255, 0.85),
+    0 6px 18px rgba(17, 19, 24, 0.20);
   opacity: 0;
   transform: translate3d(0, -3px, 0);
-  transition:
-    opacity 140ms var(--ease-out),
-    transform 140ms var(--ease-out);
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
 }
 
 .agent-cursor-tag-dot {
@@ -143,8 +130,7 @@ body,
   height: 6px;
   border-radius: 50%;
   flex: none;
-  background: var(--color-ice);
-  box-shadow: 0 0 6px var(--color-ice);
+  background: var(--color-primary);
 }
 
 .agent-cursor-tag-text {
@@ -171,13 +157,12 @@ body,
     transform: none;
     transition: opacity 120ms ease-out;
   }
-
   .agent-cursor.is-active .agent-cursor-tag.is-visible {
     transform: none;
   }
 }
 
-/* ── Click Halo Ripples ─────────────────────────────────────────────────── */
+/* ── Dual-Contrast Click Halo Ripples ───────────────────────────────────── */
 
 .halo {
   position: fixed;
@@ -204,38 +189,32 @@ body,
 .halo-ring--inner {
   width: 34px;
   height: 34px;
-  border: 2.5px solid var(--color-ice);
+  border: 2.5px solid #ffffff;
   box-shadow:
-    0 0 0 1.5px rgba(4, 14, 38, 0.65),
-    0 0 14px rgba(102, 215, 255, 0.78),
-    inset 0 0 0 1px rgba(4, 14, 38, 0.35),
-    inset 0 0 8px rgba(44, 146, 255, 0.42);
+    0 0 0 1.5px rgba(17, 19, 24, 0.65),
+    inset 0 0 0 1px rgba(17, 19, 24, 0.35),
+    0 0 14px rgba(199, 190, 240, 0.55);
   animation: halo-ripple-inner 760ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 .halo-ring--outer {
   width: 48px;
   height: 48px;
-  border: 2px solid var(--color-sky);
-  box-shadow:
-    0 0 0 1px rgba(4, 14, 38, 0.42),
-    0 0 18px var(--color-glow);
+  border: 2px solid rgba(17, 19, 24, 0.58);
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.85);
   animation: halo-ripple-outer 760ms cubic-bezier(0.2, 0.8, 0.2, 1) 40ms forwards;
 }
 
 .halo.is-fail .halo-ring--inner {
-  border-color: var(--color-stop);
+  border-color: #d92d20;
   box-shadow:
-    0 0 0 1.5px rgba(4, 14, 38, 0.65),
-    0 0 14px rgba(255, 126, 118, 0.75),
-    inset 0 0 8px rgba(255, 200, 97, 0.45);
+    0 0 0 1.5px rgba(255, 255, 255, 0.92),
+    0 0 14px rgba(217, 45, 32, 0.45);
 }
 
 .halo.is-fail .halo-ring--outer {
-  border-color: var(--color-warn);
-  box-shadow:
-    0 0 0 1px rgba(4, 14, 38, 0.42),
-    0 0 18px rgba(255, 200, 97, 0.55);
+  border-color: #9e1f18;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.82);
 }
 
 @keyframes halo-ripple-inner {
@@ -256,11 +235,11 @@ body,
 @keyframes halo-ripple-outer {
   0% {
     transform: translate(-50%, -50%) scale(0.46);
-    opacity: 0.75;
+    opacity: 0.78;
   }
   25% {
     transform: translate(-50%, -50%) scale(1.05);
-    opacity: 0.85;
+    opacity: 0.86;
   }
   100% {
     transform: translate(-50%, -50%) scale(2.0);
@@ -307,12 +286,13 @@ body,
 
 .mark-box {
   box-sizing: border-box;
-  border: 3px solid var(--color-sky);
+  border: 2.5px solid #181c24;
   border-radius: var(--radius-card);
-  background: rgba(44, 146, 255, 0.08);
+  background: rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 0 0 2px var(--color-primary),
-    0 0 24px var(--color-glow);
+    0 0 0 2px rgba(255, 255, 255, 0.94),
+    0 8px 24px rgba(17, 19, 24, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.65);
   pointer-events: none;
   transform: scale(1);
   will-change: transform, opacity;
@@ -325,20 +305,21 @@ body,
   box-sizing: border-box;
   padding: 6px 12px;
   border-radius: var(--radius-tile);
-  background: var(--color-accent);
-  border: 2px solid var(--color-primary);
+  background: rgba(255, 255, 255, 0.94);
+  border: 1.5px solid #181c24;
   box-shadow:
-    0 6px 18px var(--color-shadow),
-    0 0 14px var(--color-glow);
-  color: var(--color-text);
+    0 0 0 1.5px rgba(255, 255, 255, 0.92),
+    0 6px 16px rgba(17, 19, 24, 0.22);
+  color: #111318;
   font-family: var(--font-ui);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.35;
   width: max-content;
   max-width: 280px;
   max-height: calc(100vh - 16px);
   overflow: hidden;
+  text-overflow: ellipsis;
   overflow-wrap: anywhere;
   pointer-events: none;
   will-change: transform, opacity;
@@ -373,7 +354,9 @@ body,
   height: 32px;
   overflow: visible;
   transform: rotate(180deg);
-  filter: drop-shadow(0 2px 6px var(--color-shadow));
+  filter:
+    drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.95))
+    drop-shadow(0 2px 6px rgba(17, 19, 24, 0.22));
 }
 
 .mark-label.is-below .mark-label-pointer {
@@ -383,9 +366,9 @@ body,
 }
 
 .mark-label-pointer path {
-  fill: var(--color-accent);
-  stroke: var(--color-primary);
-  stroke-width: 3;
+  fill: rgba(255, 255, 255, 0.94);
+  stroke: #181c24;
+  stroke-width: 2.4;
   stroke-linejoin: round;
 }
 
@@ -397,18 +380,18 @@ body,
   pointer-events: none;
   transform: scale(1);
   will-change: transform, opacity;
-  filter: drop-shadow(0 2px 6px var(--color-shadow));
+  filter: drop-shadow(0 2px 6px rgba(17, 19, 24, 0.22));
 }
 
 .mark-line-outline {
-  stroke: var(--color-primary);
-  stroke-width: 7;
+  stroke: rgba(255, 255, 255, 0.92);
+  stroke-width: 6.5;
   stroke-linecap: round;
 }
 
 .mark-line-stroke {
-  stroke: var(--color-sky);
-  stroke-width: 3.5;
+  stroke: #181c24;
+  stroke-width: 2.8;
   stroke-linecap: round;
 }
 
@@ -418,7 +401,6 @@ body,
   .mark-label-pointer-wrap {
     animation: mark-fade-scale 260ms var(--ease-out) both;
   }
-
   .mark-pill {
     animation: mark-fade-only 220ms var(--ease-out) both;
   }
@@ -472,12 +454,12 @@ body,
   padding: 0 6px;
   box-sizing: border-box;
   border-radius: var(--radius-control);
-  background: var(--color-accent);
-  color: var(--color-text);
-  border: 2px solid var(--color-primary);
+  background: rgba(255, 255, 255, 0.94);
+  color: #111318;
+  border: 1.5px solid #181c24;
   box-shadow:
-    0 4px 12px var(--color-shadow),
-    0 0 12px var(--color-glow);
+    0 0 0 1.5px rgba(255, 255, 255, 0.92),
+    0 4px 12px rgba(17, 19, 24, 0.22);
   font-family: var(--font-ui);
   font-size: 13px;
   font-weight: 700;
@@ -507,19 +489,20 @@ body,
   .agent-cursor-tag,
   .mark-pill,
   .number-badge-pill {
-    border-width: 2px;
-    background: #0c1733;
+    background: #ffffff;
+    color: #000000;
+    border: 2px solid #000000;
+    box-shadow: 0 0 0 2px #ffffff;
   }
   .mark-box {
-    border-width: 4px;
+    border-width: 3px;
+    border-color: #000000;
   }
 }
 
 @media (prefers-reduced-transparency: reduce) {
   .agent-cursor-tag {
-    background: var(--color-surface-solid);
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
+    background: #ffffff;
   }
 }
 

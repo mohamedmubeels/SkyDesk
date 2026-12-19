@@ -121,6 +121,7 @@ public sealed class SkyActiveWindow {
     } catch {}
     window = Identity(root, stamp);
     cache.Add(AutomationElement.ControlTypeProperty);
+    cache.Add(AutomationElement.NameProperty);
     cache.Add(AutomationElement.ProcessIdProperty);
     cache.Add(AutomationElement.IsPasswordProperty);
     cache.Add(AutomationElement.IsOffscreenProperty);
@@ -229,11 +230,6 @@ public sealed class SkyActiveWindow {
     };
   }
 
-  public SkyControl Probe(int x, int y) {
-    string _w, _t;
-    return ProbePoint(x, y, self, out _w, out _t);
-  }
-
   void Visit(AutomationElement parent, int depth) {
     if (depth >= 24 || remaining <= 0 || timer.ElapsedMilliseconds >= 650 || controls.Count >= 96) return;
     var node = walker.GetFirstChild(parent, cache);
@@ -245,7 +241,7 @@ public sealed class SkyActiveWindow {
         var box = info.BoundingRectangle;
         if (role != null && ValidRect(box) && box.Width >= 2 && box.Height >= 2) {
           string name = "";
-          try { name = node.Current.Name ?? ""; } catch {}
+          try { name = info.Name ?? ""; } catch {}
           if (name.Length > 0 && name.Length <= 96) {
             controls.Add(new SkyControl {
               id = Identity(node, info.ProcessId.ToString()),
@@ -451,6 +447,12 @@ class PersistentUiaWorker {
     call.resolve(null);
   }
 
+  prewarm(): void {
+    if (this.disposed || process.platform !== "win32") return;
+    if (this.child && this.child.exitCode === null) return;
+    void this.ensureStarted(Date.now() + 12_000).catch(() => {});
+  }
+
   request<T>(payload: Record<string, unknown>, timeoutMs = 2500): Promise<T | null> {
     if (this.disposed || process.platform !== "win32" || timeoutMs <= 0) return Promise.resolve(null);
     const task = this.queue.then(async () => {
@@ -588,15 +590,28 @@ export function findControlAtPoint(
   screenY: number,
 ): UiaControl | null {
   if (!snapshot) return null;
-  const matches = snapshot.controls.filter(
-    (c) =>
+  let best: UiaControl | null = null;
+  let bestArea = Infinity;
+  for (let i = 0; i < snapshot.controls.length; i += 1) {
+    const c = snapshot.controls[i];
+    if (
       screenX >= c.x &&
       screenX <= c.x + c.width &&
       screenY >= c.y &&
-      screenY <= c.y + c.height,
-  );
-  if (matches.length === 0) return null;
-  return matches.sort((a, b) => a.width * a.height - b.width * b.height)[0];
+      screenY <= c.y + c.height
+    ) {
+      const area = c.width * c.height;
+      if (area < bestArea) {
+        best = c;
+        bestArea = area;
+      }
+    }
+  }
+  return best;
+}
+
+export function prewarmUiaWorker(): void {
+  worker.prewarm();
 }
 
 export function closeUiaWorker(): void {

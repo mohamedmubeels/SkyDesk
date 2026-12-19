@@ -1,69 +1,118 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   --font-ui: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
 
-  --color-text: #ffffff;
-  --color-text-2: rgba(211, 227, 250, 0.88);
-  --color-text-3: rgba(201, 220, 248, 0.72);
-  --color-on-light: #0a2350;
+  /* Crisp Obsidian-Slate Ink (WCAG >= 5.6:1 even blended over pure #000000) */
+  --color-text: #111318;
+  --color-text-2: #323945;
+  --color-text-3: #454d5a;
+  --color-on-dark: #ffffff;
+  --color-focus: #181c24;
 
-  --color-surface-top: rgba(24, 38, 72, 0.86);
-  --color-surface-bottom: rgba(11, 19, 44, 0.92);
-  --color-surface-solid: #121f3f;
-  --color-well: rgba(4, 12, 34, 0.62);
-  --color-line: rgba(255, 255, 255, 0.14);
-  --color-line-strong: rgba(255, 255, 255, 0.24);
-  --color-fill: rgba(255, 255, 255, 0.10);
-  --color-fill-hover: rgba(255, 255, 255, 0.19);
+  /* Milky Pearl / Alabaster Frosted Glass Surfaces */
+  --color-surface-top: rgba(252, 253, 255, 0.88);
+  --color-surface-bottom: rgba(242, 245, 250, 0.85);
+  --color-surface-elevated: rgba(255, 255, 255, 0.88);
+  --color-well: rgba(17, 19, 24, 0.048);
+  --color-well-strong: rgba(17, 19, 24, 0.082);
 
-  --color-primary: #ffffff;
-  --color-accent: #1d6ef2;
-  --color-sky: #2c92ff;
-  --color-ice: #66d7ff;
-  --color-indigo: #3e4be8;
-  --color-ok: #4fe0b0;
-  --color-warn: #ffc861;
-  --color-stop: #ff7e76;
-  --color-shadow: rgba(2, 7, 21, 0.68);
-  --color-glow: rgba(102, 215, 255, 0.45);
+  /* Hairlines & Optical Specular Highlights */
+  --color-line: rgba(17, 19, 24, 0.11);
+  --color-line-strong: rgba(17, 19, 24, 0.21);
+  --color-specular: rgba(255, 255, 255, 0.96);
+  --color-specular-soft: rgba(255, 255, 255, 0.62);
+  --color-caustic: rgba(255, 255, 255, 0.42);
 
-  --radius-window: 12px;
-  --radius-sheet: 14px;
-  --radius-card: 10px;
-  --radius-tile: 8px;
-  --radius-control: 6px;
+  /* Neutral Graphite & Pearl Controls (no electric blue) */
+  --color-fill: rgba(17, 19, 24, 0.055);
+  --color-fill-hover: rgba(17, 19, 24, 0.105);
+  --color-primary: #181c24;
+  --color-primary-hover: #2d3442;
+  --color-accent: #252b36;
+
+  /* Iridescent Opal Voice Palette (strictly for active orb & wave ribbons) */
+  --color-pearl: #f0f2f7;
+  --color-mist-lavender: #c7bef0;
+  --color-mist-champagne: #e8d3bc;
+  --color-mist-silver: #cfd6e4;
+  --color-mist-rose: #e6cbd8;
+  --color-mist-ink: #4a5163;
+
+  /* Semantic Inks & Soft Tints (>= 5.1:1 on light glass over black) */
+  --color-ok: #0b5e49;
+  --color-ok-bg: rgba(11, 94, 73, 0.085);
+  --color-ok-line: rgba(11, 94, 73, 0.26);
+  --color-warn: #7c4200;
+  --color-warn-bg: rgba(124, 66, 0, 0.085);
+  --color-warn-line: rgba(124, 66, 0, 0.28);
+  --color-stop: #9e1f18;
+  --color-stop-bg: rgba(158, 31, 24, 0.08);
+  --color-stop-line: rgba(158, 31, 24, 0.28);
+
+  /* Shadows & Radii */
+  --shadow-glass:
+    inset 0 1px 0 var(--color-specular),
+    inset 0 0 0 0.5px var(--color-specular-soft),
+    inset 0 -1px 1px var(--color-caustic),
+    0 12px 26px -8px rgba(15, 20, 32, 0.18),
+    0 2px 6px -1px rgba(15, 20, 32, 0.08);
+  --shadow-glass-listening:
+    inset 0 1px 0 #ffffff,
+    inset 0 -1px 2px rgba(232, 211, 188, 0.48),
+    0 12px 26px -8px rgba(15, 20, 32, 0.20),
+    0 0 16px -3px rgba(199, 190, 240, 0.48);
+  --shadow-glass-warn:
+    inset 0 1px 0 #ffffff,
+    0 12px 26px -8px rgba(15, 20, 32, 0.18),
+    0 0 0 1px rgba(124, 66, 0, 0.28);
+  --shadow-glass-error:
+    inset 0 1px 0 #ffffff,
+    0 12px 26px -8px rgba(15, 20, 32, 0.18),
+    0 0 0 1px rgba(158, 31, 24, 0.28);
+  --shadow-pill-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.94),
+    0 1px 3px rgba(15, 20, 32, 0.10),
+    0 0.5px 1px rgba(15, 20, 32, 0.06);
+
+  /* Scrollbars */
+  --scrollbar-thumb: rgba(44, 51, 64, 0.46);
+  --scrollbar-thumb-hover: rgba(17, 19, 24, 0.72);
+  --scrollbar-track: transparent;
+
+  --radius-sheet: 22px;
+  --radius-card: 12px;
+  --radius-tile: 9px;
+  --radius-control: 7px;
   --radius-pill: 999px;
 
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --ease-spring: linear(
-    0, 0.016 0.5%, 0.226 2%, 1.116 5.4%, 1.375 6.6%, 1.565 8.2%,
-    1.559 9.8%, 0.937 14.3%, 0.67 17.1%, 1.042 23.3%, 1.182 25.6%,
-    1.045 42.4%, 0.979 50.9%, 1.013 59.9%, 0.995 88.9%, 1
-  );
-  --motion-quick: 180ms;
-  --motion-move: 320ms;
+  --motion-quick: 170ms;
 }
 
 @media (prefers-reduced-transparency: reduce) {
   :root {
-    --color-surface-top: var(--color-surface-solid);
-    --color-surface-bottom: var(--color-surface-solid);
-    --color-well: #0b1630;
-    --color-fill: #24365c;
-    --color-fill-hover: #304575;
+    --color-surface-top: #f7f8fb;
+    --color-surface-bottom: #f3f5f9;
+    --color-surface-elevated: #ffffff;
+    --color-well: #eceff4;
+    --color-fill: #e7eaf0;
+    --color-fill-hover: #dce1ea;
   }
 }
 
 @media (prefers-contrast: more) {
   :root {
-    --color-surface-top: var(--color-surface-solid);
-    --color-surface-bottom: var(--color-surface-solid);
-    --color-well: #081229;
-    --color-line: rgba(255, 255, 255, 0.42);
-    --color-line-strong: rgba(255, 255, 255, 0.65);
-    --color-text-2: #edf4ff;
-    --color-text-3: rgba(230, 241, 255, 0.92);
+    --color-surface-top: #ffffff;
+    --color-surface-bottom: #ffffff;
+    --color-surface-elevated: #ffffff;
+    --color-well: #f2f4f7;
+    --color-line: rgba(17, 19, 24, 0.55);
+    --color-line-strong: #111318;
+    --color-text-2: #111318;
+    --color-text-3: #22262e;
+    --scrollbar-thumb: #111318;
+    --scrollbar-track: #f2f4f7;
   }
 }
 

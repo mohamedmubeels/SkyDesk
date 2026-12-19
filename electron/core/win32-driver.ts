@@ -89,7 +89,13 @@ export interface Win32Driver {
       onFrame?: (pt: Point) => void;
     },
   ): Promise<Point>;
-  click(pt: Point, button?: "left" | "right" | "middle", count?: number, signal?: AbortSignal): Promise<void>;
+  click(
+    pt: Point,
+    button?: "left" | "right" | "middle",
+    count?: number,
+    signal?: AbortSignal,
+    options?: { skipGlide?: boolean },
+  ): Promise<void>;
   drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void): Promise<void>;
   scroll(dy: number, dx?: number): void;
   typeText(text: string, signal?: AbortSignal): Promise<void>;
@@ -177,39 +183,42 @@ export function createWin32Driver(): Win32Driver {
     return { x: pt.x, y: pt.y };
   }
 
+  const mouseInputBuf = Buffer.alloc(40);
+  const keyInputBuf = Buffer.alloc(40);
+
   function sendMouseInput(flags: number, dx = 0, dy = 0, mouseData = 0): void {
     // x64 Windows INPUT struct = 40 bytes:
     // type(0..3), dx(8..11), dy(12..15), mouseData(16..19), dwFlags(20..23)
-    const buf = Buffer.alloc(40);
-    buf.writeUInt32LE(INPUT_MOUSE, 0);
-    buf.writeInt32LE(dx, 8);
-    buf.writeInt32LE(dy, 12);
-    buf.writeUInt32LE(mouseData >>> 0, 16);
-    buf.writeUInt32LE(flags >>> 0, 20);
-    if (!sendInput(1, buf, 40)) {
+    mouseInputBuf.fill(0);
+    mouseInputBuf.writeUInt32LE(INPUT_MOUSE, 0);
+    mouseInputBuf.writeInt32LE(dx, 8);
+    mouseInputBuf.writeInt32LE(dy, 12);
+    mouseInputBuf.writeUInt32LE(mouseData >>> 0, 16);
+    mouseInputBuf.writeUInt32LE(flags >>> 0, 20);
+    if (!sendInput(1, mouseInputBuf, 40)) {
       throw new Error("Windows blocked mouse input to the active window.");
     }
   }
 
   function sendKeyEvent(code: number, down: boolean, unicode = false): void {
-    const buf = Buffer.alloc(40);
-    buf.writeUInt32LE(INPUT_KEYBOARD, 0);
-    buf.writeUInt16LE(code, unicode ? 10 : 8);
+    keyInputBuf.fill(0);
+    keyInputBuf.writeUInt32LE(INPUT_KEYBOARD, 0);
+    keyInputBuf.writeUInt16LE(code, unicode ? 10 : 8);
     const flags = (unicode ? 0x0004 : EXTENDED_KEYS.has(code) ? 0x0001 : 0) | (down ? 0 : 0x0002);
-    buf.writeUInt32LE(flags, 12);
-    if (!sendInput(1, buf, 40)) {
+    keyInputBuf.writeUInt32LE(flags, 12);
+    if (!sendInput(1, keyInputBuf, 40)) {
       throw new Error("Windows blocked keyboard input to the active window.");
     }
   }
 
-  function move(pt: Point): void {
+  function move(pt: Point, cachedBounds?: VirtualScreenBounds): Point {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       throw new Error("Pointer coordinates must be finite numbers.");
     }
     ensureThreadDpi();
     const rx = Math.round(pt.x);
     const ry = Math.round(pt.y);
-    const v = virtualScreenBounds();
+    const v = cachedBounds ?? virtualScreenBounds();
     const absX = Math.max(0, Math.min(65535, Math.round(((rx - v.x) * 65535) / Math.max(1, v.width - 1))));
     const absY = Math.max(0, Math.min(65535, Math.round(((ry - v.y) * 65535) / Math.max(1, v.height - 1))));
     try {
@@ -218,12 +227,14 @@ export function createWin32Driver(): Win32Driver {
       if (!setCursorPos(rx, ry)) {
         throw new Error("Windows could not move the pointer.");
       }
-      return;
+      return cursorPos();
     }
     const landed = cursorPos();
     if (landed.x !== rx || landed.y !== ry) {
       setCursorPos(rx, ry);
+      return cursorPos();
     }
+    return landed;
   }
 
   function assertNoTakeover(
@@ -255,9 +266,9 @@ export function createWin32Driver(): Win32Driver {
     assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
     const start = options.from ?? cursorPos();
     const dist = Math.hypot(rx - start.x, ry - start.y);
+    const bounds = virtualScreenBounds();
     if (dist < 2) {
-      move({ x: rx, y: ry });
-      const landed = cursorPos();
+      const landed = move({ x: rx, y: ry }, bounds);
       options.onFrame?.(landed);
       return landed;
     }
@@ -272,8 +283,7 @@ export function createWin32Driver(): Win32Driver {
         x: Math.round(start.x + (rx - start.x) * t),
         y: Math.round(start.y + (ry - start.y) * t),
       };
-      move(next);
-      expected = cursorPos();
+      expected = move(next, bounds);
       options.onFrame?.(expected);
       if (i < steps) {
         await delay(Math.max(7, Math.round(duration / steps)), undefined, {
@@ -320,8 +330,9 @@ export function createWin32Driver(): Win32Driver {
     primaryDisplayIndex(): number | null {
       const attachedPrimary: number[] = [];
       let attachedIndex = 0;
+      const info = Buffer.alloc(840);
       for (let i = 0; i < 64; i += 1) {
-        const info = Buffer.alloc(840);
+        info.fill(0);
         info.writeUInt32LE(info.length, 0);
         if (!enumDisplayDevicesW(null, i, info, 0)) break;
         const stateFlags = info.readUInt32LE(324);
@@ -333,9 +344,9 @@ export function createWin32Driver(): Win32Driver {
     },
     move,
     glideTo,
-    async click(pt, button = "left", count = 1, signal) {
-      const landed = await glideTo(pt, { signal });
-      assertNoTakeover(landed, signal);
+    async click(pt, button = "left", count = 1, signal, options) {
+      const landed = options?.skipGlide ? cursorPos() : await glideTo(pt, { signal });
+      assertNoTakeover(options?.skipGlide ? undefined : landed, signal);
       const downFlag =
         button === "right"
           ? MOUSEEVENTF_RIGHTDOWN

@@ -52,7 +52,8 @@ const barApi: SkyDeskBarApi = {
     ipcRenderer.invoke(IPC_CHANNELS.BAR_TOGGLE_MIC, active, errorReason),
   stopExecution: () => ipcRenderer.invoke(IPC_CHANNELS.BAR_STOP),
   respondApproval: (id, allow) => ipcRenderer.invoke(IPC_CHANNELS.BAR_APPROVAL_REPLY, id, allow),
-  sendAudioChunk: (pcm16Base64) => ipcRenderer.send(IPC_CHANNELS.BAR_AUDIO_CHUNK, pcm16Base64),
+  sendAudioChunk: (pcm16Base64, sampleRate) =>
+    ipcRenderer.send(IPC_CHANNELS.BAR_AUDIO_CHUNK, pcm16Base64, sampleRate),
   sendScreenFrame: (jpegDataUrl) => ipcRenderer.send(IPC_CHANNELS.BAR_SCREEN_FRAME, jpegDataUrl),
   suspendHotkey: () => ipcRenderer.invoke(IPC_CHANNELS.HOTKEY_SUSPEND),
   resumeHotkey: () => ipcRenderer.invoke(IPC_CHANNELS.HOTKEY_RESUME),

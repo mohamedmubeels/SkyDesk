@@ -27,7 +27,7 @@ import { scrubSecrets } from "./policy";
 export const DEFAULT_PROVIDER_MODELS: Record<ProviderId, string> = {
   "gemini-live": "gemini-3.8-live",
   "openai-realtime": "gpt-realtime-2.1",
-  "openrouter-live": "google/gemini-2.5-flash",
+  "openrouter-live": "google/gemini-3.5-flash-lite",
   ollama: "qwen2.5vl",
   offline: "offline",
 };
@@ -35,7 +35,9 @@ export const DEFAULT_PROVIDER_MODELS: Record<ProviderId, string> = {
 const MAX_AUDIO_CHUNK_B64_CHARS = 262_144;
 const MAX_FRAME_DATA_URL_CHARS = 4_000_000;
 const MIN_STREAM_FRAME_INTERVAL_MS = 380;
-const LIVE_FRAME_POLL_MS = 1800;
+const LIVE_FRAME_POLL_MS = 4500;
+const MAX_PRECONNECT_AUDIO_CHUNKS = 90;
+const TRANSCRIPT_COALESCE_MS = 55;
 const WS_HANDSHAKE_TIMEOUT_MS = 15_000;
 const MAX_OPENAI_IMAGE_ITEMS = 2;
 const MAX_AGENT_LOOP_STEPS = 8;
@@ -310,12 +312,16 @@ export function resolveEffectiveModel(
     return fallback;
   };
   switch (settings.provider) {
-    case "gemini-live":
-      return pickValid(/^gemini-/i, DEFAULT_PROVIDER_MODELS["gemini-live"]);
+    case "gemini-live": {
+      const picked = pickValid(/^gemini-/i, DEFAULT_PROVIDER_MODELS["gemini-live"]);
+      return /^gemini-2\.5-flash$/i.test(picked) ? "gemini-3.5-flash-lite" : picked;
+    }
     case "openai-realtime":
       return pickValid(/^(?:gpt-(?:realtime|4o)|o[0-9])/i, DEFAULT_PROVIDER_MODELS["openai-realtime"]);
-    case "openrouter-live":
-      return pickValid(/^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i, DEFAULT_PROVIDER_MODELS["openrouter-live"]);
+    case "openrouter-live": {
+      const picked = pickValid(/^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i, DEFAULT_PROVIDER_MODELS["openrouter-live"]);
+      return /^google\/gemini-2\.5-flash$/i.test(picked) ? DEFAULT_PROVIDER_MODELS["openrouter-live"] : picked;
+    }
     case "ollama": {
       const explicit = (settings.ollamaModel ?? "").trim();
       if (explicit && explicit !== DEFAULT_PROVIDER_MODELS.ollama) return explicit;
@@ -685,6 +691,130 @@ export function shouldTreatCloseAsError(code?: number): boolean {
   return code !== 1000 && code !== 1005;
 }
 
+function extractJsonErrorPayload(raw: string): {
+  code?: string | number;
+  status?: string;
+  message: string;
+} | null {
+  const start = raw.indexOf("{");
+  const end = raw.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  const candidate = raw.slice(start, end + 1);
+  try {
+    const parsed = JSON.parse(candidate) as unknown;
+    if (!isPlainRecord(parsed)) return null;
+    const errObj = isPlainRecord(parsed.error) ? parsed.error : parsed;
+    if (typeof errObj.message !== "string" || !errObj.message.trim()) return null;
+    const rawCode = errObj.code;
+    const code =
+      typeof rawCode === "number" && Number.isFinite(rawCode)
+        ? rawCode
+        : typeof rawCode === "string" && /^\d{3}$/.test(rawCode.trim())
+          ? rawCode.trim()
+          : undefined;
+    const status =
+      typeof errObj.status === "string" && errObj.status.trim() ? errObj.status.trim() : undefined;
+    return {
+      code,
+      status,
+      message: errObj.message.replace(/[\r\n]+/g, " ").trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function detectNetworkOfflineMessage(
+  raw: string,
+  causeObj: Record<string, unknown> | null,
+  label?: string,
+): string | null {
+  const causeCode = typeof causeObj?.code === "string" ? causeObj.code.toUpperCase() : "";
+  const causeMsg = typeof causeObj?.message === "string" ? causeObj.message : "";
+  const combined = `${raw} ${causeCode} ${causeMsg}`;
+  const codeMatch =
+    /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ERR_NAME_NOT_RESOLVED)\b/i.exec(
+      combined,
+    );
+  const netCode = (causeCode || codeMatch?.[1] || "").toUpperCase();
+  const isDns =
+    netCode === "ENOTFOUND" ||
+    netCode === "EAI_AGAIN" ||
+    netCode === "ERR_NAME_NOT_RESOLVED" ||
+    /\bgetaddrinfo\b/i.test(combined);
+  if (isDns) {
+    const hostFromCause =
+      typeof causeObj?.hostname === "string" && causeObj.hostname.trim() ? causeObj.hostname.trim() : "";
+    const hostMatch =
+      /(?:ENOTFOUND|EAI_AGAIN|getaddrinfo\s+(?:ENOTFOUND|EAI_AGAIN))\s+(?!getaddrinfo\b)([a-z0-9.-]+)/i.exec(
+        `${raw} ${causeMsg}`,
+      );
+    const host = scrubSecrets(hostFromCause || hostMatch?.[1] || "");
+    const prefix = label ? `${label} offline` : "Offline";
+    return scrubSecrets(
+      host
+        ? `${prefix}: DNS lookup failed for ${host}. Check your internet connection.`
+        : `${prefix}: DNS lookup failed. Check your internet connection.`,
+    ).slice(0, 420);
+  }
+  const isNetFailure =
+    Boolean(netCode) ||
+    /\b(?:fetch failed|socket hang up|network error|failed to fetch|connection refused|timed out)\b/i.test(
+      combined,
+    );
+  if (isNetFailure) {
+    const prefix = label ? `${label} network error` : "Network error";
+    const codeTag = netCode ? ` (${netCode})` : "";
+    return scrubSecrets(`${prefix}: Could not connect${codeTag}. Check your connection and retry.`).slice(
+      0,
+      420,
+    );
+  }
+  return null;
+}
+
+/** Format provider SDK, HTTP JSON, and network/DNS errors into clean, user-readable, secret-scrubbed strings. */
+export function formatAgentError(err: unknown, label?: string): string {
+  const errRec = isPlainRecord(err) || err instanceof Error ? (err as unknown as Record<string, unknown>) : null;
+  const causeRaw = errRec?.cause;
+  const causeObj =
+    isPlainRecord(causeRaw) || causeRaw instanceof Error
+      ? (causeRaw as unknown as Record<string, unknown>)
+      : null;
+
+  const rawText =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : errRec && typeof errRec.message === "string"
+          ? errRec.message
+          : String(err ?? "Unknown error.");
+
+  const netMsg = detectNetworkOfflineMessage(rawText, causeObj, label);
+  if (netMsg) return netMsg;
+
+  const jsonErr = extractJsonErrorPayload(rawText);
+  if (jsonErr) {
+    const cleanMsg = scrubSecrets(jsonErr.message);
+    const httpPart = jsonErr.code !== undefined ? `HTTP ${jsonErr.code}` : "";
+    const statusPart = jsonErr.status
+      ? httpPart
+        ? ` (${jsonErr.status})`
+        : jsonErr.status
+      : "";
+    const tag = `${httpPart}${statusPart}`;
+    const prefix = label ? `${label} ` : "";
+    const combined = tag ? `${prefix}${tag}: ${cleanMsg}` : `${prefix}${cleanMsg}`;
+    return scrubSecrets(combined).slice(0, 420);
+  }
+
+  const normalized = scrubSecrets(rawText.replace(/[\r\n]+/g, " ").trim()) || "Unexpected error.";
+  const withLabel =
+    label && !normalized.toLowerCase().startsWith(label.toLowerCase()) ? `${label}: ${normalized}` : normalized;
+  return scrubSecrets(withLabel).slice(0, 420);
+}
+
 export function formatLiveCloseError(
   label: string,
   code?: number,
@@ -697,7 +827,14 @@ export function formatLiveCloseError(
       : Buffer.isBuffer(rawReason)
         ? rawReason.toString("utf8")
         : "";
-  const cleanReason = scrubSecrets(reasonText.replace(/[\r\n]+/g, " ").trim()).slice(0, 260);
+  const netMsg = detectNetworkOfflineMessage(reasonText, null, label);
+  if (netMsg) return netMsg;
+
+  const jsonErr = extractJsonErrorPayload(reasonText);
+  const unwrappedReason = jsonErr
+    ? `${jsonErr.code !== undefined ? `HTTP ${jsonErr.code}` : ""}${jsonErr.status ? (jsonErr.code !== undefined ? ` (${jsonErr.status})` : jsonErr.status) : ""}${jsonErr.code !== undefined || jsonErr.status ? ": " : ""}${jsonErr.message}`
+    : reasonText;
+  const cleanReason = scrubSecrets(unwrappedReason.replace(/[\r\n]+/g, " ").trim()).slice(0, 260);
   const codePart = typeof code === "number" && Number.isFinite(code) ? ` (code ${code})` : "";
   const lower = cleanReason.toLowerCase();
 
@@ -741,28 +878,43 @@ export async function testProviderApiKey(
   if (!key) {
     return { ok: false, message: "Paste and save an API key first." };
   }
+  if (key.length > 512 || /[\p{Cc}\p{Cf}\r\n]/u.test(key)) {
+    return { ok: false, message: "API key contains invalid characters or is too long." };
+  }
   const signal = AbortSignal.timeout(8000);
   try {
     if (provider === "gemini") {
-      const res = await fetchImpl("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
-        method: "GET",
-        headers: { "x-goog-api-key": key },
-        signal,
-      });
-      const body = (await res.json().catch(() => null)) as {
-        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
-        error?: { code?: number; status?: string; message?: string; details?: Array<{ reason?: string }> };
-      } | null;
-      if (!res.ok) {
-        const reasonTag = body?.error?.details?.[0]?.reason || body?.error?.status || "";
-        const errMsg = scrubSecrets(body?.error?.message || res.statusText || "Request rejected.");
-        return {
-          ok: false,
-          status: res.status,
-          message: `Gemini HTTP ${res.status}${reasonTag ? ` (${reasonTag})` : ""}: ${errMsg}`,
-        };
+      const models: Array<{ name?: string; supportedGenerationMethods?: string[] }> = [];
+      let pageToken = "";
+      let lastStatus = 200;
+      for (let page = 0; page < 4; page += 1) {
+        const url =
+          "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100" +
+          (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : "");
+        const res = await fetchImpl(url, {
+          method: "GET",
+          headers: { "x-goog-api-key": key },
+          signal,
+        });
+        lastStatus = res.status;
+        const body = (await res.json().catch(() => null)) as {
+          models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+          nextPageToken?: string;
+          error?: { code?: number; status?: string; message?: string; details?: Array<{ reason?: string }> };
+        } | null;
+        if (!res.ok) {
+          const reasonTag = body?.error?.details?.[0]?.reason || body?.error?.status || "";
+          const errMsg = scrubSecrets(body?.error?.message || res.statusText || "Request rejected.");
+          return {
+            ok: false,
+            status: res.status,
+            message: `Gemini HTTP ${res.status}${reasonTag ? ` (${reasonTag})` : ""}: ${errMsg}`,
+          };
+        }
+        if (Array.isArray(body?.models)) models.push(...body.models);
+        pageToken = typeof body?.nextPageToken === "string" ? body.nextPageToken : "";
+        if (!pageToken) break;
       }
-      const models = Array.isArray(body?.models) ? body.models : [];
       const wanted = (targetModel || DEFAULT_PROVIDER_MODELS["gemini-live"]).replace(/^models\//, "");
       const exactMatch = models.find((m) => (m.name || "").replace(/^models\//, "") === wanted);
       const liveModels = models
@@ -772,14 +924,14 @@ export async function testProviderApiKey(
       if (exactMatch || liveModels.includes(wanted)) {
         return {
           ok: true,
-          status: res.status,
+          status: lastStatus,
           message: `Gemini key valid · ${wanted} is accessible.`,
         };
       }
       const sample = liveModels.slice(0, 4).join(", ");
       return {
         ok: false,
-        status: res.status,
+        status: lastStatus,
         message: sample
           ? `Key valid, but "${wanted}" was not listed. Live models available: ${sample}.`
           : `Key valid (${models.length} models listed), but "${wanted}" was not found on this key.`,
@@ -820,9 +972,10 @@ export async function testProviderApiKey(
     }
     return { ok: true, status: res.status, message: "OpenRouter key valid." };
   } catch (err) {
+    const label = provider === "gemini" ? "Gemini" : provider === "openai" ? "OpenAI" : "OpenRouter";
     return {
       ok: false,
-      message: scrubSecrets(err instanceof Error ? err.message : "Network error while checking API key."),
+      message: formatAgentError(err, label),
     };
   }
 }
@@ -864,7 +1017,7 @@ interface ActiveWsSession {
   provider: ProviderId;
   model: string;
   keySignature: string;
-  sendAudio: (pcm16Base64: string) => void;
+  sendAudio: (pcm16Base64: string, sampleRate?: number) => void;
   sendFrame: (dataUrl: string) => void;
   sendTextTurn: (text: string, frameDataUrl?: string | null) => void;
   close: () => void;
@@ -889,8 +1042,84 @@ export class LiveAgentController {
   private inspectedAt = 0;
   private wakeAwakeUntil = 0;
   private disposed = false;
+  private preConnectAudioBuf: Array<{ data: string; sampleRate: number }> = [];
+  private preConnectAudioHead = 0;
+  private cachedGemini: { key: string; client: GoogleGenAI } | null = null;
+  private cachedOpenAi: { key: string; client: OpenAI } | null = null;
+  private cachedOpenRouter: { key: string; client: OpenAI } | null = null;
+  private pendingTranscriptPatch: Partial<BarStatusPayload> | null = null;
+  private transcriptFlushTimer: NodeJS.Timeout | null = null;
 
   constructor(private readonly deps: LiveAgentDeps) {}
+
+  private getGeminiClient(apiKey: string): GoogleGenAI {
+    if (this.cachedGemini?.key === apiKey) return this.cachedGemini.client;
+    // @google/genai v3 defaults apiVersion to "v1", where BidiGenerateContent returns HTTP 404.
+    const client = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1beta" } });
+    this.cachedGemini = { key: apiKey, client };
+    return client;
+  }
+
+  private getOpenAiClient(apiKey: string): OpenAI {
+    if (this.cachedOpenAi?.key === apiKey) return this.cachedOpenAi.client;
+    const client = new OpenAI({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS, maxRetries: 1 });
+    this.cachedOpenAi = { key: apiKey, client };
+    return client;
+  }
+
+  private getOpenRouterClient(apiKey: string): OpenAI {
+    if (this.cachedOpenRouter?.key === apiKey) return this.cachedOpenRouter.client;
+    const client = new OpenAI({
+      apiKey,
+      baseURL: "https://openrouter.ai/api/v1",
+      timeout: HTTP_TURN_TIMEOUT_MS,
+      maxRetries: 1,
+      defaultHeaders: {
+        "HTTP-Referer": "https://github.com/mohamedmubeels/SkyDesk",
+        "X-Title": "SkyDesk",
+      },
+    });
+    this.cachedOpenRouter = { key: apiKey, client };
+    return client;
+  }
+
+  private queueTranscriptUpdate(patch: Partial<BarStatusPayload>): void {
+    this.pendingTranscriptPatch = { ...(this.pendingTranscriptPatch ?? {}), ...patch };
+    if (this.transcriptFlushTimer) return;
+    this.transcriptFlushTimer = setTimeout(() => {
+      this.flushTranscriptUpdate();
+    }, TRANSCRIPT_COALESCE_MS);
+    this.transcriptFlushTimer.unref?.();
+  }
+
+  private flushTranscriptUpdate(): void {
+    if (this.transcriptFlushTimer) {
+      clearTimeout(this.transcriptFlushTimer);
+      this.transcriptFlushTimer = null;
+    }
+    const patch = this.pendingTranscriptPatch;
+    this.pendingTranscriptPatch = null;
+    if (patch && !this.disposed) {
+      this.deps.onUpdateStatus(patch);
+    }
+  }
+
+  private flushPreConnectAudio(session: ActiveWsSession): void {
+    const len = this.preConnectAudioBuf.length;
+    if (len === 0) return;
+    const items = this.preConnectAudioBuf;
+    const head = this.preConnectAudioHead;
+    this.preConnectAudioBuf = [];
+    this.preConnectAudioHead = 0;
+    for (let i = 0; i < len; i += 1) {
+      const item = items[(head + i) % len];
+      try {
+        session.sendAudio(item.data, item.sampleRate);
+      } catch {
+        break;
+      }
+    }
+  }
 
   clearInspectedDisplay(): void {
     this.inspectedDisplayBounds = null;
@@ -913,11 +1142,26 @@ export class LiveAgentController {
     return this.activeProvider;
   }
 
-  onBarAudioChunk(pcm16Base64: string): void {
-    if (this.disposed || !this.activeSession) return;
-    if (!pcm16Base64 || pcm16Base64.length > MAX_AUDIO_CHUNK_B64_CHARS) return;
+  onBarAudioChunk(pcm16Base64: string, sampleRate = 16000): void {
+    if (this.disposed || !pcm16Base64 || pcm16Base64.length > MAX_AUDIO_CHUNK_B64_CHARS) return;
+    const validRate =
+      typeof sampleRate === "number" && Number.isFinite(sampleRate)
+        ? Math.max(8000, Math.min(96000, Math.round(sampleRate)))
+        : 16000;
+    if (!this.activeSession) {
+      if (this.connecting && this.activeMicDesired) {
+        const entry = { data: pcm16Base64, sampleRate: validRate };
+        if (this.preConnectAudioBuf.length < MAX_PRECONNECT_AUDIO_CHUNKS) {
+          this.preConnectAudioBuf.push(entry);
+        } else {
+          this.preConnectAudioBuf[this.preConnectAudioHead] = entry;
+          this.preConnectAudioHead = (this.preConnectAudioHead + 1) % MAX_PRECONNECT_AUDIO_CHUNKS;
+        }
+      }
+      return;
+    }
     try {
-      this.activeSession.sendAudio(pcm16Base64);
+      this.activeSession.sendAudio(pcm16Base64, validRate);
     } catch {
       // Ignore transient socket shutdown writes
     }
@@ -960,6 +1204,7 @@ export class LiveAgentController {
     this.frameTimer = setInterval(() => {
       if (this.disposed || !this.activeSession || !this.activeMicDesired) return;
       if (this.deps.isPauseBlocked?.()) return;
+      if (Date.now() - this.lastSentFrameAt < LIVE_FRAME_POLL_MS) return;
       this.deps.windowManager.sendBarRequestFrame();
     }, LIVE_FRAME_POLL_MS);
     this.frameTimer.unref?.();
@@ -1011,7 +1256,8 @@ export class LiveAgentController {
       this.autoResumedOnce = false;
     }
 
-    await this.deps.mcpHost.waitUntilReady().catch(() => {});
+    const waitMcp = this.deps.mcpHost.waitUntilReady().catch(() => {});
+    await Promise.race([waitMcp, new Promise<void>((r) => setTimeout(r, 200).unref?.())]);
     if (this.disposed || waitGen !== this.sessionGen || !this.activeMicDesired) {
       if (waitGen === this.sessionGen) {
         this.connecting = false;
@@ -1088,6 +1334,13 @@ export class LiveAgentController {
     this.inspectedDisplayBounds = null;
     this.clearGoAwayTimer();
     this.clearFrameTimer();
+    this.pendingTranscriptPatch = null;
+    if (this.transcriptFlushTimer) {
+      clearTimeout(this.transcriptFlushTimer);
+      this.transcriptFlushTimer = null;
+    }
+    this.preConnectAudioBuf = [];
+    this.preConnectAudioHead = 0;
     this.interruptAudioPlayback();
 
     const reason = options.fromEmergency ? "Stopped." : "Voice session stopped.";
@@ -1125,7 +1378,7 @@ export class LiveAgentController {
       this.wakeAwakeUntil = 0;
       if (this.activeMicDesired) {
         void this.startVoiceSession({ forceReconnect: true }).catch((err) => {
-          const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
+          const msg = formatAgentError(err);
           this.deps.onUpdateStatus({
             mode: "error",
             micActive: false,
@@ -1218,7 +1471,7 @@ export class LiveAgentController {
     });
 
     try {
-      const ai = new GoogleGenAI({ apiKey });
+      const ai = this.getGeminiClient(apiKey);
 
       const connectPromise = ai.live.connect({
         model,
@@ -1289,6 +1542,8 @@ export class LiveAgentController {
                 .catch(() => {});
             }
 
+            const serverStatus = (msg as { interactionStatus?: string }).interactionStatus;
+            const stillReasoning = isExtendedThinking && serverStatus === "IN_PROGRESS";
             const sc = msg.serverContent;
             if (sc) {
               if (sc.interrupted) {
@@ -1319,14 +1574,14 @@ export class LiveAgentController {
                 } else {
                   if (isWakeMode) this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
                   this.currentUserTask = fullClean.slice(-240);
-                  this.deps.onUpdateStatus({ transcript: this.currentUserTask });
+                  this.queueTranscriptUpdate({ transcript: this.currentUserTask });
                 }
               }
               const gateBlocked = isWakeMode && Date.now() > this.wakeAwakeUntil;
               if (!gateBlocked && sc.outputTranscription?.text) {
                 sawOutputTranscript = true;
                 transcriptReplyBuf = (transcriptReplyBuf + sc.outputTranscription.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
-                this.deps.onUpdateStatus({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
+                this.queueTranscriptUpdate({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
               }
               if (sc.modelTurn?.parts) {
                 for (const part of sc.modelTurn.parts) {
@@ -1335,11 +1590,12 @@ export class LiveAgentController {
                   }
                   if (!gateBlocked && !sawOutputTranscript && part.text) {
                     transcriptReplyBuf = (transcriptReplyBuf + part.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
-                    this.deps.onUpdateStatus({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
+                    this.queueTranscriptUpdate({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
                   }
                 }
               }
               if (sc.turnComplete) {
+                this.flushTranscriptUpdate();
                 const finalUser = scrubSecrets(userTranscriptBuf.trim());
                 const finalReply = scrubSecrets(transcriptReplyBuf.trim());
                 const wasAwake = !isWakeMode || Date.now() <= this.wakeAwakeUntil;
@@ -1348,10 +1604,36 @@ export class LiveAgentController {
                 userTranscriptBuf = "";
                 transcriptReplyBuf = "";
                 sawOutputTranscript = false;
-                if (!this.deps.executor.isRunning()) {
+                if (!stillReasoning && !this.deps.executor.isRunning()) {
                   this.currentUserTask = "";
                 }
-                if (!this.deps.executor.isRunning() && this.activeMicDesired) {
+                if (!stillReasoning && !this.deps.executor.isRunning() && this.activeMicDesired) {
+                  this.deps.onUpdateStatus({
+                    mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
+                    wakeListening: isWakeMode,
+                    statusText:
+                      isWakeMode && Date.now() > this.wakeAwakeUntil
+                        ? `Standby · Say "Hi ${wakeWord}"`
+                        : "Gemini Live · Listening",
+                  });
+                }
+              } else if (isExtendedThinking && serverStatus === "IDLE" && !this.deps.executor.isRunning() && this.activeMicDesired) {
+                this.flushTranscriptUpdate();
+                this.currentUserTask = "";
+                this.deps.onUpdateStatus({
+                  mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
+                  wakeListening: isWakeMode,
+                  statusText:
+                    isWakeMode && Date.now() > this.wakeAwakeUntil
+                      ? `Standby · Say "Hi ${wakeWord}"`
+                      : "Gemini Live · Listening",
+                });
+              }
+            } else if (serverStatus === "IDLE" && !stillReasoning) {
+              this.flushTranscriptUpdate();
+              if (!this.deps.executor.isRunning()) {
+                this.currentUserTask = "";
+                if (this.activeMicDesired) {
                   this.deps.onUpdateStatus({
                     mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
                     wakeListening: isWakeMode,
@@ -1506,10 +1788,13 @@ export class LiveAgentController {
         provider: "gemini-live",
         model,
         keySignature: keySig,
-        sendAudio: (b64) => {
-          session.sendRealtimeInput({
-            audio: { data: b64, mimeType: "audio/pcm;rate=16000" },
-          });
+        sendAudio: (b64, sampleRate = 16000) => {
+          const normalized = resamplePcm16Base64(b64, sampleRate, 16000);
+          if (normalized) {
+            session.sendRealtimeInput({
+              audio: { data: normalized, mimeType: "audio/pcm;rate=16000" },
+            });
+          }
         },
         sendFrame: (dataUrl) => {
           const parsed = extractImageDataUrl(dataUrl);
@@ -1544,15 +1829,18 @@ export class LiveAgentController {
         },
       };
 
+      this.flushPreConnectAudio(this.activeSession);
       this.startFramePolling();
-      void this.deps
-        .captureScreenFrame(currentTurnAbort.signal)
-        .then((frame) => {
-          if (frame && myGen === this.sessionGen && this.activeSession) {
-            this.onBarScreenFrame(frame);
-          }
-        })
-        .catch(() => {});
+      if (Date.now() - this.lastSentFrameAt >= MIN_STREAM_FRAME_INTERVAL_MS) {
+        void this.deps
+          .captureScreenFrame(currentTurnAbort.signal)
+          .then((frame) => {
+            if (frame && myGen === this.sessionGen && this.activeSession) {
+              this.onBarScreenFrame(frame);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (myGen !== this.sessionGen) return;
       this.connecting = false;
@@ -1926,11 +2214,11 @@ export class LiveAgentController {
         provider: "openai-realtime",
         model,
         keySignature: keySig,
-        sendAudio: (pcm16Base64) => {
+        sendAudio: (pcm16Base64, sampleRate = 16000) => {
           if (liveRt.socket.readyState !== WS_READY_STATE_OPEN) return;
-          const upsampled = resamplePcm16Base64(pcm16Base64, 16000, 24000);
-          if (upsampled) {
-            liveRt.send({ type: "input_audio_buffer.append", audio: upsampled });
+          const normalized = resamplePcm16Base64(pcm16Base64, sampleRate, 24000);
+          if (normalized) {
+            liveRt.send({ type: "input_audio_buffer.append", audio: normalized });
           }
         },
         sendFrame: (dataUrl) => {
@@ -1985,15 +2273,18 @@ export class LiveAgentController {
         },
       };
 
+      this.flushPreConnectAudio(this.activeSession);
       this.startFramePolling();
-      void this.deps
-        .captureScreenFrame(currentTurnAbort.signal)
-        .then((frame) => {
-          if (frame && myGen === this.sessionGen && this.activeSession) {
-            this.onBarScreenFrame(frame);
-          }
-        })
-        .catch(() => {});
+      if (Date.now() - this.lastSentFrameAt >= MIN_STREAM_FRAME_INTERVAL_MS) {
+        void this.deps
+          .captureScreenFrame(currentTurnAbort.signal)
+          .then((frame) => {
+            if (frame && myGen === this.sessionGen && this.activeSession) {
+              this.onBarScreenFrame(frame);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (rt) {
         try {
@@ -2004,7 +2295,7 @@ export class LiveAgentController {
       }
       if (myGen !== this.sessionGen) return;
       this.connecting = false;
-      const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
+      const msg = formatAgentError(err, "OpenAI Realtime");
       this.activeMicDesired = false;
       this.deps.onUpdateStatus({
         mode: "error",
@@ -2018,7 +2309,8 @@ export class LiveAgentController {
 
   async handleUserCommand(text: string, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    await this.deps.mcpHost.waitUntilReady().catch(() => {});
+    const waitMcp = this.deps.mcpHost.waitUntilReady().catch(() => {});
+    await Promise.race([waitMcp, new Promise<void>((r) => setTimeout(r, 200).unref?.())]);
     signal.throwIfAborted();
 
     const safeUserText = scrubSecrets(text);
@@ -2086,7 +2378,7 @@ export class LiveAgentController {
       await this.runOpenAiCompatibleLoop(
         text,
         settings,
-        new OpenAI({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS, maxRetries: 1 }),
+        this.getOpenAiClient(apiKey),
         /realtime/i.test(effectiveModel) ? "gpt-4o" : effectiveModel,
         signal,
       );
@@ -2102,16 +2394,7 @@ export class LiveAgentController {
       await this.runOpenAiCompatibleLoop(
         text,
         settings,
-        new OpenAI({
-          apiKey,
-          baseURL: "https://openrouter.ai/api/v1",
-          timeout: HTTP_TURN_TIMEOUT_MS,
-          maxRetries: 1,
-          defaultHeaders: {
-            "HTTP-Referer": "https://github.com/mohamedmubeels/SkyDesk",
-            "X-Title": "SkyDesk",
-          },
-        }),
+        this.getOpenRouterClient(apiKey),
         resolveEffectiveModel(settings),
         signal,
       );
@@ -2141,11 +2424,14 @@ export class LiveAgentController {
     apiKey: string,
     signal: AbortSignal,
   ): Promise<void> {
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = this.getGeminiClient(apiKey);
     const catalog = buildAgentToolCatalog(this.deps.mcpHost, settings.enabledPlugins);
     const decls = toGeminiFunctionDeclarations(catalog.tools, false);
     const effectiveModel = resolveEffectiveModel(settings);
-    const loopModel = /-live/i.test(effectiveModel) ? "gemini-2.5-flash" : effectiveModel;
+    const loopModel =
+      /-live/i.test(effectiveModel) || /^gemini-2\.5-flash$/i.test(effectiveModel)
+        ? "gemini-3.5-flash-lite"
+        : effectiveModel;
     const safeUserText = scrubSecrets(userText);
 
     this.deps.onUpdateStatus({
@@ -2815,7 +3101,7 @@ export class LiveAgentController {
     } catch (err) {
       return {
         ok: false,
-        summary: scrubSecrets(err instanceof Error ? err.message : String(err)),
+        summary: formatAgentError(err),
       };
     }
   }
