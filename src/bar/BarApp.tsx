@@ -10,24 +10,46 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import {
+  ArrowUp,
+  Check,
+  Copy,
+  Eye,
+  EyeOff,
+  History,
+  Mic,
+  Navigation,
+  RotateCcw,
+  Settings,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
 import type {
   AppSettings,
   ApprovalRequest,
   BarMode,
   BarStatusPayload,
+  ConversationEntry,
   PluginStatus,
   ProviderId,
+  VoiceMode,
 } from "../../electron/shared/types";
 import { WaveRenderer, computeRmsLoudness } from "./wave";
 import "./bar.css";
 
 type SecretProvider = "gemini" | "openai" | "openrouter";
+type SettingsTab = "general" | "models" | "plugins" | "history";
 
 const SHELL_PAD = 12; // Matches 6px outer padding on .bar-shell
-const COMPACT_WIDTH = 256;
-const WIDE_WIDTH = 360;
-const SHEET_WIDTH = 400;
-const SHRINK_DELAY_MS = 360;
+const COMPACT_WIDTH = 288;
+const WIDE_WIDTH = 380;
+const SHEET_WIDTH = 420;
+const SHRINK_DELAY_MS = 320;
+const LIVE_DIFF_TICK_MS = 260;
+const LIVE_DIFF_THRESHOLD = 2.4;
+const LIVE_HEARTBEAT_MS = 3500;
+const DEFAULT_HOTKEY = "CommandOrControl+Space";
 
 const INITIAL_STATUS: BarStatusPayload = {
   mode: "idle",
@@ -35,16 +57,30 @@ const INITIAL_STATUS: BarStatusPayload = {
   reply: "",
   statusText: "Ready",
   micActive: false,
+  wakeListening: false,
   screenSharing: false,
+  assistantName: "SkyDesk",
   approval: null,
 };
 
 const PREVIEW_SETTINGS: AppSettings = {
   provider: "gemini-live",
   model: "gemini-3.8-live",
+  providerModels: {
+    "gemini-live": "gemini-3.8-live",
+    "openai-realtime": "gpt-realtime-2.1",
+    "openrouter-live": "google/gemini-2.5-flash",
+    ollama: "qwen2.5vl",
+    offline: "offline",
+  },
   ollamaUrl: "http://127.0.0.1:11434",
   ollamaModel: "qwen2.5vl",
-  hotkey: "CommandOrControl+Space",
+  hotkey: DEFAULT_HOTKEY,
+  assistantName: "SkyDesk",
+  voiceMode: "shortcut",
+  alwaysOnMic: false,
+  wakeWordEnabled: false,
+  wakeWord: "SkyDesk",
   teachMode: true,
   voiceResponses: true,
   enabledPlugins: {
@@ -58,6 +94,78 @@ const PREVIEW_SETTINGS: AppSettings = {
   hasOpenaiKey: false,
   hasOpenrouterKey: false,
 };
+
+const MODEL_PRESETS: Record<ProviderId, Array<{ value: string; label: string }>> = {
+  "gemini-live": [
+    { value: "gemini-3.8-live", label: "Gemini 3.8 Live (Ultra-fast)" },
+    { value: "gemini-3.8-live-extended-thinking", label: "Gemini 3.8 Live (Thinking)" },
+  ],
+  "openai-realtime": [
+    { value: "gpt-realtime-2.1", label: "GPT Realtime 2.1" },
+  ],
+  "openrouter-live": [
+    { value: "google/gemini-2.5-flash", label: "Gemini 2.5 Flash (OpenRouter)" },
+    { value: "openai/gpt-4o", label: "GPT-4o (OpenRouter)" },
+    { value: "anthropic/claude-sonnet-4", label: "Claude Sonnet 4 (OpenRouter)" },
+  ],
+  ollama: [],
+  offline: [],
+};
+
+const STARTER_CHIPS = [
+  "Summarize my screen",
+  "Show numbers",
+  "Open Calculator",
+  "Highlight center",
+];
+
+function formatHotkeyParts(accel: string): string[] {
+  return accel
+    .replace(/CommandOrControl/gi, "Ctrl")
+    .replace(/CmdOrCtrl/gi, "Ctrl")
+    .replace(/Super/gi, "Win")
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function buildAcceleratorFromKeyEvent(ev: globalThis.KeyboardEvent): { ok: true; value: string } | { ok: false; error: string } | null {
+  const rawKey = ev.key;
+  if (["Control", "Alt", "Shift", "Meta"].includes(rawKey)) return null;
+  if (rawKey === "Escape") return { ok: false, error: "Escape is reserved for emergency stop." };
+
+  const mods: string[] = [];
+  if (ev.ctrlKey) mods.push("CommandOrControl");
+  if (ev.altKey) mods.push("Alt");
+  if (ev.shiftKey) mods.push("Shift");
+  if (ev.metaKey) mods.push("Super");
+
+  let keyTok = "";
+  if (rawKey === " ") keyTok = "Space";
+  else if (rawKey.length === 1 && /[a-z0-9]/i.test(rawKey)) keyTok = rawKey.toUpperCase();
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(rawKey)) keyTok = rawKey.toUpperCase();
+  else if (
+    ["Tab", "Enter", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(rawKey)
+  ) {
+    keyTok = rawKey.replace(/^Arrow/, "");
+  } else {
+    return { ok: false, error: "Unsupported key. Use A–Z, 0–9, Space, or F1–F24." };
+  }
+
+  const isFn = /^F([1-9]|1[0-9]|2[0-4])$/.test(keyTok);
+  if (mods.length === 0 && !isFn) {
+    return { ok: false, error: "Hold Ctrl, Alt, or Shift (or press F1–F24)." };
+  }
+  return { ok: true, value: [...mods, keyTok].join("+") };
+}
+
+function formatHistoryTime(ts: number): string {
+  try {
+    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
 
 const PREVIEW_PLUGINS: PluginStatus[] = [
   {
@@ -277,15 +385,32 @@ export function BarApp() {
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
+  const [history, setHistory] = useState<ConversationEntry[]>([]);
   const [dismissedReply, setDismissedReply] = useState<string | null>(null);
 
   const [secretProvider, setSecretProvider] = useState<SecretProvider>("gemini");
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [showApiKey, setShowApiKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState(PREVIEW_SETTINGS.assistantName);
+  const [wakeDraft, setWakeDraft] = useState(PREVIEW_SETTINGS.wakeWord);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const approvalBusyRef = useRef<string | null>(null);
+  const togglingPluginRef = useRef<string | null>(null);
+  const screenPromiseRef = useRef<Promise<boolean> | null>(null);
+  const diffCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const prevThumbRef = useRef<Uint8Array | null>(null);
+  const lastFrameSentAtRef = useRef<number>(0);
+  const diffTimerRef = useRef<number | null>(null);
 
   const barRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -403,9 +528,10 @@ export function BarApp() {
     return () => window.removeEventListener("resize", updateAvail);
   }, []);
   const maxSheetHeightPx = useMemo(
-    () => Math.max(220, Math.min(460, availHeightPx - 110)),
+    () => Math.max(210, Math.min(496, availHeightPx - 146)),
     [availHeightPx],
   );
+  const assistantDisplayName = status.assistantName || settings.assistantName || "SkyDesk";
 
   // Reset reply dismissal when a new non-empty reply arrives
   const prevReplyRef = useRef<string>("");
@@ -418,13 +544,21 @@ export function BarApp() {
     }
   }, [status.reply]);
 
-  // Sync secret provider slot when provider setting is cloud-backed
+  // Sync secret provider slot when provider setting is cloud-backed, and clear any unsaved key draft to avoid cross-slot leaks.
+  const prevSecretProviderRef = useRef<SecretProvider>(secretProvider);
   useEffect(() => {
     const mapped = secretProviderForModel(settings.provider);
     if (mapped) {
       setSecretProvider(mapped);
     }
   }, [settings.provider]);
+  useEffect(() => {
+    if (prevSecretProviderRef.current !== secretProvider) {
+      prevSecretProviderRef.current = secretProvider;
+      setApiKeyInput("");
+      setShowApiKey(false);
+    }
+  }, [secretProvider]);
 
   const stopAudioPlayback = useCallback(() => {
     for (const node of activePlaybackNodesRef.current) {
@@ -726,9 +860,19 @@ export function BarApp() {
     }
   }, [handleAudioFrame, stopMicCapture]);
 
+  const stopLiveFeedLoop = useCallback(() => {
+    if (diffTimerRef.current !== null) {
+      window.clearInterval(diffTimerRef.current);
+      diffTimerRef.current = null;
+    }
+    prevThumbRef.current = null;
+  }, []);
+
   const stopScreenShare = useCallback(() => {
+    stopLiveFeedLoop();
     screenGenRef.current += 1;
     screenStartingRef.current = false;
+    screenPromiseRef.current = null;
     if (screenStreamRef.current) {
       for (const track of screenStreamRef.current.getTracks()) {
         track.onended = null;
@@ -737,87 +881,108 @@ export function BarApp() {
       screenStreamRef.current = null;
     }
     if (screenVideoRef.current) {
+      screenVideoRef.current.pause();
       screenVideoRef.current.srcObject = null;
     }
-  }, []);
+    if (screenCanvasRef.current) {
+      screenCanvasRef.current.width = 0;
+      screenCanvasRef.current.height = 0;
+    }
+  }, [stopLiveFeedLoop]);
 
   const ensureScreenShare = useCallback(async (): Promise<boolean> => {
     const existing = screenStreamRef.current;
     if (existing && existing.getVideoTracks().some((t) => t.readyState === "live")) {
       return true;
     }
-    if (screenStartingRef.current || !navigator.mediaDevices?.getDisplayMedia) {
+    if (screenPromiseRef.current) {
+      return screenPromiseRef.current;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
       return false;
     }
 
     const gen = ++screenGenRef.current;
     screenStartingRef.current = true;
-    let stream: MediaStream | null = null;
-    try {
+    const task = (async () => {
+      let stream: MediaStream | null = null;
       try {
-        stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 2, max: 5 } },
-          audio: false,
-        });
-      } catch {
-        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      }
-
-      if (gen !== screenGenRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        track.onended = () => {
-          if (gen !== screenGenRef.current) return;
-          stopScreenShare();
-        };
-      }
-
-      const video = screenVideoRef.current;
-      if (video) {
-        video.srcObject = stream;
-        await video.play().catch(() => {});
-        if (video.videoWidth <= 0 || video.videoHeight <= 0) {
-          await new Promise<void>((resolve) => {
-            let done = false;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              clearTimeout(timer);
-              video.removeEventListener("loadeddata", finish);
-              video.removeEventListener("loadedmetadata", finish);
-              resolve();
-            };
-            const timer = window.setTimeout(finish, 450);
-            video.addEventListener("loadeddata", finish, { once: true });
-            video.addEventListener("loadedmetadata", finish, { once: true });
+        try {
+          stream = await navigator.mediaDevices.getDisplayMedia({
+            video: { frameRate: { ideal: 6, max: 12 } },
+            audio: false,
           });
+        } catch (err) {
+          const name = (err as { name?: string })?.name;
+          if (name === "NotAllowedError" || name === "AbortError") {
+            return false;
+          }
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+        }
+
+        if (gen !== screenGenRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return false;
+        }
+
+        const track = stream.getVideoTracks()[0];
+        if (track) {
+          track.onended = () => {
+            if (gen !== screenGenRef.current) return;
+            stopScreenShare();
+          };
+        }
+
+        const video = screenVideoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+          if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+            await new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                video.removeEventListener("loadeddata", finish);
+                video.removeEventListener("loadedmetadata", finish);
+                resolve();
+              };
+              const timer = window.setTimeout(finish, 350);
+              video.addEventListener("loadeddata", finish, { once: true });
+              video.addEventListener("loadedmetadata", finish, { once: true });
+            });
+          }
+        }
+
+        if (gen !== screenGenRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return false;
+        }
+
+        screenStreamRef.current = stream;
+        return true;
+      } catch {
+        stream?.getTracks().forEach((t) => t.stop());
+        return false;
+      } finally {
+        if (gen === screenGenRef.current) {
+          screenStartingRef.current = false;
+          screenPromiseRef.current = null;
         }
       }
-
-      if (gen !== screenGenRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-
-      screenStreamRef.current = stream;
-      screenStartingRef.current = false;
-      return true;
-    } catch {
-      stream?.getTracks().forEach((t) => t.stop());
-      if (gen === screenGenRef.current) {
-        screenStartingRef.current = false;
-      }
-      return false;
-    }
+    })();
+    screenPromiseRef.current = task;
+    return task;
   }, [stopScreenShare]);
 
-  const sendActiveMediaFrame = useCallback(async () => {
-    if (!screenStreamRef.current) {
-      await ensureScreenShare();
+  const sendActiveMediaFrame = useCallback(async (onlyIfChanged = false) => {
+    const existing = screenStreamRef.current;
+    const hasLiveTrack = Boolean(existing && existing.getVideoTracks().some((t) => t.readyState === "live"));
+    if (!hasLiveTrack) {
+      if (onlyIfChanged) return;
+      const ok = await ensureScreenShare();
+      if (!ok) return;
     }
     const stream = screenStreamRef.current;
     if (!stream) return;
@@ -827,13 +992,44 @@ export function BarApp() {
     const video = screenVideoRef.current;
     if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
 
+    // Fast 48x27 grayscale diff check so idle screens skip redundant uploads and active screens push immediately.
+    if (onlyIfChanged) {
+      const now = Date.now();
+      let dCanvas = diffCanvasRef.current;
+      if (!dCanvas) {
+        dCanvas = document.createElement("canvas");
+        dCanvas.width = 48;
+        dCanvas.height = 27;
+        diffCanvasRef.current = dCanvas;
+      }
+      const dCtx = dCanvas.getContext("2d", { willReadFrequently: true });
+      if (dCtx) {
+        dCtx.drawImage(video, 0, 0, 48, 27);
+        const rgba = dCtx.getImageData(0, 0, 48, 27).data;
+        const curr = new Uint8Array(48 * 27);
+        let sumDiff = 0;
+        const prev = prevThumbRef.current;
+        for (let i = 0, p = 0; i < curr.length; i += 1, p += 4) {
+          const lum = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
+          curr[i] = lum;
+          if (prev) sumDiff += Math.abs(lum - prev[i]);
+        }
+        const avgDiff = prev ? sumDiff / curr.length : 999;
+        const heartbeatDue = now - lastFrameSentAtRef.current >= LIVE_HEARTBEAT_MS;
+        if (prev && avgDiff < LIVE_DIFF_THRESHOLD && !heartbeatDue) {
+          return;
+        }
+        prevThumbRef.current = curr;
+      }
+    }
+
     let canvas = screenCanvasRef.current;
     if (!canvas) {
       canvas = document.createElement("canvas");
       screenCanvasRef.current = canvas;
     }
 
-    const scale = Math.min(1, 1440 / Math.max(video.videoWidth, video.videoHeight));
+    const scale = Math.min(1, 1024 / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
     if (canvas.width !== width) canvas.width = width;
@@ -842,7 +1038,8 @@ export function BarApp() {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, width, height);
-    const jpegDataUrl = canvas.toDataURL("image/jpeg", 0.78);
+    lastFrameSentAtRef.current = Date.now();
+    const jpegDataUrl = canvas.toDataURL("image/jpeg", 0.72);
     window.skydeskBar?.sendScreenFrame(jpegDataUrl);
   }, [ensureScreenShare]);
 
@@ -853,10 +1050,11 @@ export function BarApp() {
     }
   }, [settings.voiceResponses, stopAudioPlayback]);
 
-  // Subscribe to Electron preload IPC bridges + load initial settings & plugins
+  // Subscribe to Electron preload IPC bridges + pull initial status, settings, plugins & history
   useEffect(() => {
     const api = window.skydeskBar;
     if (!api) return;
+    let cancelled = false;
 
     const unsubStatus = api.onStatus((payload) => {
       setStatus(payload);
@@ -870,38 +1068,73 @@ export function BarApp() {
       playPcm24kChunk(pcmBase64);
     });
     const unsubFrame = api.onRequestFrame(() => {
-      void sendActiveMediaFrame();
+      void sendActiveMediaFrame(false);
+    });
+    const unsubHistory = api.onHistoryUpdate((entries) => {
+      setHistory(entries);
     });
 
     void api
+      .getStatus()
+      .then((loaded) => {
+        if (!cancelled) setStatus(loaded);
+      })
+      .catch(() => {});
+    void api
       .getSettings()
       .then((loaded) => {
+        if (cancelled) return;
         persistedOllamaRef.current = { url: loaded.ollamaUrl, model: loaded.ollamaModel };
         setSettings(loaded);
+        setNameDraft(loaded.assistantName);
+        setWakeDraft(loaded.wakeWord);
+        if (loaded.hotkeyError) setHotkeyError(loaded.hotkeyError);
       })
       .catch(() => {});
     void api
       .getPlugins()
-      .then((loaded) => setPlugins(loaded))
+      .then((loaded) => {
+        if (!cancelled) setPlugins(loaded);
+      })
+      .catch(() => {});
+    void api
+      .getHistory()
+      .then((loaded) => {
+        if (!cancelled) setHistory(loaded);
+      })
       .catch(() => {});
 
     return () => {
+      cancelled = true;
       unsubStatus();
       unsubAudio();
       unsubFrame();
+      unsubHistory();
     };
   }, [playPcm24kChunk, sendActiveMediaFrame, stopAudioPlayback]);
 
-  // Synchronize mic capture & screen share with status.micActive (from hotkey or main process)
+  // Synchronize mic capture & change-driven live screen feed with status.micActive
   useEffect(() => {
     if (status.micActive) {
       if (!micRunningRef.current && !micStartingRef.current) {
         void startMicCapture();
       }
       if (!screenStreamRef.current && !screenStartingRef.current) {
-        void ensureScreenShare();
+        void ensureScreenShare().then((ok) => {
+          if (ok && diffTimerRef.current === null) {
+            void sendActiveMediaFrame(false);
+            diffTimerRef.current = window.setInterval(() => {
+              void sendActiveMediaFrame(true);
+            }, LIVE_DIFF_TICK_MS);
+          }
+        });
+      } else if (diffTimerRef.current === null) {
+        diffTimerRef.current = window.setInterval(() => {
+          void sendActiveMediaFrame(true);
+        }, LIVE_DIFF_TICK_MS);
       }
     } else {
+      stopLiveFeedLoop();
       if (micRunningRef.current || micStartingRef.current) {
         stopMicCapture();
       }
@@ -909,7 +1142,15 @@ export function BarApp() {
         stopScreenShare();
       }
     }
-  }, [status.micActive, ensureScreenShare, startMicCapture, stopMicCapture, stopScreenShare]);
+  }, [
+    status.micActive,
+    ensureScreenShare,
+    sendActiveMediaFrame,
+    startMicCapture,
+    stopLiveFeedLoop,
+    stopMicCapture,
+    stopScreenShare,
+  ]);
 
   // Mount/stop mountain-ridge WaveRenderer while in listening mode
   useEffect(() => {
@@ -945,28 +1186,84 @@ export function BarApp() {
     };
   }, [stopAudioPlayback, stopMicCapture, stopScreenShare]);
 
-  // Refresh plugins and settings whenever Settings drawer opens
+  // Refresh plugins, settings & history whenever Settings drawer opens (guarded against stale overwrites)
   useEffect(() => {
     if (!showSettings) return;
     const api = window.skydeskBar;
+    let cancelled = false;
     if (api) {
       void api
         .getSettings()
         .then((loaded) => {
+          if (cancelled) return;
           persistedOllamaRef.current = { url: loaded.ollamaUrl, model: loaded.ollamaModel };
           setSettings(loaded);
+          setNameDraft(loaded.assistantName);
+          setWakeDraft(loaded.wakeWord);
+          setHotkeyError(loaded.hotkeyError ?? null);
         })
         .catch(() => {});
       void api
         .getPlugins()
-        .then((loaded) => setPlugins(loaded))
+        .then((loaded) => {
+          if (!cancelled) setPlugins(loaded);
+        })
+        .catch(() => {});
+      void api
+        .getHistory()
+        .then((loaded) => {
+          if (!cancelled) setHistory(loaded);
+        })
         .catch(() => {});
     }
     const timer = window.setTimeout(() => {
       settingsHeadingRef.current?.focus();
     }, 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [showSettings]);
+
+  // Suspend global hotkey while recording a custom shortcut so old hotkey doesn't fire
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    void window.skydeskBar?.suspendHotkey().catch(() => {});
+    const onKey = (ev: globalThis.KeyboardEvent) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const parsed = buildAcceleratorFromKeyEvent(ev);
+      if (parsed === null) return;
+      if (!parsed.ok) {
+        setHotkeyError(parsed.error);
+        setRecordingHotkey(false);
+        return;
+      }
+      setRecordingHotkey(false);
+      setHotkeyError(null);
+      if (window.skydeskBar) {
+        void window.skydeskBar
+          .saveSettings({ hotkey: parsed.value })
+          .then((updated) => {
+            setSettings(updated);
+            setFeedback({
+              kind: "ok",
+              text: `Shortcut updated to ${formatHotkeyParts(updated.hotkey).join("+")}.`,
+            });
+          })
+          .catch((err) => {
+            setHotkeyError(err instanceof Error ? err.message : "Could not register shortcut.");
+          });
+      } else {
+        setSettings((prev) => ({ ...prev, hotkey: parsed.value }));
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      void window.skydeskBar?.resumeHotkey().catch(() => {});
+    };
+  }, [recordingHotkey]);
 
   // Focus the safe Cancel button whenever an approval request opens, and restore prior focus on close
   const approvalId = approval?.id ?? null;
@@ -1098,6 +1395,7 @@ export function BarApp() {
   });
 
   const handleCloseSettings = useCallback(() => {
+    setRecordingHotkey(false);
     if (window.skydeskBar && ollamaDraftRef.current.provider === "ollama") {
       const url = ollamaDraftRef.current.url.trim();
       const model = ollamaDraftRef.current.model.trim();
@@ -1125,8 +1423,10 @@ export function BarApp() {
 
   const handleApprovalReply = useCallback(
     async (id: string, allow: boolean) => {
-      if (approvalBusyId === id) return;
+      if (approvalBusyRef.current === id) return;
+      approvalBusyRef.current = id;
       setApprovalBusyId(id);
+      setApprovalError(null);
       try {
         if (window.skydeskBar) {
           await window.skydeskBar.respondApproval(id, allow);
@@ -1139,21 +1439,19 @@ export function BarApp() {
           }));
         }
       } catch (err) {
-        setFeedback({
-          kind: "error",
-          text: err instanceof Error ? err.message : "Failed to send approval response.",
-        });
+        setApprovalError(err instanceof Error ? err.message : "Failed to send approval response.");
       } finally {
+        approvalBusyRef.current = null;
         setApprovalBusyId(null);
       }
     },
-    [approvalBusyId],
+    [],
   );
 
   // Global Escape handling inside the bar
   useEffect(() => {
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.isComposing || event.key !== "Escape") return;
+      if (event.isComposing || event.key !== "Escape" || recordingHotkey) return;
       if (showApproval && approval) {
         event.preventDefault();
         void handleApprovalReply(approval.id, false);
@@ -1176,7 +1474,7 @@ export function BarApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [approval, handleApprovalReply, handleCloseSettings, showApproval, showReply, showSettings, status.reply]);
+  }, [approval, handleApprovalReply, handleCloseSettings, recordingHotkey, showApproval, showReply, showSettings, status.reply]);
 
   const handleToggleMic = async () => {
     const currentlyActive =
@@ -1230,6 +1528,7 @@ export function BarApp() {
   const handleStop = async () => {
     stopMicCapture();
     stopAudioPlayback();
+    stopScreenShare();
     if (window.skydeskBar) {
       try {
         await window.skydeskBar.stopExecution();
@@ -1245,8 +1544,41 @@ export function BarApp() {
         ...prev,
         mode: "idle",
         micActive: false,
+        wakeListening: false,
         approval: null,
         statusText: "Stopped",
+      }));
+    }
+  };
+
+  const runTextCommand = async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    setSettingsOpen(false);
+    setDismissedReply(null);
+    if (window.skydeskBar) {
+      try {
+        await window.skydeskBar.sendTextCommand(trimmed);
+        setInputValue("");
+      } catch (err) {
+        setStatus((prev) => ({
+          ...prev,
+          mode: "error",
+          statusText: err instanceof Error ? err.message : "Command failed.",
+        }));
+      }
+    } else {
+      setInputValue("");
+      setHistory((prev) => [
+        ...prev,
+        { id: `${Date.now()}-u`, role: "user", text: trimmed, timestamp: Date.now() },
+        { id: `${Date.now()}-a`, role: "assistant", text: `Preview mode received "${trimmed}".`, timestamp: Date.now() },
+      ]);
+      setStatus((prev) => ({
+        ...prev,
+        mode: "done",
+        statusText: "Preview response",
+        reply: `Preview mode (no Electron preload): received "${trimmed}".`,
       }));
     }
   };
@@ -1260,29 +1592,7 @@ export function BarApp() {
       }
       return;
     }
-
-    setSettingsOpen(false);
-    setDismissedReply(null);
-    setInputValue("");
-
-    if (window.skydeskBar) {
-      try {
-        await window.skydeskBar.sendTextCommand(trimmed);
-      } catch (err) {
-        setStatus((prev) => ({
-          ...prev,
-          mode: "error",
-          statusText: err instanceof Error ? err.message : "Command failed.",
-        }));
-      }
-    } else {
-      setStatus((prev) => ({
-        ...prev,
-        mode: "done",
-        statusText: "Preview response",
-        reply: `Preview mode (no Electron preload): received "${trimmed}".`,
-      }));
-    }
+    await runTextCommand(trimmed);
   };
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -1394,8 +1704,125 @@ export function BarApp() {
     }
   };
 
+  const handleSaveIdentity = async (nextNameRaw: string, nextWakeRaw: string) => {
+    const cleanName = nextNameRaw.trim() || "SkyDesk";
+    const cleanWake = nextWakeRaw.trim() || cleanName;
+    setFeedback(null);
+    if (!window.skydeskBar) {
+      setSettings((prev) => ({ ...prev, assistantName: cleanName, wakeWord: cleanWake }));
+      setStatus((prev) => ({ ...prev, assistantName: cleanName }));
+      setFeedback({ kind: "ok", text: `Call name set to "${cleanName}".` });
+      return;
+    }
+    setSavingSettings(true);
+    try {
+      const updated = await window.skydeskBar.saveSettings({
+        assistantName: cleanName,
+        wakeWord: cleanWake,
+      });
+      setSettings(updated);
+      setNameDraft(updated.assistantName);
+      setWakeDraft(updated.wakeWord);
+      setFeedback({ kind: "ok", text: `Saved call name "${updated.assistantName}".` });
+    } catch (err) {
+      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Failed to save name." });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleVoiceModeChange = async (nextMode: VoiceMode) => {
+    setFeedback(null);
+    setSettings((prev) => ({
+      ...prev,
+      voiceMode: nextMode,
+      alwaysOnMic: nextMode === "wake",
+      wakeWordEnabled: nextMode === "wake",
+    }));
+    if (!window.skydeskBar) return;
+    setSavingSettings(true);
+    try {
+      const updated = await window.skydeskBar.saveSettings({ voiceMode: nextMode });
+      setSettings(updated);
+      if (nextMode === "wake" && !status.micActive) {
+        setFeedback({
+          kind: "ok",
+          text: `Wake mode enabled. Press the mic button once to arm standby for "Hi ${updated.wakeWord}".`,
+        });
+      }
+    } catch (err) {
+      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Failed to update voice mode." });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleResetHotkey = async () => {
+    setHotkeyError(null);
+    setRecordingHotkey(false);
+    if (!window.skydeskBar) {
+      setSettings((prev) => ({ ...prev, hotkey: DEFAULT_HOTKEY }));
+      return;
+    }
+    try {
+      const updated = await window.skydeskBar.saveSettings({ hotkey: DEFAULT_HOTKEY });
+      setSettings(updated);
+      setFeedback({ kind: "ok", text: "Shortcut reset to Ctrl+Space." });
+    } catch (err) {
+      setHotkeyError(err instanceof Error ? err.message : "Failed to reset shortcut.");
+    }
+  };
+
+  const handleProviderModelChange = async (provider: ProviderId, modelValue: string) => {
+    const trimmed = modelValue.trim();
+    if (!trimmed) return;
+    setFeedback(null);
+    setSettings((prev) => ({
+      ...prev,
+      model: provider === prev.provider ? trimmed : prev.model,
+      providerModels: { ...prev.providerModels, [provider]: trimmed },
+    }));
+    if (!window.skydeskBar) return;
+    try {
+      const updated = await window.skydeskBar.saveSettings({
+        model: trimmed,
+        providerModels: { ...settings.providerModels, [provider]: trimmed },
+      });
+      setSettings(updated);
+      setFeedback({ kind: "ok", text: `Model set to ${trimmed}.` });
+    } catch (err) {
+      setFeedback({ kind: "error", text: err instanceof Error ? err.message : "Failed to save model." });
+    }
+  };
+
+  const handleCopyText = async (text: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(key);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === key ? null : prev));
+      }, 1500);
+    } catch {
+      // Clipboard unavailable in restricted sandbox
+    }
+  };
+
+  const handleClearHistory = async () => {
+    if (window.skydeskBar) {
+      try {
+        const cleared = await window.skydeskBar.clearHistory();
+        setHistory(cleared);
+      } catch {
+        setFeedback({ kind: "error", text: "Could not clear history." });
+      }
+    } else {
+      setHistory([]);
+    }
+  };
+
   const handleTogglePlugin = async (pluginId: string, enabled: boolean) => {
-    if (togglingPluginId === pluginId) return;
+    if (togglingPluginRef.current === pluginId) return;
+    togglingPluginRef.current = pluginId;
     setTogglingPluginId(pluginId);
     setFeedback(null);
 
@@ -1424,6 +1851,7 @@ export function BarApp() {
         text: err instanceof Error ? err.message : "Failed to toggle plugin.",
       });
     } finally {
+      togglingPluginRef.current = null;
       setTogglingPluginId(null);
     }
   };
@@ -1448,7 +1876,30 @@ export function BarApp() {
   const suppressPoliteStatus =
     showApproval ||
     (showInlineBanner && status.mode === "error") ||
+    Boolean(approvalError) ||
     feedback?.kind === "error";
+
+  const activeProviderModel =
+    settings.providerModels?.[settings.provider] ?? settings.model ?? "";
+  const modelPresets = MODEL_PRESETS[settings.provider] ?? [];
+  const hotkeyParts = formatHotkeyParts(settings.hotkey);
+  const tabOrder: SettingsTab[] = ["general", "models", "plugins", "history"];
+  const handleTabKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
+    const idx = tabOrder.indexOf(settingsTab);
+    if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      setSettingsTab(tabOrder[(idx + 1) % tabOrder.length]);
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      setSettingsTab(tabOrder[(idx - 1 + tabOrder.length) % tabOrder.length]);
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      setSettingsTab(tabOrder[0]);
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      setSettingsTab(tabOrder[tabOrder.length - 1]);
+    }
+  };
 
   return (
     <div className="bar-shell">
@@ -1456,7 +1907,8 @@ export function BarApp() {
         id="bar"
         ref={barRef}
         className={barClasses}
-        aria-label="SkyDesk command bar"
+        data-mode={status.mode}
+        aria-label={`${assistantDisplayName} command bar`}
         style={{ ["--skydesk-max-sheet-h" as string]: `${maxSheetHeightPx}px` }}
         onMouseEnter={() => setIsHovered(true)}
         onMouseLeave={() => setIsHovered(false)}
@@ -1478,23 +1930,16 @@ export function BarApp() {
           }
         }}
       >
-        <h1 className="sr-only">SkyDesk Assistant</h1>
+        <h1 className="sr-only">{assistantDisplayName} Assistant</h1>
         <video ref={screenVideoRef} className="sr-only" muted playsInline aria-hidden="true" />
         <form
           className="command-row"
           inert={showApproval || undefined}
           onSubmit={(e) => void handleCommandSubmit(e)}
         >
-          <div className={orbClasses} title="Drag SkyDesk" aria-hidden="true">
-            <svg viewBox="0 0 24 24" fill="none">
-              <path
-                d="M12 4.5 19.5 18.5 12 14.8 4.5 18.5Z"
-                fill="currentColor"
-                stroke="currentColor"
-                strokeWidth="1.2"
-                strokeLinejoin="round"
-              />
-            </svg>
+          <div className={orbClasses} title={`Drag ${assistantDisplayName}`} aria-hidden="true">
+            <Navigation size={13} strokeWidth={2.3} />
+            {status.wakeListening && <span className="wake-dot" />}
           </div>
 
           <div className="command-center">
@@ -1506,8 +1951,14 @@ export function BarApp() {
                 dir="auto"
                 autoComplete="off"
                 spellCheck={false}
-                aria-label="Ask SkyDesk"
-                placeholder={showReply || replyText ? "Ask a follow-up…" : "Ask SkyDesk…"}
+                aria-label={`Ask ${assistantDisplayName}`}
+                placeholder={
+                  status.wakeListening
+                    ? `Standby · "Hi ${settings.wakeWord}"…`
+                    : showReply || replyText
+                      ? "Ask a follow-up…"
+                      : `Ask ${assistantDisplayName}…`
+                }
                 value={inputValue}
                 onChange={(e) => setInputValue(e.target.value)}
                 onKeyDown={handleInputKeyDown}
@@ -1555,6 +2006,20 @@ export function BarApp() {
 
           <div className="command-actions">
             <button
+              type="button"
+              className="icon-btn icon-btn-gear"
+              title="History"
+              aria-label="Open conversation history"
+              onClick={() => {
+                setSettingsTab("history");
+                setSettingsOpen(true);
+                setFeedback(null);
+              }}
+            >
+              <History size={14} strokeWidth={2} aria-hidden="true" />
+            </button>
+
+            <button
               ref={gearBtnRef}
               type="button"
               className="icon-btn icon-btn-gear"
@@ -1564,10 +2029,7 @@ export function BarApp() {
               aria-controls={settingsPanelId}
               onClick={handleToggleSettings}
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.44 1.07H21a2 2 0 1 1 0 4h-.09c-.65.07-1.18.47-1.51 1Z" />
-              </svg>
+              <Settings size={15} strokeWidth={2} aria-hidden="true" />
             </button>
 
             {showSendButton ? (
@@ -1577,9 +2039,7 @@ export function BarApp() {
                 title="Send command"
                 aria-label="Send command"
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M12 19V5M6 11l6-6 6 6" />
-                </svg>
+                <ArrowUp size={15} strokeWidth={2.5} aria-hidden="true" />
               </button>
             ) : (
               <button
@@ -1590,10 +2050,7 @@ export function BarApp() {
                 aria-pressed={status.micActive}
                 onClick={() => void handleToggleMic()}
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="9" y="3" width="6" height="11" rx="3" />
-                  <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-                </svg>
+                <Mic size={15} strokeWidth={2.1} aria-hidden="true" />
               </button>
             )}
 
@@ -1605,9 +2062,7 @@ export function BarApp() {
                 aria-label="Stop"
                 onClick={() => void handleStop()}
               >
-                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <rect x="7" y="7" width="10" height="10" rx="2.2" />
-                </svg>
+                <Square size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -1672,6 +2127,12 @@ export function BarApp() {
               </div>
             )}
 
+            {approvalError && (
+              <p className="feedback-msg is-error" role="alert">
+                {approvalError}
+              </p>
+            )}
+
             <div className="approval-actions">
               <button
                 ref={cancelBtnRef}
@@ -1698,18 +2159,34 @@ export function BarApp() {
         {showReply && (
           <section className="sheet-drawer" aria-label="AI reply">
             <div className="sheet-header">
-              <h2 className="sheet-title">SkyDesk</h2>
-              <button
-                type="button"
-                className="icon-btn icon-btn-subtle"
-                title="Dismiss reply"
-                aria-label="Dismiss reply"
-                onClick={() => setDismissedReply(status.reply)}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M7 7l10 10M17 7L7 17" />
-                </svg>
-              </button>
+              <h2 className="sheet-title">{assistantDisplayName}</h2>
+              <div className="drawer-header-actions">
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-subtle"
+                  title="Copy reply"
+                  aria-label="Copy reply"
+                  onClick={() => void handleCopyText(replyText, "live-reply")}
+                >
+                  {copiedId === "live-reply" ? (
+                    <Check size={14} strokeWidth={2.2} aria-hidden="true" />
+                  ) : (
+                    <Copy size={14} strokeWidth={2} aria-hidden="true" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-subtle"
+                  title="Dismiss reply"
+                  aria-label="Dismiss reply"
+                  onClick={() => {
+                    setDismissedReply(status.reply);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  <X size={15} strokeWidth={2.1} aria-hidden="true" />
+                </button>
+              </div>
             </div>
             <div className="reply-body" dir="auto">
               {replyNodes}
@@ -1730,7 +2207,7 @@ export function BarApp() {
                 tabIndex={-1}
                 className="sheet-title"
               >
-                Settings &amp; Plugins
+                Settings
               </h2>
               <button
                 type="button"
@@ -1739,194 +2216,383 @@ export function BarApp() {
                 aria-label="Close settings"
                 onClick={handleCloseSettings}
               >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <path d="M7 7l10 10M17 7L7 17" />
-                </svg>
+                <X size={15} strokeWidth={2.1} aria-hidden="true" />
               </button>
             </div>
 
-            <form
-              className="settings-form"
-              aria-labelledby={settingsHeadingId}
-              onSubmit={(e) => void handleSaveApiKey(e)}
+            <div
+              className="drawer-tablist"
+              role="tablist"
+              aria-label="Settings sections"
+              onKeyDown={handleTabKeyDown}
             >
-              <div className="field-group">
-                <label htmlFor={providerId} className="field-label">
-                  Provider
-                </label>
-                <select
-                  id={providerId}
-                  name="provider"
-                  className="ui-select"
-                  value={settings.provider}
-                  disabled={savingSettings}
-                  onChange={(e) => void handleProviderChange(e)}
+              {(["general", "models", "plugins", "history"] as SettingsTab[]).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={settingsTab === tab}
+                  className="drawer-tab"
+                  onClick={() => {
+                    setFeedback(null);
+                    setSettingsTab(tab);
+                  }}
                 >
-                  {PROVIDER_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  {tab === "general"
+                    ? "General"
+                    : tab === "models"
+                      ? "Models"
+                      : tab === "plugins"
+                        ? "Plugins"
+                        : `History${history.length > 0 ? ` (${history.length})` : ""}`}
+                </button>
+              ))}
+            </div>
 
-              {settings.provider === "ollama" && (
-                <>
-                  <div className="field-group">
-                    <label htmlFor={ollamaUrlId} className="field-label">
-                      Ollama URL
-                    </label>
+            {settingsTab === "general" && (
+              <div role="tabpanel" aria-label="General settings" className="settings-form">
+                <form
+                  className="field-group"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSaveIdentity(nameDraft, wakeDraft);
+                  }}
+                >
+                  <label htmlFor={`${settingsPanelId}-call-name`} className="field-label">
+                    Call / Wake Name
+                  </label>
+                  <span className="field-hint">
+                    Say &ldquo;Hi {wakeDraft.trim() || "SkyDesk"}&rdquo; in wake mode — app stays SkyDesk.
+                  </span>
+                  <div className="key-row">
                     <input
-                      id={ollamaUrlId}
-                      name="ollamaUrl"
-                      type="url"
-                      className="ui-input ui-input-mono"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={settings.ollamaUrl}
-                      onChange={(e) =>
-                        setSettings((prev) => ({ ...prev, ollamaUrl: e.target.value }))
-                      }
-                      onBlur={(e) => void handleSaveOllamaField("ollamaUrl", e.target.value)}
-                    />
-                  </div>
-                  <div className="field-group">
-                    <label htmlFor={ollamaModelId} className="field-label">
-                      Ollama Vision Model
-                    </label>
-                    <input
-                      id={ollamaModelId}
-                      name="ollamaModel"
+                      id={`${settingsPanelId}-call-name`}
                       type="text"
-                      className="ui-input ui-input-mono"
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={settings.ollamaModel}
-                      onChange={(e) =>
-                        setSettings((prev) => ({ ...prev, ollamaModel: e.target.value }))
-                      }
-                      onBlur={(e) => void handleSaveOllamaField("ollamaModel", e.target.value)}
+                      maxLength={32}
+                      className="ui-input"
+                      value={nameDraft}
+                      placeholder="SkyDesk"
+                      onChange={(e) => {
+                        setNameDraft(e.target.value);
+                        if (wakeDraft === settings.assistantName) {
+                          setWakeDraft(e.target.value);
+                        }
+                      }}
                     />
+                    <button type="submit" className="btn btn-primary" disabled={savingSettings}>
+                      Save
+                    </button>
                   </div>
-                </>
-              )}
+                </form>
 
-              {!mappedCloudSecret && (
                 <div className="field-group">
-                  <label htmlFor={secretSlotId} className="field-label">
-                    API Key Vault Slot
+                  <span className="field-label">Voice Activation</span>
+                  <div className="mode-choice-grid">
+                    <button
+                      type="button"
+                      className="mode-choice"
+                      aria-pressed={settings.voiceMode !== "wake"}
+                      onClick={() => void handleVoiceModeChange("shortcut")}
+                    >
+                      <span className="mode-choice-title">Shortcut Only</span>
+                      <span className="mode-choice-sub">Mic stays off until pressed (private)</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="mode-choice"
+                      aria-pressed={settings.voiceMode === "wake"}
+                      onClick={() => void handleVoiceModeChange("wake")}
+                    >
+                      <span className="mode-choice-title">Always-On Wake</span>
+                      <span className="mode-choice-sub">Say &ldquo;Hi {settings.wakeWord}&rdquo;</span>
+                    </button>
+                  </div>
+                  {settings.voiceMode === "wake" && (
+                    <div className="note-box">
+                      Wake mode uses cloud transcript gating (Gemini Live / OpenAI Realtime). Room audio streams to your chosen provider while standby is armed. Switch to Shortcut Only anytime for zero background streaming.
+                    </div>
+                  )}
+                </div>
+
+                <div className="field-group">
+                  <span className="field-label">Global Toggle Shortcut</span>
+                  <div className={`hotkey-row${recordingHotkey ? " is-recording" : ""}`}>
+                    <div className="hotkey-keys" aria-live="polite">
+                      {recordingHotkey ? (
+                        <span className="field-hint">Press new shortcut (e.g. Ctrl+Alt+S)…</span>
+                      ) : (
+                        hotkeyParts.map((part, idx) => (
+                          <span key={`${part}-${idx}`} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                            {idx > 0 && <span className="hotkey-plus">+</span>}
+                            <kbd className="hotkey-keycap">{part}</kbd>
+                          </span>
+                        ))
+                      )}
+                    </div>
+                    <div className="hotkey-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => {
+                          setHotkeyError(null);
+                          setRecordingHotkey((prev) => !prev);
+                        }}
+                      >
+                        {recordingHotkey ? "Cancel" : "Record"}
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-subtle"
+                        style={{ minWidth: 26, minHeight: 26, width: 26, height: 26 }}
+                        title="Reset shortcut to Ctrl+Space"
+                        aria-label="Reset shortcut to Ctrl+Space"
+                        onClick={() => void handleResetHotkey()}
+                      >
+                        <RotateCcw size={13} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {hotkeyError && (
+                    <p className="feedback-msg is-error" role="alert">
+                      {hotkeyError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="check-list">
+                  <label className="check-row" htmlFor={teachModeId} style={{ cursor: "pointer" }}>
+                    <input
+                      id={teachModeId}
+                      name="teachMode"
+                      type="checkbox"
+                      className="ui-checkbox"
+                      aria-describedby={teachModeHintId}
+                      checked={settings.teachMode}
+                      onChange={(e) => void handleSettingToggle("teachMode", e.target.checked)}
+                    />
+                    <span className="check-copy">
+                      <span className="check-label">Teach Mode</span>
+                      <span id={teachModeHintId} className="check-hint">
+                        Show virtual pointer, halos, and step annotations
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="check-row" htmlFor={voiceResponsesId} style={{ cursor: "pointer" }}>
+                    <input
+                      id={voiceResponsesId}
+                      name="voiceResponses"
+                      type="checkbox"
+                      className="ui-checkbox"
+                      aria-describedby={voiceResponsesHintId}
+                      checked={settings.voiceResponses}
+                      onChange={(e) =>
+                        void handleSettingToggle("voiceResponses", e.target.checked)
+                      }
+                    />
+                    <span className="check-copy">
+                      <span className="check-label">Voice Responses</span>
+                      <span id={voiceResponsesHintId} className="check-hint">
+                        Play spoken 24 kHz audio replies when active
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {feedback && (
+                  <p
+                    className={`feedback-msg is-${feedback.kind}`}
+                    role={feedback.kind === "error" ? "alert" : "status"}
+                  >
+                    {feedback.text}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {settingsTab === "models" && (
+              <div role="tabpanel" aria-label="Models and API keys" className="settings-form">
+                <div className="field-group">
+                  <label htmlFor={providerId} className="field-label">
+                    AI Backend
                   </label>
                   <select
-                    id={secretSlotId}
-                    name="secretProvider"
+                    id={providerId}
+                    name="provider"
                     className="ui-select"
-                    value={secretProvider}
-                    onChange={(e) => {
-                      setFeedback(null);
-                      setSecretProvider(e.target.value as SecretProvider);
-                    }}
+                    value={settings.provider}
+                    disabled={savingSettings}
+                    onChange={(e) => void handleProviderChange(e)}
                   >
-                    <option value="gemini">Gemini</option>
-                    <option value="openai">OpenAI</option>
-                    <option value="openrouter">OpenRouter</option>
+                    {PROVIDER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
-              )}
 
-              <div className="field-group">
-                <div className="field-label-row">
-                  <label htmlFor={apiKeyId} className="field-label">
-                    {SECRET_PROVIDER_LABELS[secretProvider]} API Key
-                  </label>
-                  <span className={`vault-badge ${hasCurrentSecret ? "" : "is-missing"}`}>
-                    {hasCurrentSecret ? "DPAPI Saved" : "Not set"}
-                  </span>
-                </div>
-                <span id={apiKeyHintId} className="field-hint">
-                  Encrypted locally with Windows DPAPI. Never stored in plaintext.
-                </span>
-                <div className="key-row">
-                  <input
-                    id={apiKeyId}
-                    name="apiKey"
-                    type="password"
-                    className="ui-input ui-input-mono"
-                    autoComplete="off"
-                    spellCheck={false}
-                    aria-describedby={apiKeyHintId}
-                    placeholder={
-                      hasCurrentSecret ? "Saved — enter new key to update…" : "Paste API key…"
-                    }
-                    value={apiKeyInput}
-                    onChange={(e) => setApiKeyInput(e.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={savingKey || apiKeyInput.trim().length === 0}
+                {modelPresets.length > 0 && (
+                  <div className="field-group">
+                    <label htmlFor={`${settingsPanelId}-model`} className="field-label">
+                      Model
+                    </label>
+                    <select
+                      id={`${settingsPanelId}-model`}
+                      className="ui-select"
+                      value={
+                        modelPresets.some((m) => m.value === activeProviderModel)
+                          ? activeProviderModel
+                          : modelPresets[0].value
+                      }
+                      onChange={(e) =>
+                        void handleProviderModelChange(settings.provider, e.target.value)
+                      }
+                    >
+                      {modelPresets.map((m) => (
+                        <option key={m.value} value={m.value}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {settings.provider === "ollama" && (
+                  <form
+                    className="settings-form"
+                    noValidate
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleSaveOllamaField("ollamaUrl", settings.ollamaUrl);
+                      void handleSaveOllamaField("ollamaModel", settings.ollamaModel);
+                    }}
                   >
-                    {savingKey ? "Saving…" : "Save"}
-                  </button>
-                </div>
-              </div>
+                    <div className="field-group">
+                      <label htmlFor={ollamaUrlId} className="field-label">
+                        Ollama URL
+                      </label>
+                      <input
+                        id={ollamaUrlId}
+                        name="ollamaUrl"
+                        type="url"
+                        className="ui-input ui-input-mono"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={settings.ollamaUrl}
+                        onChange={(e) =>
+                          setSettings((prev) => ({ ...prev, ollamaUrl: e.target.value }))
+                        }
+                        onBlur={(e) => void handleSaveOllamaField("ollamaUrl", e.target.value)}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label htmlFor={ollamaModelId} className="field-label">
+                        Ollama Vision Model
+                      </label>
+                      <input
+                        id={ollamaModelId}
+                        name="ollamaModel"
+                        type="text"
+                        className="ui-input ui-input-mono"
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={settings.ollamaModel}
+                        onChange={(e) =>
+                          setSettings((prev) => ({ ...prev, ollamaModel: e.target.value }))
+                        }
+                        onBlur={(e) => void handleSaveOllamaField("ollamaModel", e.target.value)}
+                      />
+                    </div>
+                  </form>
+                )}
 
-              <div className="check-list">
-                <div className="check-row">
-                  <input
-                    id={teachModeId}
-                    name="teachMode"
-                    type="checkbox"
-                    className="ui-checkbox"
-                    aria-describedby={teachModeHintId}
-                    checked={settings.teachMode}
-                    onChange={(e) => void handleSettingToggle("teachMode", e.target.checked)}
-                  />
-                  <div className="check-copy">
-                    <label htmlFor={teachModeId} className="check-label">
-                      Teach Mode
-                    </label>
-                    <span id={teachModeHintId} className="check-hint">
-                      Show virtual pointer, halos, and step annotations on screen
-                    </span>
-                  </div>
-                </div>
-
-                <div className="check-row">
-                  <input
-                    id={voiceResponsesId}
-                    name="voiceResponses"
-                    type="checkbox"
-                    className="ui-checkbox"
-                    aria-describedby={voiceResponsesHintId}
-                    checked={settings.voiceResponses}
-                    onChange={(e) =>
-                      void handleSettingToggle("voiceResponses", e.target.checked)
-                    }
-                  />
-                  <div className="check-copy">
-                    <label htmlFor={voiceResponsesId} className="check-label">
-                      Voice Responses
-                    </label>
-                    <span id={voiceResponsesHintId} className="check-hint">
-                      Play spoken 24 kHz audio replies when active
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {feedback && (
-                <p
-                  className={`feedback-msg is-${feedback.kind}`}
-                  role={feedback.kind === "error" ? "alert" : "status"}
+                <form
+                  className="settings-form"
+                  noValidate
+                  onSubmit={(e) => void handleSaveApiKey(e)}
                 >
-                  {feedback.text}
-                </p>
-              )}
+                  {!mappedCloudSecret && (
+                    <div className="field-group">
+                      <label htmlFor={secretSlotId} className="field-label">
+                        API Key Vault Slot
+                      </label>
+                      <select
+                        id={secretSlotId}
+                        name="secretProvider"
+                        className="ui-select"
+                        value={secretProvider}
+                        onChange={(e) => {
+                          setFeedback(null);
+                          setSecretProvider(e.target.value as SecretProvider);
+                        }}
+                      >
+                        <option value="gemini">Gemini</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="openrouter">OpenRouter</option>
+                      </select>
+                    </div>
+                  )}
 
-              <div className="plugins-section">
-                <h3 id={pluginsHeadingId} className="section-heading">
-                  Plugins &amp; MCP Tools
-                </h3>
+                  <div className="field-group">
+                    <div className="field-label-row">
+                      <label htmlFor={apiKeyId} className="field-label">
+                        {SECRET_PROVIDER_LABELS[secretProvider]} API Key
+                      </label>
+                      <span className={`vault-badge ${hasCurrentSecret ? "" : "is-missing"}`}>
+                        {hasCurrentSecret ? "DPAPI Saved" : "Not set"}
+                      </span>
+                    </div>
+                    <span id={apiKeyHintId} className="field-hint">
+                      Encrypted locally with Windows DPAPI. Never stored in plaintext.
+                    </span>
+                    <div className="key-row">
+                      <input
+                        id={apiKeyId}
+                        name="apiKey"
+                        type={showApiKey ? "text" : "password"}
+                        className="ui-input ui-input-mono"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-describedby={apiKeyHintId}
+                        placeholder={
+                          hasCurrentSecret ? "Saved — enter new key to update…" : "Paste API key…"
+                        }
+                        value={apiKeyInput}
+                        onChange={(e) => setApiKeyInput(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-subtle"
+                        aria-label={showApiKey ? "Hide API key" : "Show API key"}
+                        onClick={() => setShowApiKey((v) => !v)}
+                      >
+                        {showApiKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                      </button>
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={savingKey || apiKeyInput.trim().length === 0}
+                      >
+                        {savingKey ? "Saving…" : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                </form>
+
+                {feedback && (
+                  <p
+                    className={`feedback-msg is-${feedback.kind}`}
+                    role={feedback.kind === "error" ? "alert" : "status"}
+                  >
+                    {feedback.text}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {settingsTab === "plugins" && (
+              <div role="tabpanel" aria-label="Plugins and MCP tools" className="settings-form">
                 <ul className="plugins-list" role="list" aria-labelledby={pluginsHeadingId}>
                   {plugins.map((plugin) => {
                     const labelId = `${settingsPanelId}-plugin-${plugin.id}`;
@@ -1935,27 +2601,33 @@ export function BarApp() {
                       : plugin.enabled && plugin.connected
                         ? "plugin-dot is-connected"
                         : "plugin-dot";
+                    const toolsSummary =
+                      plugin.tools.length > 0
+                        ? plugin.tools.slice(0, 4).join(", ") +
+                          (plugin.tools.length > 4 ? ` +${plugin.tools.length - 4}` : "")
+                        : !plugin.enabled
+                          ? "Disabled"
+                          : plugin.connected
+                            ? "Connected"
+                            : "Waiting for connection…";
 
                     return (
                       <li key={plugin.id} className="plugin-item">
                         <div className="plugin-meta">
                           <div className="plugin-name-row">
                             <span className={dotClass} aria-hidden="true" />
-                            <span id={labelId} className="plugin-name">
+                            <span id={labelId} className="plugin-name" title={plugin.name}>
                               {plugin.name}
                             </span>
                             <span className="plugin-kind">{plugin.kind}</span>
                           </div>
-                          <span className="plugin-tools">
-                            {plugin.tools.length > 0
-                              ? plugin.tools.slice(0, 4).join(", ") +
-                                (plugin.tools.length > 4 ? ` +${plugin.tools.length - 4}` : "")
-                              : plugin.enabled
-                                ? "Waiting for connection…"
-                                : "Disabled"}
+                          <span className="plugin-tools" title={plugin.tools.join(", ") || toolsSummary}>
+                            {toolsSummary}
                           </span>
                           {plugin.error && (
-                            <span className="plugin-error">{plugin.error}</span>
+                            <span className="plugin-error" role="alert">
+                              {plugin.error}
+                            </span>
                           )}
                         </div>
 
@@ -1976,8 +2648,101 @@ export function BarApp() {
                     );
                   })}
                 </ul>
+                {feedback && (
+                  <p
+                    className={`feedback-msg is-${feedback.kind}`}
+                    role={feedback.kind === "error" ? "alert" : "status"}
+                  >
+                    {feedback.text}
+                  </p>
+                )}
               </div>
-            </form>
+            )}
+
+            {settingsTab === "history" && (
+              <div role="tabpanel" aria-label="Conversation history" className="settings-form">
+                <div className="history-toolbar">
+                  <span className="field-hint">
+                    {history.length === 0
+                      ? "Secrets are redacted automatically."
+                      : `${history.length} recent turns (redacted)`}
+                  </span>
+                  {history.length > 0 && (
+                    <div className="hotkey-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() =>
+                          void handleCopyText(
+                            history
+                              .map((h) => `[${formatHistoryTime(h.timestamp)}] ${h.role === "user" ? "You" : assistantDisplayName}: ${h.text}`)
+                              .join("\n"),
+                            "all-history",
+                          )
+                        }
+                      >
+                        {copiedId === "all-history" ? "Copied" : "Copy All"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => void handleClearHistory()}
+                      >
+                        <Trash2 size={12} aria-hidden="true" />
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {history.length === 0 ? (
+                  <div>
+                    <p className="field-hint" style={{ margin: 0 }}>
+                      No conversations yet. Try a quick command:
+                    </p>
+                    <div className="starter-chips">
+                      {STARTER_CHIPS.map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          className="starter-chip"
+                          onClick={() => void runTextCommand(chip)}
+                        >
+                          {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="history-list">
+                    {history.map((entry) => (
+                      <article
+                        key={entry.id}
+                        className={`history-item ${entry.role === "user" ? "is-user" : "is-assistant"}`}
+                      >
+                        <div className="history-meta">
+                          <span>
+                            {entry.role === "user" ? "You" : assistantDisplayName} ·{" "}
+                            {formatHistoryTime(entry.timestamp)}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-copy-inline"
+                            aria-label="Copy message"
+                            onClick={() => void handleCopyText(entry.text, entry.id)}
+                          >
+                            {copiedId === entry.id ? <Check size={12} /> : <Copy size={12} />}
+                          </button>
+                        </div>
+                        <div className="history-text" dir="auto">
+                          {entry.text}
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         )}
       </main>

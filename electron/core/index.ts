@@ -7,7 +7,15 @@ export {
   movedDuringAction,
   pressedVirtualKeys,
 } from "./input-guard";
-export { KeyVaultStore, type SecretProvider, type StorageCrypto } from "./key-vault";
+export {
+  DEFAULT_ASSISTANT_NAME,
+  DEFAULT_HOTKEY,
+  KeyVaultStore,
+  sanitizeAssistantName,
+  validateHotkeyAccelerator,
+  type SecretProvider,
+  type StorageCrypto,
+} from "./key-vault";
 export { McpPluginHost, type PluginManifestEntry } from "./mcp-host";
 export { LocalOcrEngine, bgraToRgba, isolateBrightUiText, matchTextLabel, type OcrTarget } from "./ocr";
 export {

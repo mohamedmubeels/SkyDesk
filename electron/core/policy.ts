@@ -4,10 +4,10 @@ export const RISKY_WORD_RE =
   /\b(send|submit|delete|remove|erase|purchase|buy|pay|payment|checkout|order|publish|post|tweet|transfer|book|subscribe|unsubscribe|drop|truncate|confirm|sign|archive|reset|message|msg|email|mail|sms|dm|whatsapp|telegram|slack|discord|upload|uninstall|refund|withdraw|approve|grant|merge|deploy|release|shutdown|reboot)\b/i;
 
 export const DANGEROUS_TYPED_RE =
-  /(?:(?:^|[;&|`\r\n(\s])["']?(?:[a-z]:[\\/][^\s;|&`"']*[\\/])?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)["']?\b.*(?:-e|-enc|-encodedcommand|-c|-command|-file|\bdel\b|\berase\b|\brm\b|\bremove-item\b|\bstart-process\b|\binvoke-webrequest\b|\binvoke-restmethod\b|\biwr\b|\birm\b|\bdownloadstring\b|\bclear-content\b|\bset-executionpolicy\b|\bnew-object\b|\/[ck]\s+["']?(?:del|erase|rd|rmdir|format|reg|shutdown|schtasks|icacls|diskpart|bcdedit|winget)|invoke-expression|\biex\b|set-content|out-file)|\b(?:rm\s+-[a-z]*[rf]|(?:del|erase)(?:\s+[^\r\n;&|]+|\/[fqsa])|r(?:mdir|d)\s+(?:\/[sq]\s+)*\/s|(?:remove-item|ri)\b(?:\s+[^\r\n;&|]+|.*-(?:rec(?:urse)?|fo(?:rce)?))|(?:set|clear)-content\b|out-file\b|stop-process\b|invoke-expression\b|\biex\b|winget\s+uninstall\b|(?:curl|irm|iwr)\b[^|\r\n]*\|\s*(?:iex|invoke-expression|sh|bash|powershell|pwsh)\b|format\s+[a-z]:|diskpart\b|shutdown\b|restart-computer\b|stop-computer\b|reg\s+(?:delete|add)\b|schtasks\b|icacls\b|takeown\b|cipher\s+\/w|bcdedit\b|mshta(?:\.exe)?\b|rundll32(?:\.exe)?\b|regsvr32(?:\.exe)?\b|certutil(?:\.exe)?\b|bitsadmin(?:\.exe)?\b|wmic(?:\.exe)?\b|taskkill(?:\.exe)?\b|vssadmin(?:\.exe)?\b|wsl(?:\.exe)?\b|sc(?:\.exe)?\s+(?:delete|create|config|stop)\b|git\s+(?:reset\s+--hard|push\s+-f|push\s+--force|clean\s+-[a-z]*f)|npm\s+publish\b|kubectl\s+delete\b|terraform\s+destroy\b))/i;
+  /(?:(?:^|[;&|`\r\n(\s])["']?(?:(?:[a-z]:|%[a-z0-9_]+%|\\\\[^\\\s]+\\[^\\\s]+)[\\/][^\s;|&`"']*[\\/])?(?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)["']?\b.*(?:-e\b|-enc\b|-encodedcommand\b|-c\b|-command\b|-file\b|\bdel\b|\berase\b|\brm\b|\bremove-item\b|\bstart-process\b|\bsaps\b|\binvoke-webrequest\b|\binvoke-restmethod\b|\biwr\b|\birm\b|\bdownloadstring\b|\bclear-content\b|\bclc\b|\bset-executionpolicy\b|\bset-mppreference\b|\bclear-eventlog\b|\bremove-localuser\b|\bnew-object\b|\/[ck]\s+["']?(?:del|erase|rd|rmdir|format|reg|shutdown|schtasks|icacls|diskpart|bcdedit|winget)|invoke-expression|\biex\b|set-content|out-file)|\b(?:rm\s+-[a-z]*[rf]|(?:del|erase)(?:\s+[^\r\n;&|]+|\/[fqsa])|r(?:mdir|d)\s+(?:\/[sq]\s+)*\/s|(?:remove-item|ri)\b(?:\s+[^\r\n;&|]+|.*-(?:rec(?:urse)?|fo(?:rce)?))|(?:set|clear)-content\b|out-file\b|(?:stop-process|spps)\b|invoke-expression\b|\biex\b|winget\s+(?:uninstall|install)\b|robocopy\b[^\r\n]*\/mir\b|(?:net\s+user|netsh|regedit|cscript|wscript)\b|(?:python|node)\s+-[ce]\b|(?:curl|irm|iwr)\b[^|\r\n]*\|\s*(?:iex|invoke-expression|sh|bash|cmd|python|node|powershell|pwsh)\b|format\s+[a-z]:|diskpart\b|shutdown\b|restart-computer\b|stop-computer\b|reg\s+(?:delete|add)\b|schtasks\b|icacls\b|takeown\b|cipher\s+\/w|bcdedit\b|mshta(?:\.exe)?\b|rundll32(?:\.exe)?\b|regsvr32(?:\.exe)?\b|certutil(?:\.exe)?\b|bitsadmin(?:\.exe)?\b|wmic(?:\.exe)?\b|taskkill(?:\.exe)?\b|vssadmin(?:\.exe)?\b|wsl(?:\.exe)?\b|sc(?:\.exe)?\s+(?:delete|create|config|stop)\b|git\s+(?:reset\s+--hard|push\s+-f|push\s+--force|clean\s+-[a-z]*f)|npm\s+publish\b|kubectl\s+delete\b|terraform\s+destroy\b))/i;
 
 export const SEMANTIC_RISK_RE =
-  /\b(send|submit|delete|remove|trash|buy|pay|payment|checkout|post|publish|confirm|sign|sign[\s-]?out|log[\s-]?out|unsubscribe|archive|reset|erase|purchase|order|transfer|withdraw|deactivate|revoke|discard|clear all|uninstall|approve|grant|merge|deploy|release|refund|upload|drop|truncate|shutdown|reboot)\b/i;
+  /\b(send|submit|delete|remove|trash|buy|pay|payment|checkout|post|publish|tweet|book|subscribe|confirm|sign|sign[\s-]?out|log[\s-]?out|unsubscribe|archive|reset|erase|purchase|order|transfer|withdraw|deactivate|revoke|discard|clear\s+(?:all|history|data)|uninstall|approve|grant|merge|deploy|release|refund|upload|drop|truncate|shutdown|reboot|email|mail|message|msg|sms|dm|whatsapp|telegram|slack|discord|password|api[\s_-]?key|secret|credential|cvv|ssn)\b/i;
 
 export const DANGEROUS_CHORDS = new Set([
   "ctrl+shift+delete",
@@ -16,12 +16,27 @@ export const DANGEROUS_CHORDS = new Set([
   "ctrl+alt+delete",
   "meta+delete",
   "ctrl+w",
+  "ctrl+shift+w",
+  "ctrl+f4",
   "ctrl+q",
   "ctrl+shift+q",
   "ctrl+shift+escape",
   "meta+r",
   "meta+x",
+  "meta+l",
 ]);
+
+function matchesDangerousChord(chord: string): boolean {
+  if (DANGEROUS_CHORDS.has(chord)) return true;
+  const parts = new Set(chord.split("+").filter(Boolean));
+  for (const dangerous of DANGEROUS_CHORDS) {
+    const req = dangerous.split("+").filter(Boolean);
+    if (req.length >= 2 && req.every((tok) => parts.has(tok))) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const MODIFIER_ORDER: Record<string, number> = {
   ctrl: 0,
@@ -48,21 +63,37 @@ export function normalizeForSecurityCheck(text: string): string {
     .trim();
 }
 
-/** De-obfuscate inline quote/caret/backtick splits between word characters (e.g. "d"el, "del" foo, re`move-item). */
+/** De-obfuscate inline quote/caret/backtick splits between word/flag characters (e.g. "d"el, re`move-item, -^f). */
 export function normalizeShellCommandForCheck(text: string): string {
   return normalizeForSecurityCheck(text)
-    .replace(/(?<=[a-z0-9])["'`^]+(?=[a-z0-9])/gi, "")
-    .replace(/(^|\s)["']([a-z0-9._\\/:=-]{1,32})["'](?=\s|$)/gi, "$1$2");
+    .replace(/(?<=[a-z0-9\-/])["'`^]+(?=[a-z0-9\-/])/gi, "")
+    .replace(/(^|\s)["']([a-z0-9._\\/:=-]{1,40})["'](?=\s|$)/gi, "$1$2")
+    .replace(/\^+(?=\s|$)/g, "")
+    .slice(0, 4096);
 }
 
-/** Redact common API keys, tokens, and query secrets before logging or rendering diagnostics. */
+/** Redact common API keys, tokens, credentials, and query secrets before logging or rendering diagnostics. */
 export function scrubSecrets(text: string): string {
   return String(text || "")
     .replace(/\bAIza[0-9A-Za-z\-_]{20,}\b/g, "[REDACTED_GOOGLE_KEY]")
-    .replace(/\bsk-(?:proj-|or-v1-|live-)?[0-9A-Za-z\-_]{16,}\b/g, "[REDACTED_API_KEY]")
-    .replace(/\b(?:ghp|gho|github_pat)_[0-9A-Za-z_]{16,}\b/g, "[REDACTED_GH_TOKEN]")
-    .replace(/\bBearer\s+[0-9A-Za-z.\-_+/=]{16,}/gi, "Bearer [REDACTED_TOKEN]")
-    .replace(/([?&](?:key|api_key|token)=)[^&\s]+/gi, "$1[REDACTED]");
+    .replace(/\bya29\.[0-9A-Za-z\-_]{20,}/g, "[REDACTED_OAUTH_TOKEN]")
+    .replace(/\bGOCSPX-[0-9A-Za-z\-_]{16,}/g, "[REDACTED_GOOGLE_SECRET]")
+    .replace(/\bsk-(?:proj-|or-v1-|live-|test-)?[0-9A-Za-z\-_]{16,}/g, "[REDACTED_API_KEY]")
+    .replace(/\brk_live_[0-9A-Za-z\-_]{16,}/g, "[REDACTED_API_KEY]")
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[0-9A-Za-z_]{16,}/g, "[REDACTED_GH_TOKEN]")
+    .replace(/\b(?:xox[baprs]|glpat|hf)_[0-9A-Za-z\-_]{16,}/g, "[REDACTED_TOKEN]")
+    .replace(/\bxox[baprs]-[0-9A-Za-z\-_]{16,}/g, "[REDACTED_TOKEN]")
+    .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]")
+    .replace(/\beyJ[A-Za-z0-9\-_]{10,}\.eyJ[A-Za-z0-9\-_]{10,}\.[A-Za-z0-9\-_]{10,}\b/g, "[REDACTED_JWT]")
+    .replace(/\b(?:Bearer|Basic)\s+[0-9A-Za-z.\-_+/=]{12,}/gi, (m) => `${m.split(/\s+/)[0]} [REDACTED_TOKEN]`)
+    .replace(
+      /([?&](?:key|api_?key|access_?token|client_?secret|token|secret|password|sig)=)[^&\s]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(
+      /\b((?:OPENAI|GEMINI|ANTHROPIC|OPENROUTER|AWS_SECRET|API|ACCESS|AUTH)[A-Z0-9_]*_(?:KEY|TOKEN|SECRET)\s*[=:]\s*["']?)[^\s"',;]{8,}/gi,
+      "$1[REDACTED]",
+    );
 }
 
 function canonicalKeyToken(raw: string): string {
@@ -104,7 +135,7 @@ export function normalizeChord(keys: string): string {
 function recentTypedText(history: ActionRecord[] = []): string {
   return history
     .slice(-5)
-    .filter((r) => r.action.type === "type")
+    .filter((r) => r.ok && r.action.type === "type")
     .map((r) => (r.action.type === "type" ? r.action.text : ""))
     .join("\n");
 }
@@ -115,7 +146,8 @@ function recentContiguousTypedText(history: ActionRecord[] = []): {
 } {
   let edited = "";
   let accumulated = "";
-  for (const rec of history.slice(-24)) {
+  for (const rec of history.slice(-32)) {
+    if (!rec.ok) continue;
     if (rec.action.type === "wait" || rec.action.type === "move" || rec.action.type === "annotate") {
       continue;
     }
@@ -128,6 +160,13 @@ function recentContiguousTypedText(history: ActionRecord[] = []): {
       }
       if (chord === "backspace") {
         edited = edited.slice(0, -1);
+        continue;
+      }
+      const shiftedChar = /^shift\+([a-z0-9])$/.exec(chord);
+      if (shiftedChar) {
+        const ch = shiftedChar[1];
+        edited += ch;
+        accumulated += ch;
         continue;
       }
       if (/^[a-z0-9\-/\\.:]$/.test(chord)) {
@@ -178,8 +217,10 @@ export function describeDesktopAction(action: DesktopAction): string {
       return `Drag from (${Math.round(action.from_x)}, ${Math.round(action.from_y)}) to (${Math.round(action.to_x)}, ${Math.round(action.to_y)})`;
     case "scroll":
       return `Scroll ${action.dy >= 0 ? "down" : "up"} (${Math.abs(action.dy)})`;
-    case "type":
-      return `Type "${action.text.slice(0, 60)}${action.text.length > 60 ? "…" : ""}"`;
+    case "type": {
+      const scrubbed = scrubSecrets(action.text);
+      return `Type "${scrubbed.slice(0, 60)}${scrubbed.length > 60 ? "…" : ""}"`;
+    }
     case "key":
       return `Press ${normalizeChord(action.keys)}`;
     case "launch":
@@ -266,7 +307,7 @@ export function assessActionRisk(
 
   if (action.type === "key") {
     const chord = normalizeChord(action.keys);
-    if (DANGEROUS_CHORDS.has(chord)) {
+    if (matchesDangerousChord(chord)) {
       return {
         requiresApproval: true,
         kind: "dangerous-chord",
@@ -275,14 +316,50 @@ export function assessActionRisk(
         summary: describeDesktopAction(action),
       };
     }
-    if ((chord === "enter" || chord === "ctrl+enter" || chord === "shift+enter") && riskyTaskOrTyped) {
-      return {
-        requiresApproval: true,
-        kind: "risky-action",
-        title: "Confirm before submitting?",
-        reason: "Your request or typed text involves sending, submitting, or modifying live data.",
-        summary: describeDesktopAction(action),
-      };
+    const { edited, accumulated } = recentContiguousTypedText(options.history);
+    const keyChar =
+      chord === "space" || chord === "tab"
+        ? " "
+        : /^shift\+([a-z0-9])$/.test(chord)
+          ? chord.slice(6)
+          : /^[a-z0-9\-/\\.:]$/.test(chord)
+            ? chord
+            : "";
+    if (keyChar) {
+      const nextEdited = normalizeShellCommandForCheck(`${edited}${keyChar}`);
+      const nextAccum = normalizeShellCommandForCheck(`${accumulated}${keyChar}`);
+      if (DANGEROUS_TYPED_RE.test(nextEdited) || DANGEROUS_TYPED_RE.test(nextAccum)) {
+        return {
+          requiresApproval: true,
+          kind: "risky-action",
+          title: "Approve destructive command?",
+          reason: "The key sequence looks like a destructive shell or system command.",
+          summary: describeDesktopAction(action),
+        };
+      }
+    }
+    if (chord === "enter" || chord === "ctrl+enter" || chord === "shift+enter") {
+      if (
+        DANGEROUS_TYPED_RE.test(normalizeShellCommandForCheck(edited)) ||
+        DANGEROUS_TYPED_RE.test(normalizeShellCommandForCheck(accumulated))
+      ) {
+        return {
+          requiresApproval: true,
+          kind: "risky-action",
+          title: "Approve destructive command?",
+          reason: "Pressing Enter would run a destructive shell or system command.",
+          summary: describeDesktopAction(action),
+        };
+      }
+      if (riskyTaskOrTyped || RISKY_WORD_RE.test(normalizeForSecurityCheck(edited))) {
+        return {
+          requiresApproval: true,
+          kind: "risky-action",
+          title: "Confirm before submitting?",
+          reason: "Your request or typed text involves sending, submitting, or modifying live data.",
+          summary: describeDesktopAction(action),
+        };
+      }
     }
   }
 

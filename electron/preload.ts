@@ -4,12 +4,13 @@ import type {
   SkyDeskBarApi,
   SkyDeskOverlayApi,
 } from "./shared/ipc";
-import type { AppSettings, BarStatusPayload, OverlayEvent } from "./shared/types";
+import type { AppSettings, BarStatusPayload, ConversationEntry, OverlayEvent } from "./shared/types";
 
 // Sandboxed preloads cannot require local relative modules at runtime;
 // keep channel names inline and type-checked against IPC_CHANNELS.
 const IPC_CHANNELS = {
   BAR_STATUS: "skydesk:bar-status",
+  BAR_STATUS_GET: "skydesk:bar-status-get",
   BAR_RESIZE: "skydesk:bar-resize",
   BAR_COMMAND: "skydesk:bar-command",
   BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
@@ -19,6 +20,11 @@ const IPC_CHANNELS = {
   BAR_AUDIO_OUTPUT: "skydesk:bar-audio-output",
   BAR_SCREEN_FRAME: "skydesk:bar-screen-frame",
   BAR_REQUEST_FRAME: "skydesk:bar-request-frame",
+  HOTKEY_SUSPEND: "skydesk:hotkey-suspend",
+  HOTKEY_RESUME: "skydesk:hotkey-resume",
+  HISTORY_GET: "skydesk:history-get",
+  HISTORY_CLEAR: "skydesk:history-clear",
+  HISTORY_UPDATE: "skydesk:history-update",
   SETTINGS_GET: "skydesk:settings-get",
   SETTINGS_SAVE: "skydesk:settings-save",
   KEY_SET: "skydesk:key-set",
@@ -35,8 +41,10 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 
 const barApi: SkyDeskBarApi = {
   onStatus: (cb) => subscribe<BarStatusPayload>(IPC_CHANNELS.BAR_STATUS, cb),
+  getStatus: () => ipcRenderer.invoke(IPC_CHANNELS.BAR_STATUS_GET),
   onAudioOutput: (cb) => subscribe<string>(IPC_CHANNELS.BAR_AUDIO_OUTPUT, cb),
   onRequestFrame: (cb) => subscribe<void>(IPC_CHANNELS.BAR_REQUEST_FRAME, () => cb()),
+  onHistoryUpdate: (cb) => subscribe<ConversationEntry[]>(IPC_CHANNELS.HISTORY_UPDATE, cb),
   resizeBar: (width, height) => ipcRenderer.send(IPC_CHANNELS.BAR_RESIZE, width, height),
   sendTextCommand: (text) => ipcRenderer.invoke(IPC_CHANNELS.BAR_COMMAND, text),
   toggleMic: (active, errorReason) =>
@@ -45,6 +53,10 @@ const barApi: SkyDeskBarApi = {
   respondApproval: (id, allow) => ipcRenderer.invoke(IPC_CHANNELS.BAR_APPROVAL_REPLY, id, allow),
   sendAudioChunk: (pcm16Base64) => ipcRenderer.send(IPC_CHANNELS.BAR_AUDIO_CHUNK, pcm16Base64),
   sendScreenFrame: (jpegDataUrl) => ipcRenderer.send(IPC_CHANNELS.BAR_SCREEN_FRAME, jpegDataUrl),
+  suspendHotkey: () => ipcRenderer.invoke(IPC_CHANNELS.HOTKEY_SUSPEND),
+  resumeHotkey: () => ipcRenderer.invoke(IPC_CHANNELS.HOTKEY_RESUME),
+  getHistory: () => ipcRenderer.invoke(IPC_CHANNELS.HISTORY_GET),
+  clearHistory: () => ipcRenderer.invoke(IPC_CHANNELS.HISTORY_CLEAR),
   getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
   saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SAVE, partial),
   setApiKey: (provider, key) => ipcRenderer.invoke(IPC_CHANNELS.KEY_SET, provider, key),
@@ -57,8 +69,11 @@ const overlayApi: SkyDeskOverlayApi = {
 };
 
 const pathname = typeof location !== "undefined" ? location.pathname.toLowerCase() : "";
-const isBarWindow = pathname.endsWith("/bar.html") || pathname.endsWith("bar.html");
-const isOverlayWindow = pathname.endsWith("/overlay.html") || pathname.endsWith("overlay.html");
+const protocol = typeof location !== "undefined" ? location.protocol.toLowerCase() : "";
+const isAllowedScheme = protocol === "file:" || protocol === "http:" || protocol === "https:";
+const isBarWindow = isAllowedScheme && (pathname === "/bar.html" || pathname.endsWith("/bar.html"));
+const isOverlayWindow =
+  isAllowedScheme && (pathname === "/overlay.html" || pathname.endsWith("/overlay.html"));
 
 if (isBarWindow) {
   contextBridge.exposeInMainWorld("skydeskBar", barApi);

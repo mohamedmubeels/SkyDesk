@@ -13,6 +13,7 @@ import {
   type IpcMainInvokeEvent,
 } from "electron";
 import {
+  DEFAULT_HOTKEY,
   KeyVaultStore,
   LocalOcrEngine,
   McpPluginHost,
@@ -27,6 +28,7 @@ import {
   probeFocusedControl,
   scrubSecrets,
   snapshotActiveWindow,
+  validateHotkeyAccelerator,
   type RiskAssessment,
   type SecretProvider,
   type UiaControl,
@@ -383,9 +385,10 @@ export class ActionExecutor {
     let finalSummary = "Done";
     let placedPersistentOverlay = false;
 
+    const safeTask = scrubSecrets(task);
     this.deps.onUpdateStatus({
       mode: "working",
-      transcript: task,
+      transcript: safeTask,
       reply: "",
       statusText: "Working…",
       approval: null,
@@ -417,14 +420,15 @@ export class ActionExecutor {
       }
       this.deps.windowManager.restoreBar();
 
+      const safeSummary = scrubSecrets(finalSummary);
       this.deps.onUpdateStatus({
         mode: "done",
-        reply: finalSummary,
-        statusText: finalSummary,
+        reply: safeSummary,
+        statusText: safeSummary,
         approval: null,
       });
 
-      return { ok: true, summary: finalSummary };
+      return { ok: true, summary: safeSummary };
     } catch (err) {
       const abortReason = controller.signal.aborted
         ? controller.signal.reason instanceof Error
@@ -856,7 +860,7 @@ export class ActionExecutor {
         const output = await mcpHost.callTool(action.pluginId, action.tool, action.args, {
           approved: true,
         });
-        return output.slice(0, 240);
+        return scrubSecrets(output).slice(0, 240);
       }
 
       case "done": {
@@ -936,16 +940,17 @@ async function resolveUiaOrOcrTarget(
   }
 
   if (settings.enabledPlugins["local-ocr"] !== false) {
-    const primary = screen.getPrimaryDisplay();
-    const scale = primary.scaleFactor || 1;
-    const rawW = Math.max(1, Math.round(primary.size.width * scale));
-    const rawH = Math.max(1, Math.round(primary.size.height * scale));
+    const targetDisplay = windowManager.getActiveCaptureDisplay();
+    const scale = targetDisplay.scaleFactor || 1;
+    const rawW = Math.max(1, Math.round(targetDisplay.size.width * scale));
+    const rawH = Math.max(1, Math.round(targetDisplay.size.height * scale));
     const capScale = rawW * rawH > 8_000_000 ? Math.sqrt(8_000_000 / (rawW * rawH)) : 1;
     const captureSize = {
       width: Math.max(1, Math.floor(rawW * capScale)),
       height: Math.max(1, Math.floor(rawH * capScale)),
     };
-    const parked = windowManager.parkBarForCapture();
+    const needPark = process.platform !== "win32";
+    const parked = needPark ? windowManager.parkBarForCapture() : false;
     if (parked) await delay(50, undefined, { signal });
     try {
       const sources = await desktopCapturer.getSources({
@@ -953,7 +958,7 @@ async function resolveUiaOrOcrTarget(
         thumbnailSize: captureSize,
       });
       signal?.throwIfAborted();
-      const source = selectPrimaryScreenSource(sources, primary.id, driver);
+      const source = selectPrimaryScreenSource(sources, targetDisplay.id, driver);
       if (!source || source.thumbnail.isEmpty()) return null;
       const { width, height } = source.thumbnail.getSize();
       const bitmap = source.thumbnail.toBitmap();
@@ -968,14 +973,14 @@ async function resolveUiaOrOcrTarget(
         return {
           x: match.x,
           y: match.y,
-          displayBounds: primary.bounds,
+          displayBounds: targetDisplay.bounds,
           w: Math.max(16, match.width),
           h: Math.max(14, match.height),
           label: match.text,
         };
       }
     } finally {
-      windowManager.restoreBar();
+      if (parked) windowManager.restoreBar();
     }
   }
 
@@ -1031,13 +1036,14 @@ async function inspectExternalWindowControls(deps: {
 
 async function capturePrimaryScreenDataUrl(
   driver: Win32Driver | null,
+  windowManager: WindowManager | null,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const primary = screen.getPrimaryDisplay();
-  const scale = primary.scaleFactor || 1;
-  const rawW = Math.max(1, Math.round(primary.size.width * scale));
-  const rawH = Math.max(1, Math.round(primary.size.height * scale));
-  const maxEdgeScale = Math.min(1, 1280 / Math.max(rawW, rawH));
+  const targetDisplay = windowManager?.getActiveCaptureDisplay() ?? screen.getPrimaryDisplay();
+  const scale = targetDisplay.scaleFactor || 1;
+  const rawW = Math.max(1, Math.round(targetDisplay.size.width * scale));
+  const rawH = Math.max(1, Math.round(targetDisplay.size.height * scale));
+  const maxEdgeScale = Math.min(1, 1024 / Math.max(rawW, rawH));
   const sources = await desktopCapturer.getSources({
     types: ["screen"],
     thumbnailSize: {
@@ -1046,9 +1052,9 @@ async function capturePrimaryScreenDataUrl(
     },
   });
   signal?.throwIfAborted();
-  const source = selectPrimaryScreenSource(sources, primary.id, driver);
+  const source = selectPrimaryScreenSource(sources, targetDisplay.id, driver);
   if (!source || source.thumbnail.isEmpty()) return null;
-  return `data:image/jpeg;base64,${source.thumbnail.toJPEG(78).toString("base64")}`;
+  return `data:image/jpeg;base64,${source.thumbnail.toJPEG(72).toString("base64")}`;
 }
 
 async function dispatchLocalCommand(
@@ -1071,6 +1077,7 @@ async function dispatchLocalCommand(
     await deps.executor.executeBatch(
       [{ type: "clear_annotations" }, { type: "done", summary: "Overlay cleared." }],
       input,
+      deps.signal,
     );
     return true;
   }
@@ -1080,9 +1087,10 @@ async function dispatchLocalCommand(
       'Local commands: "open calculator", "open notepad", "open chrome", "open settings", "highlight center", "scroll down", "scroll up", "show numbers", "find <label>", "type <text>", "press <keys>", "clear".';
     deps.onUpdateStatus({
       mode: "done",
-      transcript: input,
+      transcript: scrubSecrets(input),
       reply: helpReply,
       statusText: "Local commands ready",
+      approval: null,
     });
     return true;
   }
@@ -1091,20 +1099,29 @@ async function dispatchLocalCommand(
     await deps.executor.executeBatch(
       [
         { type: "move", x: 300, y: 350, label: "Step 1" },
-        { type: "wait", ms: 220 },
+        { type: "wait", ms: 160 },
         { type: "move", x: 500, y: 500, label: "Center" },
-        { type: "annotate", kind: "box", x: 420, y: 440, w: 160, h: 120, text: "SkyDesk Target" },
+        {
+          type: "annotate",
+          kind: "box",
+          x: 420,
+          y: 440,
+          w: 160,
+          h: 120,
+          text: `${settings.assistantName} Target`,
+        },
         { type: "done", summary: "Cursor demo complete." },
       ],
       input,
+      deps.signal,
     );
     return true;
   }
 
   const openMatch = input.match(/^(?:open|launch|start)\s+(.+)$/i);
-  if (openMatch) {
+  if (openMatch && !/\s+(?:and|then)\s+/i.test(openMatch[1])) {
     const appName = openMatch[1].trim();
-    await deps.executor.executeBatch([{ type: "launch", app: appName }], input);
+    await deps.executor.executeBatch([{ type: "launch", app: appName }], input, deps.signal);
     return true;
   }
 
@@ -1113,7 +1130,7 @@ async function dispatchLocalCommand(
     const dir = scrollMatch[1].toLowerCase() === "up" ? -1 : 1;
     const rawAmt = scrollMatch[2]?.toLowerCase();
     const mag = rawAmt === "a lot" ? 10 : rawAmt ? Math.min(25, Math.max(1, Number(rawAmt))) : lower.startsWith("page") ? 10 : 5;
-    await deps.executor.executeBatch([{ type: "scroll", dy: dir * mag }], input);
+    await deps.executor.executeBatch([{ type: "scroll", dy: dir * mag }], input, deps.signal);
     return true;
   }
 
@@ -1127,18 +1144,20 @@ async function dispatchLocalCommand(
     if (!inspected) {
       deps.onUpdateStatus({
         mode: "error",
-        transcript: input,
+        transcript: scrubSecrets(input),
         reply: "Windows UI Automation is unavailable.",
         statusText: "UIA unavailable",
+        approval: null,
       });
       return true;
     }
     if (inspected.chosen.length === 0) {
       deps.onUpdateStatus({
         mode: "done",
-        transcript: input,
+        transcript: scrubSecrets(input),
         reply: "No interactive controls found in the active window.",
         statusText: "No controls found",
+        approval: null,
       });
       return true;
     }
@@ -1155,7 +1174,7 @@ async function dispatchLocalCommand(
       { type: "numbers", points },
       displayBounds,
     );
-    await deps.executor.executeBatch([numbersAction], input);
+    await deps.executor.executeBatch([numbersAction], input, deps.signal);
     return true;
   }
 
@@ -1166,9 +1185,10 @@ async function dispatchLocalCommand(
     if (!target) {
       deps.onUpdateStatus({
         mode: "error",
-        transcript: input,
+        transcript: scrubSecrets(input),
         reply: `Control #${numClickMatch[1]} is out of range.`,
         statusText: "Invalid number",
+        approval: null,
       });
       return true;
     }
@@ -1202,6 +1222,7 @@ async function dispatchLocalCommand(
       await deps.executor.executeBatch(
         buildOverlayBoxForRegion(preset.x, preset.y, preset.label),
         input,
+        deps.signal,
       );
       return true;
     }
@@ -1210,6 +1231,7 @@ async function dispatchLocalCommand(
       await deps.executor.executeBatch(
         buildOverlayBoxForRegion(coords.x, coords.y, `(${coords.x}, ${coords.y})`),
         input,
+        deps.signal,
       );
       return true;
     }
@@ -1248,14 +1270,17 @@ async function dispatchLocalCommand(
           { type: "done", summary: `Highlighted "${found.label}"` },
         ],
         input,
+        deps.signal,
       );
       return true;
     }
+    const safeTarget = scrubSecrets(target);
     deps.onUpdateStatus({
       mode: "done",
-      transcript: input,
-      reply: `Could not locate "${target}" to highlight.`,
-      statusText: `Not found: ${target}`,
+      transcript: scrubSecrets(input),
+      reply: `Could not locate "${safeTarget}" to highlight.`,
+      statusText: `Not found: ${safeTarget}`,
+      approval: null,
     });
     return true;
   }
@@ -1298,13 +1323,16 @@ async function dispatchLocalCommand(
           { type: "done", summary: `Found "${found.label}"` },
         ],
         input,
+        deps.signal,
       );
     } else {
+      const safeQuery = scrubSecrets(query);
       deps.onUpdateStatus({
         mode: "done",
-        transcript: input,
-        reply: `Could not find "${query}" on the screen.`,
-        statusText: `Not found: ${query}`,
+        transcript: scrubSecrets(input),
+        reply: `Could not find "${safeQuery}" on the screen.`,
+        statusText: `Not found: ${safeQuery}`,
+        approval: null,
       });
     }
     return true;
@@ -1318,6 +1346,7 @@ async function dispatchLocalCommand(
       await deps.executor.executeBatch(
         [{ type: "move", x: preset.x, y: preset.y, label: preset.label }],
         input,
+        deps.signal,
       );
       return true;
     }
@@ -1326,6 +1355,7 @@ async function dispatchLocalCommand(
       await deps.executor.executeBatch(
         [{ type: "move", x: coords.x, y: coords.y, label: `(${coords.x}, ${coords.y})` }],
         input,
+        deps.signal,
       );
       return true;
     }
@@ -1342,7 +1372,11 @@ async function dispatchLocalCommand(
     const target = clickMatch[2].trim();
     const coords = parseCoordinatePair(target);
     if (coords) {
-      await deps.executor.executeBatch([{ type: actionType, x: coords.x, y: coords.y }], input);
+      await deps.executor.executeBatch(
+        [{ type: actionType, x: coords.x, y: coords.y }],
+        input,
+        deps.signal,
+      );
       return true;
     }
     const found = await resolveUiaOrOcrTarget(target, {
@@ -1359,14 +1393,15 @@ async function dispatchLocalCommand(
         found.physY,
         found.displayBounds,
       );
-      await deps.executor.executeBatch([clickAction], input);
+      await deps.executor.executeBatch([clickAction], input, deps.signal);
       return true;
     }
     deps.onUpdateStatus({
       mode: "done",
-      transcript: input,
-      reply: `Could not locate "${target}" to click.`,
+      transcript: scrubSecrets(input),
+      reply: `Could not locate "${scrubSecrets(target)}" to click.`,
       statusText: `Target not found`,
+      approval: null,
     });
     return true;
   }
@@ -1377,19 +1412,24 @@ async function dispatchLocalCommand(
     await deps.executor.executeBatch(
       [{ type: "annotate", kind: "label", x: 500, y: 500, text }],
       input,
+      deps.signal,
     );
     return true;
   }
 
   const typeMatch = input.match(/^type\s+(.+)$/i);
   if (typeMatch) {
-    await deps.executor.executeBatch([{ type: "type", text: typeMatch[1] }], input);
+    await deps.executor.executeBatch([{ type: "type", text: typeMatch[1] }], input, deps.signal);
     return true;
   }
 
   const pressMatch = input.match(/^(?:press|hotkey|shortcut)\s+(.+)$/i);
   if (pressMatch) {
-    await deps.executor.executeBatch([{ type: "key", keys: pressMatch[1].trim() }], input);
+    await deps.executor.executeBatch(
+      [{ type: "key", keys: pressMatch[1].trim() }],
+      input,
+      deps.signal,
+    );
     return true;
   }
 
@@ -1418,7 +1458,31 @@ if (!hasSingleInstanceLock) {
   let localCmdAbort: AbortController | null = null;
   let activeCommandRun: Promise<void> | null = null;
   let latestScreenFrame: { dataUrl: string; at: number } | null = null;
+  let startupHotkeyError: string | undefined;
+  let settingsMutex: Promise<unknown> = Promise.resolve();
   const screenFrameWaiters: Array<(dataUrl: string) => void> = [];
+
+  const clearFrameCacheAndWaiters = () => {
+    latestScreenFrame = null;
+    if (screenFrameWaiters.length > 0) {
+      const waiters = screenFrameWaiters.splice(0, screenFrameWaiters.length);
+      for (const resolveWaiter of waiters) resolveWaiter("");
+    }
+  };
+
+  const arePluginMapsEqual = (a: Record<string, boolean>, b: Record<string, boolean>): boolean => {
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
+  };
+
+  const recordHistory = (role: "user" | "assistant", text: string) => {
+    if (!keyVault || !text.trim()) return;
+    const provider = keyVault.loadSettings().provider;
+    const next = keyVault.appendHistory({ role, text, timestamp: Date.now(), provider });
+    windowManager?.sendBarHistory(next);
+  };
 
   const barState: BarStatusPayload = {
     mode: "idle",
@@ -1426,18 +1490,20 @@ if (!hasSingleInstanceLock) {
     reply: "",
     statusText: "Ready",
     micActive: false,
+    wakeListening: false,
     screenSharing: false,
+    assistantName: "SkyDesk",
     approval: null,
   };
 
   const syncEscapeAndTray = () => {
     if (!windowManager) return;
-    // Allow single-Escape inside BarApp when waiting for human approval; arm OS-wide Esc-Esc during automation/overlay/listening.
+    const name = barState.assistantName || "SkyDesk";
+    // Only arm OS-wide Escape during active automation or non-passive live mic calls — never passive wake standby or idle annotations.
     const isActive =
       barState.mode !== "waiting_approval" &&
       (barState.mode === "working" ||
-        barState.mode === "listening" ||
-        windowManager.isOverlayVisible());
+        (barState.mode === "listening" && barState.micActive && !barState.wakeListening));
 
     if (isActive) {
       windowManager.armDoubleEscape();
@@ -1446,13 +1512,15 @@ if (!hasSingleInstanceLock) {
     }
 
     if (barState.mode === "waiting_approval") {
-      windowManager.setTrayTooltip("SkyDesk · Waiting for approval");
+      windowManager.setTrayTooltip(`${name} · Waiting for approval`);
     } else if (barState.mode === "working") {
-      windowManager.setTrayTooltip("SkyDesk · Working");
+      windowManager.setTrayTooltip(`${name} · Working`);
+    } else if (barState.wakeListening && !barState.micActive) {
+      windowManager.setTrayTooltip(`${name} · Wake standby`);
     } else if (barState.micActive || barState.mode === "listening") {
-      windowManager.setTrayTooltip("SkyDesk · Listening");
+      windowManager.setTrayTooltip(`${name} · Listening`);
     } else {
-      windowManager.setTrayTooltip("SkyDesk");
+      windowManager.setTrayTooltip(name);
     }
   };
 
@@ -1466,20 +1534,22 @@ if (!hasSingleInstanceLock) {
     commandSeq += 1;
     localCmdAbort?.abort(new Error(reason));
     localCmdAbort = null;
+    clearFrameCacheAndWaiters();
     liveAgent?.stopVoiceSession({ fromEmergency: true });
     executor?.cancel(reason, { fromEmergency: true });
     executor?.clearNumberedTargets();
-    windowManager?.clearOverlay();
-    windowManager?.restoreBar();
     const isPaused = reason.startsWith("Paused · ");
     updateBarStatus({
       mode: isPaused ? "paused" : "idle",
       micActive: false,
+      wakeListening: false,
       screenSharing: false,
       approval: null,
       statusText: reason,
       reply: reason === "Stopped." ? "" : reason,
     });
+    windowManager?.clearOverlay();
+    windowManager?.restoreBar();
   };
 
   const toggleMicState = (requested?: boolean, errorReason?: string) => {
@@ -1493,14 +1563,16 @@ if (!hasSingleInstanceLock) {
       }
       updateBarStatus({
         micActive: true,
+        wakeListening: false,
         mode: executor?.isRunning() ? barState.mode : "listening",
-        statusText: executor?.isRunning() ? barState.statusText : "Listening · Speak or type a command",
+        statusText: executor?.isRunning() ? barState.statusText : "Listening · Live vision active",
         reply: "",
       });
       void liveAgent?.startVoiceSession().catch((err) => {
         const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
         updateBarStatus({
           micActive: false,
+          wakeListening: false,
           screenSharing: false,
           mode: "error",
           statusText: msg,
@@ -1508,17 +1580,21 @@ if (!hasSingleInstanceLock) {
         });
       });
     } else if (errorReason && errorReason.trim()) {
+      clearFrameCacheAndWaiters();
       liveAgent?.stopVoiceSession();
       updateBarStatus({
         micActive: false,
+        wakeListening: false,
         screenSharing: false,
         mode: executor?.isRunning() ? barState.mode : "error",
         statusText: scrubSecrets(errorReason.trim()),
       });
     } else {
+      clearFrameCacheAndWaiters();
       liveAgent?.stopVoiceSession();
       updateBarStatus({
         micActive: false,
+        wakeListening: false,
         screenSharing: false,
         mode: executor?.isRunning()
           ? barState.mode
@@ -1551,7 +1627,7 @@ if (!hasSingleInstanceLock) {
       localCmdAbort?.abort(new Error("Shutting down."));
       localCmdAbort = null;
       liveAgent?.dispose();
-      executor?.cancel("Shutting down.", { fromEmergency: true });
+      const cancelPromise = executor?.cancelAndWait("Shutting down.", { fromEmergency: true }) ?? Promise.resolve();
       windowManager?.dispose();
       try {
         globalShortcut.unregisterAll();
@@ -1565,6 +1641,7 @@ if (!hasSingleInstanceLock) {
       }
       await Promise.race([
         Promise.allSettled([
+          cancelPromise,
           mcpHost?.dispose() ?? Promise.resolve(),
           ocrEngine?.destroy() ?? Promise.resolve(),
         ]),
@@ -1614,6 +1691,7 @@ if (!hasSingleInstanceLock) {
     }
 
     const initialSettings = keyVault.loadSettings();
+    barState.assistantName = initialSettings.assistantName;
     mcpHost.loadManifest();
     void mcpHost.initialize(initialSettings.enabledPlugins).catch((err) => {
       console.warn("MCP plugin initialization failed:", err instanceof Error ? err.message : err);
@@ -1631,8 +1709,7 @@ if (!hasSingleInstanceLock) {
       canEmergencyAbort: () =>
         barState.mode !== "waiting_approval" &&
         (barState.mode === "working" ||
-          barState.mode === "listening" ||
-          Boolean(windowManager?.isOverlayVisible())),
+          (barState.mode === "listening" && barState.micActive && !barState.wakeListening)),
       onBarReady: () => {
         windowManager?.sendBarStatus({ ...barState });
       },
@@ -1642,6 +1719,8 @@ if (!hasSingleInstanceLock) {
         }
       },
       onDisplayChanged: () => {
+        clearFrameCacheAndWaiters();
+        liveAgent?.clearInspectedDisplay();
         if (executor?.isRunning() || localCmdAbort) {
           emergencyStop("Paused · Display configuration changed.");
         } else if (windowManager?.isOverlayVisible()) {
@@ -1666,11 +1745,15 @@ if (!hasSingleInstanceLock) {
       isMicActive: () => barState.micActive,
     });
 
-    const captureScreenFrameForAgent = async (signal?: AbortSignal): Promise<string | null> => {
-      if (latestScreenFrame && Date.now() - latestScreenFrame.at < 900) {
+    const captureScreenFrameForAgent = async (
+      signal?: AbortSignal,
+      options?: { forceFresh?: boolean },
+    ): Promise<string | null> => {
+      if (!options?.forceFresh && latestScreenFrame && Date.now() - latestScreenFrame.at < 350) {
         return latestScreenFrame.dataUrl;
       }
-      if (windowManager) {
+      // Only ask the renderer video track when screen sharing is already live (avoids leaking a cold getDisplayMedia stream on text-only turns).
+      if (windowManager && (barState.micActive || barState.screenSharing)) {
         const waited = await new Promise<string | null>((resolve) => {
           let settled = false;
           const finish = (val: string | null) => {
@@ -1680,11 +1763,11 @@ if (!hasSingleInstanceLock) {
             const idx = screenFrameWaiters.indexOf(onFrame);
             if (idx >= 0) screenFrameWaiters.splice(idx, 1);
             signal?.removeEventListener("abort", onAbort);
-            resolve(val);
+            resolve(val || null);
           };
           const onFrame = (url: string) => finish(url);
           const onAbort = () => finish(null);
-          const timer = setTimeout(() => finish(null), 500);
+          const timer = setTimeout(() => finish(null), 220);
           screenFrameWaiters.push(onFrame);
           signal?.addEventListener("abort", onAbort, { once: true });
           windowManager?.sendBarRequestFrame();
@@ -1692,7 +1775,7 @@ if (!hasSingleInstanceLock) {
         if (waited) return waited;
       }
       signal?.throwIfAborted();
-      return await capturePrimaryScreenDataUrl(driver, signal).catch(() => null);
+      return await capturePrimaryScreenDataUrl(driver, windowManager, signal).catch(() => null);
     };
 
     liveAgent = new LiveAgentController({
@@ -1701,6 +1784,7 @@ if (!hasSingleInstanceLock) {
       executor,
       windowManager,
       onUpdateStatus: updateBarStatus,
+      onHistoryEntry: recordHistory,
       isPauseBlocked: () => barState.mode === "waiting_approval" || Boolean(executor?.isRunning()),
       captureScreenFrame: captureScreenFrameForAgent,
       resolveTarget: (query, signal) =>
@@ -1757,16 +1841,18 @@ if (!hasSingleInstanceLock) {
       },
     });
 
+    registerIpcHandlers();
     const hotkeyOk = windowManager.createWindows(driver, initialSettings.hotkey);
-    if (!hotkeyOk && initialSettings.hotkey !== "CommandOrControl+Space") {
-      if (windowManager.registerGlobalHotkey("CommandOrControl+Space")) {
-        keyVault.saveSettings({ hotkey: "CommandOrControl+Space" });
-        updateBarStatus({
-          statusText: `Hotkey "${initialSettings.hotkey}" unavailable; using CommandOrControl+Space.`,
-        });
+    windowManager.updateTrayMenu(initialSettings.hotkey, initialSettings.assistantName);
+    if (!hotkeyOk) {
+      if (initialSettings.hotkey !== DEFAULT_HOTKEY && windowManager.registerGlobalHotkey(DEFAULT_HOTKEY)) {
+        startupHotkeyError = `Shortcut "${initialSettings.hotkey}" was busy at launch; temporarily using ${DEFAULT_HOTKEY}.`;
+        updateBarStatus({ statusText: startupHotkeyError });
+      } else {
+        startupHotkeyError = `Shortcut "${initialSettings.hotkey}" could not be registered — change it in Settings.`;
+        updateBarStatus({ statusText: startupHotkeyError });
       }
     }
-    registerIpcHandlers();
   });
 
   function registerIpcHandlers(): void {
@@ -1776,21 +1862,50 @@ if (!hasSingleInstanceLock) {
       windowManager?.resizeBar(width, height);
     });
 
+    ipcMain.handle(IPC_CHANNELS.BAR_STATUS_GET, (event): BarStatusPayload => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      return { ...barState };
+    });
+
+    ipcMain.handle(IPC_CHANNELS.HOTKEY_SUSPEND, (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      windowManager?.suspendHotkey();
+    });
+
+    ipcMain.handle(IPC_CHANNELS.HOTKEY_RESUME, (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      windowManager?.resumeHotkey();
+    });
+
+    ipcMain.handle(IPC_CHANNELS.HISTORY_GET, (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      return keyVault ? keyVault.loadHistory() : [];
+    });
+
+    ipcMain.handle(IPC_CHANNELS.HISTORY_CLEAR, (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (!keyVault) return [];
+      const cleared = keyVault.clearHistory();
+      windowManager?.sendBarHistory(cleared);
+      return cleared;
+    });
+
     ipcMain.on(IPC_CHANNELS.BAR_AUDIO_CHUNK, (event, pcm16Base64: unknown) => {
       if (!isFromBarMainFrame(event)) return;
-      if (typeof pcm16Base64 !== "string" || pcm16Base64.length === 0) return;
+      if (typeof pcm16Base64 !== "string" || pcm16Base64.length === 0 || pcm16Base64.length > 262_144) return;
       liveAgent?.onBarAudioChunk(pcm16Base64);
     });
 
     ipcMain.on(IPC_CHANNELS.BAR_SCREEN_FRAME, (event, jpegDataUrl: unknown) => {
       if (!isFromBarMainFrame(event)) return;
       if (typeof jpegDataUrl !== "string" || !SAFE_FRAME_DATA_URL_RE.test(jpegDataUrl)) return;
+      if (!barState.micActive && screenFrameWaiters.length === 0) return;
       latestScreenFrame = { dataUrl: jpegDataUrl, at: Date.now() };
       if (screenFrameWaiters.length > 0) {
         const waiters = screenFrameWaiters.splice(0, screenFrameWaiters.length);
         for (const resolveWaiter of waiters) resolveWaiter(jpegDataUrl);
       }
-      if (!barState.screenSharing) {
+      if (!barState.screenSharing && barState.micActive) {
         updateBarStatus({ screenSharing: true });
       }
       liveAgent?.onBarScreenFrame(jpegDataUrl);
@@ -1805,6 +1920,7 @@ if (!hasSingleInstanceLock) {
 
       const seq = ++commandSeq;
       localCmdAbort?.abort(new Error("Replaced by new command."));
+      liveAgent?.interruptTurn();
       const cmdAbort = new AbortController();
       localCmdAbort = cmdAbort;
 
@@ -1819,6 +1935,7 @@ if (!hasSingleInstanceLock) {
 
       const run = (async () => {
         try {
+          recordHistory("user", trimmed);
           const handledLocally = await dispatchLocalCommand(trimmed, {
             executor,
             windowManager,
@@ -1830,15 +1947,18 @@ if (!hasSingleInstanceLock) {
           });
           if (seq !== commandSeq || cmdAbort.signal.aborted) return;
 
-          if (!handledLocally) {
+          if (handledLocally) {
+            if (barState.reply) recordHistory("assistant", barState.reply);
+          } else {
             if (liveAgent) {
               await liveAgent.handleUserCommand(trimmed, cmdAbort.signal);
             } else {
               updateBarStatus({
                 mode: "error",
-                transcript: trimmed,
+                transcript: scrubSecrets(trimmed),
                 reply: "Live agent is not initialized.",
                 statusText: "Not ready",
+                approval: null,
               });
             }
           }
@@ -1847,7 +1967,7 @@ if (!hasSingleInstanceLock) {
           const safeMessage = scrubSecrets(err instanceof Error ? err.message : String(err));
           updateBarStatus({
             mode: "error",
-            transcript: trimmed,
+            transcript: scrubSecrets(trimmed),
             reply: safeMessage,
             statusText: safeMessage,
             approval: null,
@@ -1893,8 +2013,15 @@ if (!hasSingleInstanceLock) {
     ipcMain.handle(IPC_CHANNELS.SETTINGS_GET, (event): AppSettings => {
       if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
       if (!keyVault) throw new Error("Settings store not initialized.");
-      return keyVault.loadSettings();
+      const s = keyVault.loadSettings();
+      return startupHotkeyError ? { ...s, hotkeyError: startupHotkeyError } : s;
     });
+
+    const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+      const next = settingsMutex.then(fn, fn);
+      settingsMutex = next.catch(() => {});
+      return next;
+    };
 
     ipcMain.handle(
       IPC_CHANNELS.SETTINGS_SAVE,
@@ -1904,31 +2031,56 @@ if (!hasSingleInstanceLock) {
         if (!partial || typeof partial !== "object" || Array.isArray(partial)) {
           throw new Error("Invalid settings payload.");
         }
+        return runSerialized(async () => {
+          const previous = keyVault!.loadSettings();
+          const p = partial as Partial<AppSettings>;
+          let nextPartial: Partial<AppSettings> = { ...p };
 
-        const previous = keyVault.loadSettings();
-        let updated = keyVault.saveSettings(partial as Partial<AppSettings>);
-
-        if (updated.hotkey !== previous.hotkey) {
-          const registered = windowManager ? windowManager.registerGlobalHotkey(updated.hotkey) : true;
-          if (!registered) {
-            keyVault.saveSettings(previous);
-            throw new Error(`Hotkey "${String((partial as Partial<AppSettings>).hotkey)}" could not be registered; kept "${previous.hotkey}".`);
+          // Validate and register hotkey BEFORE persisting to disk; never wipe unrelated settings on failure.
+          if (typeof p.hotkey === "string") {
+            const check = validateHotkeyAccelerator(p.hotkey);
+            if (!check.ok) {
+              throw new Error(check.error);
+            }
+            const needsRegister =
+              check.value !== previous.hotkey ||
+              (windowManager && windowManager.getRegisteredHotkey() !== check.value);
+            if (needsRegister && windowManager) {
+              const registered = windowManager.registerGlobalHotkey(check.value);
+              if (!registered) {
+                throw new Error(
+                  `Shortcut "${check.value}" is already in use by another app; kept "${windowManager.getRegisteredHotkey() ?? previous.hotkey}".`,
+                );
+              }
+            }
+            startupHotkeyError = undefined;
+            nextPartial = { ...nextPartial, hotkey: check.value };
           }
-        }
-        if (
-          mcpHost &&
-          JSON.stringify(updated.enabledPlugins) !== JSON.stringify(previous.enabledPlugins)
-        ) {
-          commandSeq += 1;
-          localCmdAbort?.abort(new Error("Plugin configuration changed."));
-          await executor?.cancelAndWait("Plugin configuration changed.");
-          if (activeCommandRun) await activeCommandRun.catch(() => {});
-          await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
-            console.warn("MCP re-initialization failed:", err instanceof Error ? err.message : err);
+
+          const updated = keyVault!.saveSettings(nextPartial);
+          barState.assistantName = updated.assistantName;
+          windowManager?.updateTrayMenu(
+            windowManager.getRegisteredHotkey() ?? updated.hotkey,
+            updated.assistantName,
+          );
+          updateBarStatus({
+            assistantName: updated.assistantName,
+            wakeListening: updated.voiceMode === "wake" && barState.micActive ? true : false,
           });
-        }
-        liveAgent?.handleSettingsChanged(previous, updated);
-        return updated;
+
+          if (mcpHost && !arePluginMapsEqual(updated.enabledPlugins, previous.enabledPlugins)) {
+            liveAgent?.interruptTurn();
+            commandSeq += 1;
+            localCmdAbort?.abort(new Error("Plugin configuration changed."));
+            await executor?.cancelAndWait("Plugin configuration changed.");
+            if (activeCommandRun) await activeCommandRun.catch(() => {});
+            await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
+              console.warn("MCP re-initialization failed:", err instanceof Error ? err.message : err);
+            });
+          }
+          liveAgent?.handleSettingsChanged(previous, updated);
+          return startupHotkeyError ? { ...updated, hotkeyError: startupHotkeyError } : updated;
+        });
       },
     );
 
@@ -1963,25 +2115,31 @@ if (!hasSingleInstanceLock) {
         if (typeof pluginId !== "string" || typeof enabled !== "boolean") {
           throw new Error("Invalid plugin toggle arguments.");
         }
+        return runSerialized(async () => {
+          const known = mcpHost!.listPlugins().some((p) => p.id === pluginId);
+          if (!known) {
+            throw new Error(`Unknown plugin "${pluginId}".`);
+          }
+          const current = keyVault!.loadSettings();
+          const updated = keyVault!.saveSettings({
+            enabledPlugins: {
+              ...current.enabledPlugins,
+              [pluginId]: enabled,
+            },
+          });
 
-        const current = keyVault.loadSettings();
-        const updated = keyVault.saveSettings({
-          enabledPlugins: {
-            ...current.enabledPlugins,
-            [pluginId]: enabled,
-          },
+          liveAgent?.interruptTurn();
+          commandSeq += 1;
+          localCmdAbort?.abort(new Error("Plugin toggled."));
+          await executor?.cancelAndWait("Plugin toggled.");
+          if (activeCommandRun) await activeCommandRun.catch(() => {});
+          await mcpHost!.initialize(updated.enabledPlugins).catch((err) => {
+            console.warn("MCP plugin toggle failed:", err instanceof Error ? err.message : err);
+          });
+          liveAgent?.handleSettingsChanged(current, updated);
+
+          return mcpHost!.listPlugins(updated.enabledPlugins);
         });
-
-        commandSeq += 1;
-        localCmdAbort?.abort(new Error("Plugin toggled."));
-        await executor?.cancelAndWait("Plugin toggled.");
-        if (activeCommandRun) await activeCommandRun.catch(() => {});
-        await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
-          console.warn("MCP plugin toggle failed:", err instanceof Error ? err.message : err);
-        });
-        liveAgent?.handleSettingsChanged(current, updated);
-
-        return mcpHost.listPlugins(updated.enabledPlugins);
       },
     );
   }

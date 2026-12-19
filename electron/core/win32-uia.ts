@@ -309,6 +309,7 @@ while (($line = [Console]::ReadLine()) -ne $null) {
 interface PendingCall {
   resolve: (value: unknown) => void;
   timer: NodeJS.Timeout;
+  id?: number;
 }
 
 class PersistentUiaWorker {
@@ -319,8 +320,10 @@ class PersistentUiaWorker {
   private queue: Promise<unknown> = Promise.resolve();
   private activeCall: PendingCall | null = null;
   private buffer = "";
+  private disposed = false;
 
   private ensureStarted(deadlineMs: number): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error("UIA daemon disposed"));
     if (this.child && this.child.exitCode === null && this.readyPromise) {
       return this.readyPromise;
     }
@@ -376,6 +379,7 @@ class PersistentUiaWorker {
           this.close();
         }
       }, waitMs);
+      this.startupTimer.unref?.();
 
       child.on("error", (err: unknown) => {
         if (this.child !== child) return;
@@ -413,10 +417,8 @@ class PersistentUiaWorker {
             parsed = JSON.parse(line) as Record<string, unknown>;
           } catch {
             if (this.activeCall) {
-              const call = this.activeCall;
-              this.activeCall = null;
-              clearTimeout(call.timer);
-              call.resolve(null);
+              this.failActive();
+              this.close();
             }
             continue;
           }
@@ -450,14 +452,21 @@ class PersistentUiaWorker {
   }
 
   request<T>(payload: Record<string, unknown>, timeoutMs = 2500): Promise<T | null> {
-    if (process.platform !== "win32" || timeoutMs <= 0) return Promise.resolve(null);
+    if (this.disposed || process.platform !== "win32" || timeoutMs <= 0) return Promise.resolve(null);
     const task = this.queue.then(async () => {
+      if (this.disposed) return null;
       try {
         const wasCold = !this.child || this.child.exitCode !== null;
         const startDeadline = Date.now() + Math.max(timeoutMs, 6500);
         await this.ensureStarted(startDeadline);
+        if (this.disposed) return null;
         const remainingMs = wasCold ? Math.max(1500, timeoutMs) : timeoutMs;
-        if (remainingMs <= 0 || !this.child?.stdin?.writable || this.child.exitCode !== null) {
+        if (
+          remainingMs <= 0 ||
+          !this.child?.stdin?.writable ||
+          this.child.killed ||
+          this.child.exitCode !== null
+        ) {
           return null;
         }
         return await new Promise<T | null>((resolve) => {
@@ -465,6 +474,7 @@ class PersistentUiaWorker {
             this.failActive();
             this.close();
           }, remainingMs);
+          timer.unref?.();
           this.activeCall = {
             resolve: (val) => resolve((val as T | null) ?? null),
             timer,
@@ -480,7 +490,8 @@ class PersistentUiaWorker {
     return task;
   }
 
-  close(): void {
+  close(permanent = false): void {
+    if (permanent) this.disposed = true;
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = null;
@@ -589,5 +600,5 @@ export function findControlAtPoint(
 }
 
 export function closeUiaWorker(): void {
-  worker.close();
+  worker.close(true);
 }

@@ -176,7 +176,7 @@ export class McpPluginHost {
     } catch (err) {
       this.errors.set(entry.id, err instanceof Error ? err.message : String(err));
       try {
-        await transport.close();
+        await withTimeout(transport.close(), 2000, "MCP transport close timed out");
       } catch {
         // Ignore
       }
@@ -200,7 +200,9 @@ export class McpPluginHost {
 
   listPlugins(enabledOverrides: Record<string, boolean> = {}): PluginStatus[] {
     return this.manifest.plugins.map((entry) => {
-      const enabled = enabledOverrides[entry.id] ?? entry.enabled;
+      const enabled = Object.hasOwn(enabledOverrides, entry.id)
+        ? enabledOverrides[entry.id]
+        : entry.enabled;
       const connectedMcp = this.servers.get(entry.id);
       const tools =
         entry.kind === "mcp-stdio"
@@ -264,13 +266,14 @@ export class McpPluginHost {
     if ((result as { isError?: boolean }).isError) {
       throw new Error(text || `MCP tool "${toolName}" returned an error.`);
     }
-    return text || JSON.stringify(result);
+    const rawOut = text || JSON.stringify(result);
+    return rawOut.length > 32_768 ? rawOut.slice(0, 32_768) + "… [truncated]" : rawOut;
   }
 
   private async closeActiveServers(): Promise<void> {
     const closeOps: Promise<void>[] = [];
     for (const srv of this.servers.values()) {
-      closeOps.push(srv.transport.close().catch(() => {}));
+      closeOps.push(withTimeout(srv.transport.close(), 2000, "close timeout").catch(() => {}));
     }
     this.servers.clear();
     await Promise.all(closeOps);
@@ -313,6 +316,7 @@ function resolveAppRoot(): string | null {
 function withTimeout<T>(promise: Promise<T>, ms: number, msg: string): Promise<T> {
   return new Promise<T>((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => rejectPromise(new Error(msg)), ms);
+    timer.unref?.();
     promise.then(
       (val) => {
         clearTimeout(timer);

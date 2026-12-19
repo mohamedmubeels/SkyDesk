@@ -5,6 +5,8 @@ export type ProviderId =
   | "ollama"
   | "offline";
 
+export type VoiceMode = "shortcut" | "wake";
+
 export type BarMode =
   | "idle"
   | "listening"
@@ -13,6 +15,14 @@ export type BarMode =
   | "paused"
   | "done"
   | "error";
+
+export interface ConversationEntry {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  timestamp: number;
+  provider?: ProviderId;
+}
 
 export type DesktopAction =
   | { type: "move"; x: number; y: number; label?: string }
@@ -73,15 +83,22 @@ export interface PluginStatus {
 export interface AppSettings {
   provider: ProviderId;
   model: string;
+  providerModels: Partial<Record<ProviderId, string>>;
   ollamaUrl: string;
   ollamaModel: string;
   hotkey: string;
+  assistantName: string;
+  voiceMode: VoiceMode;
+  alwaysOnMic: boolean;
+  wakeWordEnabled: boolean;
+  wakeWord: string;
   teachMode: boolean;
   voiceResponses: boolean;
   enabledPlugins: Record<string, boolean>;
   hasGeminiKey?: boolean;
   hasOpenaiKey?: boolean;
   hasOpenrouterKey?: boolean;
+  hotkeyError?: string;
 }
 
 export interface BarStatusPayload {
@@ -90,7 +107,9 @@ export interface BarStatusPayload {
   reply: string;
   statusText: string;
   micActive: boolean;
+  wakeListening?: boolean;
   screenSharing: boolean;
+  assistantName?: string;
   approval: ApprovalRequest | null;
 }
 

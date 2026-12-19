@@ -21,7 +21,6 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@modelcontextprotocol/server-filesystem": "^2.4.3",
     "@tesseract.js-data/eng": "^1.0.0",
-    "electron-updater": "^6.8.11",
     "koffi": "^3.5.1",
     "lucide-react": "^1.94.0",
     "openai": "^7.77.0",

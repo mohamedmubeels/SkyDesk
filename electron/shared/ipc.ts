@@ -1,12 +1,14 @@
 import type {
   AppSettings,
   BarStatusPayload,
+  ConversationEntry,
   OverlayEvent,
   PluginStatus,
 } from "./types";
 
 export const IPC_CHANNELS = {
   BAR_STATUS: "skydesk:bar-status",
+  BAR_STATUS_GET: "skydesk:bar-status-get",
   BAR_RESIZE: "skydesk:bar-resize",
   BAR_COMMAND: "skydesk:bar-command",
   BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
@@ -16,6 +18,11 @@ export const IPC_CHANNELS = {
   BAR_AUDIO_OUTPUT: "skydesk:bar-audio-output",
   BAR_SCREEN_FRAME: "skydesk:bar-screen-frame",
   BAR_REQUEST_FRAME: "skydesk:bar-request-frame",
+  HOTKEY_SUSPEND: "skydesk:hotkey-suspend",
+  HOTKEY_RESUME: "skydesk:hotkey-resume",
+  HISTORY_GET: "skydesk:history-get",
+  HISTORY_CLEAR: "skydesk:history-clear",
+  HISTORY_UPDATE: "skydesk:history-update",
   SETTINGS_GET: "skydesk:settings-get",
   SETTINGS_SAVE: "skydesk:settings-save",
   KEY_SET: "skydesk:key-set",
@@ -26,8 +33,10 @@ export const IPC_CHANNELS = {
 
 export interface SkyDeskBarApi {
   onStatus(cb: (payload: BarStatusPayload) => void): () => void;
+  getStatus(): Promise<BarStatusPayload>;
   onAudioOutput(cb: (pcmBase64: string) => void): () => void;
   onRequestFrame(cb: () => void): () => void;
+  onHistoryUpdate(cb: (entries: ConversationEntry[]) => void): () => void;
   resizeBar(width: number, height: number): void;
   sendTextCommand(text: string): Promise<void>;
   toggleMic(active?: boolean, errorReason?: string): Promise<void>;
@@ -35,6 +44,10 @@ export interface SkyDeskBarApi {
   respondApproval(id: string, allow: boolean): Promise<void>;
   sendAudioChunk(pcm16Base64: string): void;
   sendScreenFrame(jpegDataUrl: string): void;
+  suspendHotkey(): Promise<void>;
+  resumeHotkey(): Promise<void>;
+  getHistory(): Promise<ConversationEntry[]>;
+  clearHistory(): Promise<ConversationEntry[]>;
   getSettings(): Promise<AppSettings>;
   saveSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
   setApiKey(provider: "gemini" | "openai" | "openrouter", key: string): Promise<AppSettings>;

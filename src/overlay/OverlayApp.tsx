@@ -512,8 +512,8 @@ export function OverlayApp() {
           viewport.height,
         )
       : normToViewport(cursor.normX, cursor.normY, viewport.width, viewport.height);
-  const flipTagX = cursorPt.x > viewport.width - 210;
-  const flipTagY = cursorPt.y > viewport.height - 76;
+  const flipTagX = cursorPt.x > viewport.width - 280;
+  const flipTagY = cursorPt.y > viewport.height - 82;
 
   return (
     <main className="overlay-root" aria-hidden="true">
@@ -567,42 +567,45 @@ export function OverlayApp() {
         hidden={!cursor.visible}
         style={{ transform: `translate3d(${cursorPt.x}px, ${cursorPt.y}px, 0)` }}
       >
+        <span className="agent-cursor-reticle" aria-hidden="true" />
         <svg
           className="agent-cursor-arrow"
-          viewBox="0 0 32 40"
-          width="32"
-          height="40"
+          viewBox="0 0 30 38"
+          width="30"
+          height="38"
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id={cursorGradId} x1="0%" y1="0%" x2="80%" y2="100%">
-              <stop offset="0%" stopColor="#94e7ff" />
-              <stop offset="55%" stopColor="#66d7ff" />
-              <stop offset="100%" stopColor="#2c92ff" />
+            <linearGradient id={cursorGradId} x1="0%" y1="0%" x2="88%" y2="100%">
+              <stop offset="0%" stopColor="#d4f6ff" />
+              <stop offset="40%" stopColor="#66d7ff" />
+              <stop offset="100%" stopColor="#1d6ef2" />
             </linearGradient>
           </defs>
           <path
-            d="M2 2 L2 31.5 L9.4 24.2 L15.3 37.6 L20.8 35.2 L14.8 22.4 L25 22.4 Z"
+            d="M1 1 L1 29.5 L8.6 22.4 L14.2 35.4 L19.2 33.2 L13.6 20.6 L23.5 20.6 Z"
             fill={`url(#${cursorGradId})`}
-            stroke="#0a2350"
-            strokeWidth="2.4"
+            stroke="#081b3e"
+            strokeWidth="2.1"
             strokeLinejoin="round"
             strokeLinecap="round"
+            style={{ paintOrder: "stroke fill" }}
           />
           <path
-            d="M5.4 7.4 L5.4 26"
+            d="M3.6 5.4 L3.6 23.6"
             fill="none"
             stroke="#ffffff"
             strokeWidth="1.2"
             strokeLinecap="round"
-            opacity="0.65"
+            opacity="0.82"
           />
         </svg>
         <span
           className={`agent-cursor-tag${cursor.label ? " is-visible" : ""}${flipTagX ? " is-flip-x" : ""}${flipTagY ? " is-flip-y" : ""}`}
           dir="auto"
         >
-          {cursor.label}
+          <span className="agent-cursor-tag-dot" aria-hidden="true" />
+          <span className="agent-cursor-tag-text">{cursor.label}</span>
         </span>
       </div>
     </main>

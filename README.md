@@ -1,68 +1,79 @@
 # SkyDesk
 
-**SkyDesk** (`skydesk-win`) is a standalone, voice-and-vision desktop assistant for **Windows x64** featuring a floating dark-glass command bar, a click-through transparent virtual cursor and Teach-Mode vector overlay, native Win32 automation with human takeover detection, offline UI grounding, deterministic safety confirmation gates, and a modular Model Context Protocol (MCP) plugin host.
+**SkyDesk** (`skydesk-win`) is a standalone, open-source voice-and-vision desktop assistant for **Windows x64**. Speak naturally or type a command from a floating frosted-glass bar, watch a smooth sculpted virtual pointer guide and operate real Windows apps over a **change-driven live screen feed**, and keep full control with deterministic safety confirmations, Windows DPAPI key encryption, and modular Model Context Protocol (MCP) plugins.
+
+> **App Identity & Custom Wake Name:** The application remains **SkyDesk**, while **Settings → General → Call / Wake Name** lets you set any call name you like (default: `SkyDesk`, so you can say `"Hi SkyDesk, ..."` or rename it to `"Nova"`, `"Jarvis"`, etc.) — or leave always-on mic off and use your own custom global shortcut.
 
 ---
 
-## Architecture Overview
+## Why Choose SkyDesk?
 
-SkyDesk separates native Windows control, sandboxed Electron UI surfaces, and safety policy enforcement:
+| Capability | SkyDesk (Windows, Open Source) | Closed macOS-only Assistants | Basic Screenshot-Loop Agents |
+|---|---|---|---|
+| **Platform** | Native **Windows x64** `.exe` installer | Often macOS-only or closed-source | Scripts / terminal / browser-only |
+| **Screen Vision Pipeline** | **Change-driven live video feed** (48×27 grayscale diff detector + instant post-action refresh) | Closed live feed | Slow fixed-interval full-screen polling |
+| **Capture Cleanliness** | Windows `setContentProtection(true)` excludes bar & overlay with zero flicker | OS-native | Floating UI often blocks screenshots |
+| **UI Grounding Accuracy** | Dual **Windows UIAutomation + offline Tesseract WASM OCR** exact-pixel binding | Proprietary | Vision coordinates only (frequent misses) |
+| **Provider Freedom** | **Gemini Live** (default), **OpenAI Realtime**, **OpenRouter**, **Ollama (local)**, **Offline** | Single vendor lock-in | Usually single hardcoded API |
+| **Activation & Privacy** | **Shortcut Only** (zero background streaming, customizable hotkey) *or* opt-in **Always-On Wake** | Always-on / cloud-only | Manual CLI |
+| **Safety & Secrets** | DPAPI-encrypted vault, password-field guard, destructive-command & chord blocks, human takeover pause, `Esc Esc` kill switch | Closed policy | Minimal or none |
+| **License & Extensibility** | **MIT License** + modular **MCP** plugin host | Proprietary | Varies |
 
+---
+
+## How It Works (Architecture)
+
+SkyDesk separates sandboxed Electron UI surfaces, native Windows automation, live multimodal AI streaming, and deterministic safety enforcement so actions stay **fast, smooth, and safe**:
+
+```mermaid
+flowchart TD
+    U["User (Voice / Text / Custom Hotkey / Wake Name)"] --> B["Floating Frosted-Glass Bar (React + Vite, sandboxed)"]
+    B -->|"48×27 diff check + 16 kHz AudioWorklet"| M["Electron Main Process (window-manager + IPC guards)"]
+    M --> L["Live Agent Controller (live-agent.ts)"]
+    L -->|"Fast WebSocket"| P["Gemini Live (default) / OpenAI Realtime"]
+    L -->|"Vision + Tool Loop"| H["OpenRouter / Ollama Local / Offline"]
+    L --> E["Action Executor + Safety Policy (policy.ts)"]
+    E -->|"Pass"| G["Dual Grounding: .NET UIA Daemon + Offline WASM OCR"]
+    E -->|"Password / Destructive / Write"| A["Human Approval Gate (Cancel auto-focused)"]
+    G --> W["Win32 Koffi Driver (SendInput + minimum-jerk glide)"]
+    E --> MCP["MCP Plugin Host (@modelcontextprotocol/sdk)"]
+    W --> T["Hardware Takeover Guard (Mouse / Key / Esc Esc)"]
+    W --> O["Click-Through Overlay (Cursor, Dual-Contrast Halo, Badges)"]
 ```
-Voice / Text Input (Bar Window: dark-glass UI + AudioWorklet + Canvas waveform)
-        │
-        ▼
-Deterministic Safety Policy (electron/core/policy.ts)
-  ├── Credential guard (protects password inputs via UIA IsPassword)
-  ├── Destructive shell & dangerous chord blocklist + split-typing guard
-  └── Human-in-the-loop approval drawer (Cancel auto-focused modal alertdialog)
-        │
-        ▼
-Dual UI Grounding & Windows Control (electron/core/*)
-  ├── Win32 Koffi Driver (user32.dll SendInput + minimum-jerk cursor glide)
-  ├── Physical mouse/keyboard human-takeover guard (input-guard.ts)
-  ├── Persistent Per-Monitor DPI-Aware v2 .NET UIAutomationClient daemon
-  ├── Offline Tesseract WASM OCR (tesseract-wasm + @tesseract.js-data/eng)
-  ├── MCP Host (@modelcontextprotocol/sdk + server-filesystem)
-  └── Windows DPAPI-encrypted secret vault (key-vault.ts)
-        │
-        ▼
-Full-Screen Click-Through Overlay (Overlay Window: AI cursor, ripples, badges, boxes)
+
+### Why It Feels Smooth & Responsive
+1. **Change-Driven Live Video Feed (no sluggish 2.6 s polling):** While a live call is active, a tiny `48×27` grayscale diff detector ticks every `260 ms` in the renderer. The instant anything changes on screen (scrolling, typing, opening a window, clicking a button), SkyDesk pushes a crisp `1024 px` JPEG frame (`0.72` quality) within `~380 ms`; when the screen is idle, redundant uploads pause (with a `3.5 s` heartbeat) to keep bandwidth and time-to-first-token low.
+2. **Instant Post-Action Refresh:** After every click, drag, type, or launch, the agent requests a **fresh frame** (`forceFresh: true`, bypassing frame cache) so follow-up steps react to what just happened instead of a stale screenshot.
+3. **Snappy Voice Turn-Taking & Lightweight Context:**
+   - **Gemini Live (`gemini-3.8-live`)**: configured with `START_SENSITIVITY_HIGH`, `END_SENSITIVITY_HIGH`, `prefixPaddingMs: 120`, and `silenceDurationMs: 360` (plus `ThinkingLevel.MINIMAL` on extended-thinking models) and session resumption across `goAway`.
+   - **OpenAI Realtime (`gpt-realtime-2.1`)**: configured with `server_vad` (`silence_duration_ms: 280`, `prefix_padding_ms: 180`) and **rolling 2-frame `input_image` eviction** (`conversation.item.delete`) so long sessions never bloat context or slow down responses.
+4. **Fluid Human-Like Pointer Motion:** `win32-driver.ts` drives `user32.dll` `SendInput` with Per-Monitor DPI awareness and a quintic **minimum-jerk** trajectory curve (`glideTo`), paired with a hardware-accelerated click-through overlay arrow whose painted tip sits at `(0, 0)` and emits dual-contrast click halos visible on both dark and pure-white apps.
+5. **Instant Local Fast-Path:** Common actions (`open calculator`, `scroll down`, `show numbers`, `highlight center`, `clear`, `Esc Esc`) execute locally in milliseconds without waiting on a cloud round-trip.
+
+*Honest latency note:* SkyDesk removes every avoidable local delay inside the app; total end-to-end voice reply time still depends on your network connection and the cloud provider's API response speed (or local GPU speed for Ollama).
+
+---
+
+## Download, Install & Run
+
+### Option 1 — Standalone Windows Installer (`SkyDesk-Setup-0.1.0-x64.exe`)
+A standalone NSIS setup installer is compiled locally via `npm run dist:win` to:
+```text
+release\SkyDesk-Setup-0.1.0-x64.exe
 ```
+*(Note: No separate Node.js or Python installation is required to run the packaged `.exe` — native `koffi`, `.NET UIAutomation` script, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are unpacked automatically inside `resources\app.asar.unpacked`.)*
 
----
+To install from a built/released installer:
+1. Run **`SkyDesk-Setup-0.1.0-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts).
+2. Launch **SkyDesk** — the compact frosted-glass command bar floats near the top center of your screen and a tray icon appears in the Windows notification area.
+3. Click the **Settings** gear icon (`Models` tab) to enter your API key (encrypted with Windows DPAPI) — or switch to **Ollama (Local)** / **Offline** for local use with zero cloud keys.
 
-## Project Structure
+### Option 2 — Build & Run From Source
+**Prerequisites:** Windows x64 and Node.js 20+ (verified on Node `v24.16.0`).
 
-- `electron/core/`
-  - `win32-driver.ts` — Native `koffi` bindings for `user32.dll` `SendInput`, smooth `minimumJerk` pointer trajectory, virtual-desktop bounds, and keyboard/scroll input.
-  - `win32-uia.ts` — Persistent Per-Monitor DPI-Aware v2 `.NET UIAutomationClient` PowerShell daemon (`snapshotActiveWindow`, `probeControlAtPoint`).
-  - `input-guard.ts` — Detects physical user clicks, key presses, and pointer drift to pause automation immediately on human takeover.
-  - `ocr.ts` — Offline `tesseract-wasm` + English model OCR locator with bright-text dark-UI isolation and automatic idle unloading.
-  - `policy.ts` — Deterministic pre-execution risk checks (`assessActionRisk`), zero-width character normalization, credential guard, and secret redaction.
-  - `key-vault.ts` — Settings persistence and Windows DPAPI secret encryption (`safeStorage`) with no plaintext secret fallback.
-  - `mcp-host.ts` — `@modelcontextprotocol/sdk` stdio client host with fail-closed tool approval policies and packaged `app.asar.unpacked` resolution.
-  - `windows-apps.ts` — Allowlisted Windows app and URI launcher (`calculator`, `notepad`, `settings`, etc.).
-- `electron/windows/` & `electron/main.ts`
-  - `window-manager.ts` — Manages the frameless floating glass bar, full-screen click-through transparent overlay, global hotkey registration, double-`Esc` emergency abort, DPI/display bounds syncing, and system tray controls.
-  - `preload.ts` — Context-isolated, sandbox-compatible IPC bridge (`skydeskBar`, `skydeskOverlay`).
-  - `main.ts` — Action executor, UIA/OCR target resolution, offline local command dispatcher, IPC validation, and lifecycle cleanup.
-- `src/bar/` & `src/overlay/`
-  - `BarApp.tsx`, `wave.ts`, `bar.css` — Floating dark-glass bar, 16 kHz `AudioWorklet` capture + mountain-ridge canvas waveform, accessible `alertdialog` confirmation gate, and Settings & Plugins drawer.
-  - `OverlayApp.tsx`, `overlay.css` — Hardware-accelerated virtual cursor, click halo ripples, numbered UI badges, and Teach-Mode callouts (`prefers-reduced-motion` aware).
-- `plugins/registry.json` — Declarative plugin manifest for native Windows capabilities and MCP stdio servers.
-
----
-
-## Development Setup
-
-### Prerequisites
-- Windows x64
-- Node.js 20+ (verified on Node `v24.16.0`)
-
-### Commands
-
-```bash
+```powershell
+git clone https://github.com/mohamedmubeels/SkyDesk.git
+cd SkyDesk
 npm install
 npm run typecheck
 npm run build
@@ -70,23 +81,82 @@ npm test
 npm start
 ```
 
-To build the standalone Windows NSIS installer (`SkyDesk-Setup-<version>-x64.exe` into `release/`):
+To package your own standalone Windows Setup `.exe` installer:
 
-```bash
+```powershell
 npm run dist:win
 ```
 
 ---
 
-## Build Roadmap Status
+## How to Use SkyDesk
 
-- **Phase 1 — Windows Native Driver & Safety Policy**: Complete & multi-agent audited (Win32 `SendInput` via `koffi`, `.NET UIAutomation` daemon with unfocused cross-window `ProbePoint` & focused password checks, offline `tesseract-wasm` OCR, DPAPI secret vault, deterministic safety policy, MCP filesystem host).
-- **Phase 2 — Floating Dark-Glass Bar & Click-Through Overlay**: Complete & verified in headless Electron (`WindowManager`, sandboxed per-window `preload`, React dark-glass bar + `AudioWorklet` capture, modal `alertdialog` confirmation gate, click-through cursor & Teach-Mode overlay).
-- **Phase 3 — Live Voice & Vision AI Streaming**: Complete (`electron/core/live-agent.ts` supporting **Gemini Live (`gemini-3.8-live`)** default, **OpenAI Realtime (`gpt-realtime-2.1`)**, **OpenRouter Live**, and **Ollama Local** vision/tool loops with dynamic `@modelcontextprotocol/server-filesystem` tools, safety approval gates, and `Esc Esc` / barge-in interruption handling; `29/29` automated unit/integration tests green).
-- **Phase 4 — End-to-End Packaging**: Complete (`electron-builder` NSIS packaging compiled standalone **`SkyDesk-Setup-0.1.0-x64.exe`** & `win-unpacked\SkyDesk.exe` with unpacked native/MCP/WASM runtime dependencies).
+### Tabbed Settings Drawer (`General` · `Models` · `Plugins` · `History`)
+Click the **gear icon** on the command bar to open the frosted-glass drawer:
+
+- **`General` Tab**
+  - **Call / Wake Name:** Set any call name (default: `SkyDesk`). Sanitized against prompt injection and control characters while keeping the app identity as SkyDesk.
+  - **Voice Activation:**
+    - **Shortcut Only *(default, private)*:** Microphone stays completely off until you click the mic or press your global shortcut — zero background audio streaming.
+    - **Always-On Wake:** Press mic once to arm standby and say `"Hi <your name>, ..."` hands-free. *(Transparency note: wake mode uses cloud transcript gating on Gemini Live / OpenAI Realtime, so room audio streams to your chosen provider while standby is armed. It does not run a local offline wake-word model.)*
+  - **Global Toggle Shortcut:** Displayed as beveled keycaps (default **`Ctrl` + `Space`**). Click **Record** to bind any modifier combo (e.g., `Ctrl+Alt+S`) or `F1`–`F24`, or click reset to restore `Ctrl+Space`. Bare printable keys and `Escape` (reserved for emergency stop) are rejected safely, and conflicting shortcuts preserve your previous binding.
+  - **Teach Mode & Voice Responses:** Toggle visual callouts/halos and 24 kHz spoken audio replies.
+- **`Models` Tab**
+  - Switch anytime between **Gemini Live** (`gemini-3.8-live` default, `gemini-3.8-live-extended-thinking`), **OpenAI Realtime** (`gpt-realtime-2.1`), **OpenRouter Live**, **Ollama (Local)** (custom loopback/HTTPS URL + vision model), and **Offline**.
+  - **DPAPI API Key Vault:** Save keys for Gemini, OpenAI, or OpenRouter encrypted locally via Windows DPAPI (`safeStorage`). Switching providers clears any unsaved key input to prevent accidentally saving a key under the wrong slot.
+- **`Plugins` Tab**
+  - Toggle built-in native modules (`win32-input`, `win32-uia`, `local-ocr`, `win-apps-launcher`) and the bundled stdio **`mcp-filesystem`** plugin. Write/destructive MCP tools require explicit user confirmation.
+- **`History` Tab**
+  - Review timestamped user prompts and assistant replies (with **Copy**, **Copy All**, and **Clear**), plus quick starter chips when empty. All entries are **secret-scrubbed before slicing/storage** and kept strictly separate from the security policy's internal action log.
+
+### Local Commands (Instant / Works Offline)
+Type or speak these anytime (even with no API key configured):
+- `open calculator` · `open notepad` · `open chrome` · `open settings`
+- `show numbers` (overlays numbered UIA badges on clickable controls) → then type `1`, `2`, etc.
+- `find <label>` · `highlight <label|center>` · `click <x, y>`
+- `scroll down` · `scroll up` · `type <text>` · `press <keys>`
+- `demo cursor` · `clear` · `help`
+
+### Emergency Controls
+- **Touch your mouse or press a key** during automation → instantly pauses (`Paused · …`).
+- **Press `Esc Esc` rapidly** (while active) or click **Stop** → immediately aborts audio, streaming turns, Win32 input, and overlays.
 
 ---
 
-## License & Attribution
+## Security & Privacy Summary
 
-Licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for open-source reference acknowledgments (`saadkamal/opensky` and `BOT-HARI-01/opendive`).
+- **DPAPI-Only Secret Storage:** API keys are encrypted via Windows DPAPI (`electron/core/key-vault.ts`). If DPAPI is unavailable or `skydesk-secrets.json` is corrupted/unreadable, SkyDesk refuses to overwrite existing keys or fall back to plaintext.
+- **Hardened Deterministic Policy (`electron/core/policy.ts`):**
+  - Blocks/prompts destructive shell commands (including obfuscation, aliases, LOLBins, split-typing, **and single-keystroke typing**).
+  - Blocks/prompts dangerous shortcuts via **subset matching** (catches superset chords like `alt+shift+f4` and `ctrl+shift+w`).
+  - Protects password/credential fields via UIAutomation `IsPassword` checks regardless of UI plugin toggles.
+  - Redacts Google, OpenAI, OpenRouter, Slack, AWS, GitHub, GitLab, HuggingFace, Stripe, JWT, `Bearer`/`Basic`, query secrets, and env/JSON credentials **before slicing** logs, UI replies, approval summaries, or history.
+- **Sandboxed Electron Architecture:** Strict `contextIsolation: true`, `sandbox: true`, per-window gated `preload.ts` bridges (`skydeskBar` / `skydeskOverlay`), tight CSP (`script-src 'self'`), and main-frame sender verification on every IPC channel.
+- **Non-Destructive Startup:** Temporary global-shortcut conflicts at launch warn the user without overwriting saved shortcut preferences on disk.
+
+---
+
+## Project Structure
+
+- `electron/core/` — `win32-driver.ts` (`koffi` `SendInput` + minimum-jerk glide), `win32-uia.ts` (persistent DPI-aware v2 `.NET UIAutomationClient` daemon), `input-guard.ts` (human takeover detection), `ocr.ts` (offline `tesseract-wasm` + English model), `policy.ts` (deterministic risk gates + `scrubSecrets`), `key-vault.ts` (DPAPI vault, settings, hotkey/name validation, scrubbed history), `mcp-host.ts` (`@modelcontextprotocol/sdk` host), `live-agent.ts` (Gemini Live / OpenAI Realtime / OpenRouter / Ollama / Offline + `matchWakePhrase`), `windows-apps.ts` (allowlisted launcher).
+- `electron/windows/` & `electron/main.ts` — `WindowManager` (`setContentProtection`, multi-monitor display matching, safe hotkey swapping, tray menu, overlay queue), `preload.ts`, `main.ts` (action executor, IPC mutex, local commands, lifecycle cleanup).
+- `src/bar/` & `src/overlay/` — Frosted-glass tabbed command bar (`BarApp.tsx`, `bar.css`, `wave.ts`, `lucide-react` icons, 48×27 live-feed diff detector) and click-through sculpted cursor/halo overlay (`OverlayApp.tsx`, `overlay.css`).
+- `plugins/registry.json` — Declarative native & MCP plugin manifest.
+- `test/` — `35` automated unit & Windows integration tests (`npm test`).
+
+---
+
+## Verification & Roadmap Status
+
+- **Phase 1 — Windows Native Driver & Safety Policy:** Complete & audited.
+- **Phase 2 — Floating Dark-Glass Bar & Click-Through Overlay:** Complete & screenshot-verified.
+- **Phase 3 — Live Voice & Vision AI Streaming (Gemini Live, OpenAI Realtime, OpenRouter, Ollama):** Complete & latency-tuned.
+- **Phase 4 — Windows Packaging & A-to-Z Hardening:** Complete (`35/35` unit & integration tests passing, `0` TypeScript errors, standalone `SkyDesk-Setup-0.1.0-x64.exe` packaging).
+
+---
+
+## License & Third-Party Attribution
+
+Licensed under the **[MIT License](LICENSE)** — free to use, modify, and distribute under the license terms.
+
+See **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** for open-source reference acknowledgments (`saadkamal/opensky` and `BOT-HARI-01/opendive`).

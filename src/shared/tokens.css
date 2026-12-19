@@ -8,13 +8,14 @@
   --color-text-3: rgba(201, 220, 248, 0.72);
   --color-on-light: #0a2350;
 
-  --color-surface-top: rgba(28, 46, 84, 0.94);
-  --color-surface-bottom: rgba(14, 24, 52, 0.96);
-  --color-surface-solid: #162547;
-  --color-well: rgba(4, 14, 38, 0.65);
+  --color-surface-top: rgba(24, 38, 72, 0.86);
+  --color-surface-bottom: rgba(11, 19, 44, 0.92);
+  --color-surface-solid: #121f3f;
+  --color-well: rgba(4, 12, 34, 0.62);
   --color-line: rgba(255, 255, 255, 0.14);
-  --color-fill: rgba(255, 255, 255, 0.11);
-  --color-fill-hover: rgba(255, 255, 255, 0.2);
+  --color-line-strong: rgba(255, 255, 255, 0.24);
+  --color-fill: rgba(255, 255, 255, 0.10);
+  --color-fill-hover: rgba(255, 255, 255, 0.19);
 
   --color-primary: #ffffff;
   --color-accent: #1d6ef2;
@@ -44,10 +45,25 @@
   --motion-move: 320ms;
 }
 
-@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+@media (prefers-reduced-transparency: reduce) {
   :root {
     --color-surface-top: var(--color-surface-solid);
     --color-surface-bottom: var(--color-surface-solid);
+    --color-well: #0b1630;
+    --color-fill: #24365c;
+    --color-fill-hover: #304575;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --color-surface-top: var(--color-surface-solid);
+    --color-surface-bottom: var(--color-surface-solid);
+    --color-well: #081229;
+    --color-line: rgba(255, 255, 255, 0.42);
+    --color-line-strong: rgba(255, 255, 255, 0.65);
+    --color-text-2: #edf4ff;
+    --color-text-3: rgba(230, 241, 255, 0.92);
   }
 }
 

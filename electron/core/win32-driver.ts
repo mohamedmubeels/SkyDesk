@@ -88,7 +88,7 @@ export interface Win32Driver {
       allowedMouseButtons?: readonly number[];
       onFrame?: (pt: Point) => void;
     },
-  ): Promise<void>;
+  ): Promise<Point>;
   click(pt: Point, button?: "left" | "right" | "middle", count?: number, signal?: AbortSignal): Promise<void>;
   drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void): Promise<void>;
   scroll(dy: number, dx?: number): void;
@@ -203,6 +203,9 @@ export function createWin32Driver(): Win32Driver {
   }
 
   function move(pt: Point): void {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      throw new Error("Pointer coordinates must be finite numbers.");
+    }
     ensureThreadDpi();
     const rx = Math.round(pt.x);
     const ry = Math.round(pt.y);
@@ -243,7 +246,10 @@ export function createWin32Driver(): Win32Driver {
       allowedMouseButtons?: readonly number[];
       onFrame?: (pt: Point) => void;
     } = {},
-  ): Promise<void> {
+  ): Promise<Point> {
+    if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+      throw new Error("Pointer target coordinates must be finite numbers.");
+    }
     const rx = Math.round(target.x);
     const ry = Math.round(target.y);
     assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
@@ -251,11 +257,12 @@ export function createWin32Driver(): Win32Driver {
     const dist = Math.hypot(rx - start.x, ry - start.y);
     if (dist < 2) {
       move({ x: rx, y: ry });
-      options.onFrame?.(cursorPos());
-      return;
+      const landed = cursorPos();
+      options.onFrame?.(landed);
+      return landed;
     }
-    const duration = options.durationMs ?? Math.min(320, Math.max(85, Math.round(dist * 0.24)));
-    const steps = Math.max(6, Math.min(24, Math.round(duration / 14)));
+    const duration = options.durationMs ?? Math.min(260, Math.max(65, Math.round(dist * 0.2)));
+    const steps = Math.max(6, Math.min(22, Math.round(duration / 12)));
     let expected = start;
 
     for (let i = 1; i <= steps; i += 1) {
@@ -269,11 +276,12 @@ export function createWin32Driver(): Win32Driver {
       expected = cursorPos();
       options.onFrame?.(expected);
       if (i < steps) {
-        await delay(Math.max(8, Math.round(duration / steps)), undefined, {
+        await delay(Math.max(7, Math.round(duration / steps)), undefined, {
           signal: options.signal,
         });
       }
     }
+    return expected;
   }
 
   function activeWindowInfo(): ActiveWindowInfo | null {
@@ -326,8 +334,8 @@ export function createWin32Driver(): Win32Driver {
     move,
     glideTo,
     async click(pt, button = "left", count = 1, signal) {
-      await glideTo(pt, { signal });
-      assertNoTakeover(cursorPos(), signal);
+      const landed = await glideTo(pt, { signal });
+      assertNoTakeover(landed, signal);
       const downFlag =
         button === "right"
           ? MOUSEEVENTF_RIGHTDOWN
@@ -345,24 +353,24 @@ export function createWin32Driver(): Win32Driver {
         try {
           sendMouseInput(downFlag);
           isDown = true;
-          await delay(24, undefined, { signal });
+          await delay(20, undefined, { signal });
         } finally {
           if (isDown) sendMouseInput(upFlag);
         }
-        if (i < count - 1) await delay(70, undefined, { signal });
+        if (i < count - 1) await delay(60, undefined, { signal });
       }
     },
     async drag(from, to, signal, onFrame) {
-      await glideTo(from, { signal, onFrame });
-      assertNoTakeover(cursorPos(), signal);
+      const landed = await glideTo(from, { signal, onFrame });
+      assertNoTakeover(landed, signal);
       let isDown = false;
       try {
         sendMouseInput(MOUSEEVENTF_LEFTDOWN);
         isDown = true;
-        await delay(40, undefined, { signal });
+        await delay(35, undefined, { signal });
         await glideTo(to, {
-          from: cursorPos(),
-          durationMs: 360,
+          from: landed,
+          durationMs: 300,
           signal,
           allowedMouseButtons: [1],
           onFrame,
@@ -372,16 +380,17 @@ export function createWin32Driver(): Win32Driver {
       }
     },
     scroll(dy: number, dx = 0) {
-      if (dy !== 0) {
-        sendMouseInput(MOUSEEVENTF_WHEEL, 0, 0, -Math.round(dy) * 120);
+      if (Number.isFinite(dy) && dy !== 0) {
+        const clampedY = Math.max(-100, Math.min(100, Math.round(dy)));
+        sendMouseInput(MOUSEEVENTF_WHEEL, 0, 0, -clampedY * 120);
       }
-      if (dx !== 0) {
-        sendMouseInput(MOUSEEVENTF_HWHEEL, 0, 0, Math.round(dx) * 120);
+      if (Number.isFinite(dx) && dx !== 0) {
+        const clampedX = Math.max(-100, Math.min(100, Math.round(dx)));
+        sendMouseInput(MOUSEEVENTF_HWHEEL, 0, 0, clampedX * 120);
       }
     },
     async typeText(text: string, signal?: AbortSignal) {
       const targetWin = BigInt(getForegroundWindow());
-      // Transmit newlines as Enter keystrokes and UTF-16 code units via Unicode events.
       for (let i = 0; i < text.length; i += 1) {
         assertNoTakeover(undefined, signal);
         if (BigInt(getForegroundWindow()) !== targetWin) {
@@ -389,17 +398,35 @@ export function createWin32Driver(): Win32Driver {
         }
         const ch = text[i];
         if (ch === "\r" || ch === "\n") {
-          if (ch === "\r" && text[i + 1] === "\n") {
-            i += 1;
-          }
+          if (ch === "\r" && text[i + 1] === "\n") i += 1;
           sendKeyEvent(0x0d, true, false);
-          sendKeyEvent(0x0d, false, false);
+          try {
+            // noop
+          } finally {
+            sendKeyEvent(0x0d, false, false);
+          }
+        } else if (ch === "\t") {
+          sendKeyEvent(0x09, true, false);
+          try {
+            // noop
+          } finally {
+            sendKeyEvent(0x09, false, false);
+          }
         } else {
           const code = text.charCodeAt(i);
+          const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && i + 1 < text.length;
           sendKeyEvent(code, true, true);
           sendKeyEvent(code, false, true);
+          if (isHighSurrogate) {
+            const low = text.charCodeAt(i + 1);
+            if (low >= 0xdc00 && low <= 0xdfff) {
+              i += 1;
+              sendKeyEvent(low, true, true);
+              sendKeyEvent(low, false, true);
+            }
+          }
         }
-        await delay(10, undefined, { signal });
+        await delay(6, undefined, { signal });
       }
     },
     pressChord(chord: string) {
@@ -408,7 +435,7 @@ export function createWin32Driver(): Win32Driver {
         throw new Error(`Unsupported key chord: ${chord}`);
       }
       const codes = parts.map((part) => {
-        const vk = KEY_CODES[part];
+        const vk = Object.hasOwn(KEY_CODES, part) ? KEY_CODES[part] : 0;
         if (!vk) throw new Error(`Unsupported key in chord: ${part}`);
         return vk;
       });

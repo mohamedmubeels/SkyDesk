@@ -21,9 +21,21 @@ function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
   return {
     provider: "gemini-live",
     model: "gemini-3.8-live",
+    providerModels: {
+      "gemini-live": "gemini-3.8-live",
+      "openai-realtime": "gpt-realtime-2.1",
+      "openrouter-live": "google/gemini-2.5-flash",
+      ollama: "qwen2.5vl",
+      offline: "offline",
+    },
     ollamaUrl: "http://127.0.0.1:11434",
     ollamaModel: "qwen2.5vl",
     hotkey: "CommandOrControl+Space",
+    assistantName: "SkyDesk",
+    voiceMode: "shortcut",
+    alwaysOnMic: false,
+    wakeWordEnabled: false,
+    wakeWord: "SkyDesk",
     teachMode: true,
     voiceResponses: true,
     enabledPlugins: {

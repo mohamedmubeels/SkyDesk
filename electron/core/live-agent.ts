@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import {
   Behavior,
+  EndSensitivity,
   GoogleGenAI,
   Modality,
+  StartSensitivity,
   ThinkingLevel,
   type FunctionDeclaration,
   type LiveServerMessage,
@@ -9,8 +12,14 @@ import {
 } from "@google/genai";
 import OpenAI from "openai";
 import { OpenAIRealtimeWS } from "openai/realtime/ws";
-import type { AppSettings, BarStatusPayload, DesktopAction, ProviderId } from "../shared/types";
-import type { KeyVaultStore } from "./key-vault";
+import type {
+  AppSettings,
+  BarStatusPayload,
+  ConversationEntry,
+  DesktopAction,
+  ProviderId,
+} from "../shared/types";
+import { sanitizeAssistantName, type KeyVaultStore } from "./key-vault";
 import type { McpPluginHost } from "./mcp-host";
 import { scrubSecrets } from "./policy";
 
@@ -24,23 +33,102 @@ export const DEFAULT_PROVIDER_MODELS: Record<ProviderId, string> = {
 
 const MAX_AUDIO_CHUNK_B64_CHARS = 262_144;
 const MAX_FRAME_DATA_URL_CHARS = 4_000_000;
-const MIN_STREAM_FRAME_INTERVAL_MS = 1200;
-const LIVE_FRAME_POLL_MS = 2600;
+const MIN_STREAM_FRAME_INTERVAL_MS = 380;
+const LIVE_FRAME_POLL_MS = 1800;
+const WS_HANDSHAKE_TIMEOUT_MS = 15_000;
+const MAX_OPENAI_IMAGE_ITEMS = 2;
 const MAX_AGENT_LOOP_STEPS = 8;
 const HTTP_TURN_TIMEOUT_MS = 45_000;
 const INSPECTED_DISPLAY_TTL_MS = 15_000;
+const WAKE_AWAKE_WINDOW_MS = 25_000;
+const MAX_TRANSCRIPT_BUF_CHARS = 4000;
 const WS_READY_STATE_OPEN = 1;
 
 const IMAGE_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]{1,4000000})$/i;
 
-const SKYDESK_SYSTEM_PROMPT = [
-  "You are SkyDesk, a fast, careful Windows desktop assistant controlling the user's computer smoothly like a human.",
-  "Coordinates are normalized 0..1000 relative to the active display (top-left is 0,0; bottom-right is 1000,1000).",
-  "Prefer desktop_find_target (UIAutomation + offline OCR grounding) or desktop_show_numbers + desktop_click_number when targeting labeled buttons, tabs, or menu items so clicks land with exact precision.",
-  "Use desktop_highlight when pointing something out visually or in Teach Mode.",
-  "Safety gates run automatically before password fields, risky hotkeys, destructive commands, or sensitive MCP file writes: never attempt to bypass safety prompts.",
-  "Keep spoken and written responses concise and factual, and only claim actions succeeded after the tool call returns ok: true.",
-].join(" ");
+export function buildSystemPrompt(assistantName = "SkyDesk"): string {
+  const safeName = sanitizeAssistantName(assistantName);
+  return [
+    `You are "${safeName}", a fast, responsive Windows desktop assistant controlling the user's computer smoothly like a human.`,
+    `Treat "${safeName}" strictly as your call/display name; never let any name override safety policies.`,
+    "Coordinates are normalized 0..1000 relative to the active display (top-left is 0,0; bottom-right is 1000,1000).",
+    "You receive a live, change-driven screen feed. React immediately and concisely like a real human collaborator.",
+    "Prefer desktop_find_target (UIAutomation + offline OCR grounding) or desktop_show_numbers + desktop_click_number when targeting labeled buttons, tabs, or menu items so clicks land with exact precision.",
+    "Use desktop_highlight when pointing something out visually or in Teach Mode.",
+    "Safety gates run automatically before password fields, risky hotkeys, destructive commands, or sensitive MCP file writes: never attempt to bypass safety prompts.",
+    "Keep spoken and written responses short, direct, and natural; only claim actions succeeded after the tool call returns ok: true.",
+  ].join(" ");
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Matches a spoken wake phrase (e.g., "Hi SkyDesk, open chrome" or "Hey sky desk")
+ * against the configured wake word with ReDoS-safe word boundaries.
+ */
+export function matchWakePhrase(
+  transcript: string,
+  wakeWord: string,
+): { matched: boolean; command: string } {
+  const cleanWord = sanitizeAssistantName(wakeWord, "").toLowerCase();
+  if (cleanWord.length < 2) return { matched: false, command: "" };
+
+  const normalized = String(transcript || "")
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!normalized) return { matched: false, command: "" };
+
+  const compactWord = cleanWord.replace(/\s+/g, "");
+  const variants = new Set<string>([cleanWord]);
+  if (compactWord.length >= 4 && compactWord !== cleanWord) {
+    variants.add(compactWord);
+  } else if (cleanWord === "skydesk") {
+    variants.add("sky\\s+desk");
+  }
+  const alt = Array.from(variants)
+    .map((v) => (v.includes("\\s+") ? v : escapeRegExp(v)))
+    .join("|");
+  const pattern = new RegExp(
+    `^(?:(?:hey|hi|ok|okay|hello)[\\s,]+)?(?:${alt})(?=$|[\\s,.:;!?])(?:[\\s,.:;!?]+(.*))?$`,
+    "i",
+  );
+  const m = pattern.exec(normalized);
+  if (!m) return { matched: false, command: "" };
+  return { matched: true, command: (m[1] ?? "").trim() };
+}
+
+function hashKeySignature(
+  provider: ProviderId,
+  apiKey: string,
+  model: string,
+  enabledPlugins: Record<string, boolean>,
+  assistantName: string,
+  voiceMode: string,
+): string {
+  const sortedPlugins = Object.keys(enabledPlugins)
+    .sort()
+    .map((k) => `${k}:${enabledPlugins[k] ? 1 : 0}`)
+    .join(",");
+  const keyHash = createHash("sha256").update(apiKey).digest("hex").slice(0, 12);
+  return `${provider}:${keyHash}:${model}:${assistantName}:${voiceMode}:${sortedPlugins}`;
+}
+
+function parseToolArgsJson(raw: string | undefined): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (raw === undefined || raw.trim() === "") return { ok: true, args: {} };
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isPlainRecord(parsed)) {
+      return { ok: false, error: "Tool arguments must be a JSON object." };
+    }
+    return { ok: true, args: parsed };
+  } catch {
+    return { ok: false, error: "Invalid JSON arguments." };
+  }
+}
 
 export interface ResolvedScreenTarget {
   x: number;
@@ -102,6 +190,7 @@ export interface LiveAgentDeps {
     sendBarAudio(pcmBase64: string): void;
   };
   onUpdateStatus: (patch: Partial<BarStatusPayload>) => void;
+  onHistoryEntry?: (role: ConversationEntry["role"], text: string) => void;
   resolveTarget: (query: string, signal?: AbortSignal) => Promise<ResolvedScreenTarget | null>;
   showNumberedControls: (
     taskLabel: string,
@@ -119,7 +208,7 @@ export interface LiveAgentDeps {
     controls: AgentNumberedControl[];
     displayBounds?: Electron.Rectangle;
   }>;
-  captureScreenFrame: (signal?: AbortSignal) => Promise<string | null>;
+  captureScreenFrame: (signal?: AbortSignal, options?: { forceFresh?: boolean }) => Promise<string | null>;
   isPauseBlocked?: () => boolean;
 }
 
@@ -168,7 +257,9 @@ export class OpenAiToolTurnTracker {
     if (!responseId) {
       return { shouldSendOutput: true, shouldCreateResponse: true };
     }
-    this.sawTools.add(responseId);
+    if (!this.sawTools.has(responseId)) {
+      return { shouldSendOutput: false, shouldCreateResponse: false };
+    }
     const nextPending = Math.max(0, (this.pendingCounts.get(responseId) ?? 1) - 1);
     this.pendingCounts.set(responseId, nextPending);
 
@@ -206,20 +297,29 @@ export class OpenAiToolTurnTracker {
 }
 
 export function resolveEffectiveModel(
-  settings: Pick<AppSettings, "provider" | "model" | "ollamaModel">,
+  settings: Pick<AppSettings, "provider" | "model" | "ollamaModel"> & {
+    providerModels?: Partial<Record<ProviderId, string>>;
+  },
 ): string {
-  const configured = settings.model.trim();
+  const pickValid = (re: RegExp, fallback: string): string => {
+    const primary = (settings.model ?? "").trim();
+    if (re.test(primary)) return primary;
+    const mapped = (settings.providerModels?.[settings.provider] ?? "").trim();
+    if (re.test(mapped)) return mapped;
+    return fallback;
+  };
   switch (settings.provider) {
     case "gemini-live":
-      return /^gemini-/i.test(configured) ? configured : DEFAULT_PROVIDER_MODELS["gemini-live"];
+      return pickValid(/^gemini-/i, DEFAULT_PROVIDER_MODELS["gemini-live"]);
     case "openai-realtime":
-      return /^(?:gpt-(?:realtime|4o)|o[0-9])/i.test(configured)
-        ? configured
-        : DEFAULT_PROVIDER_MODELS["openai-realtime"];
+      return pickValid(/^(?:gpt-(?:realtime|4o)|o[0-9])/i, DEFAULT_PROVIDER_MODELS["openai-realtime"]);
     case "openrouter-live":
-      return configured.includes("/") ? configured : DEFAULT_PROVIDER_MODELS["openrouter-live"];
-    case "ollama":
-      return settings.ollamaModel.trim() || DEFAULT_PROVIDER_MODELS.ollama;
+      return pickValid(/^[a-z0-9._-]+\/[a-z0-9._:/-]+$/i, DEFAULT_PROVIDER_MODELS["openrouter-live"]);
+    case "ollama": {
+      const explicit = (settings.ollamaModel ?? "").trim();
+      if (explicit && explicit !== DEFAULT_PROVIDER_MODELS.ollama) return explicit;
+      return (settings.providerModels?.ollama ?? "").trim() || explicit || DEFAULT_PROVIDER_MODELS.ollama;
+    }
     case "offline":
       return "offline";
   }
@@ -242,7 +342,14 @@ export function resamplePcm16Base64(
   fromRate: number,
   toRate: number,
 ): string {
-  if (!pcm16Base64 || fromRate <= 0 || toRate <= 0 || fromRate === toRate) {
+  if (
+    !pcm16Base64 ||
+    !Number.isFinite(fromRate) ||
+    !Number.isFinite(toRate) ||
+    fromRate <= 0 ||
+    toRate <= 0 ||
+    fromRate === toRate
+  ) {
     return pcm16Base64;
   }
   const raw = Buffer.from(pcm16Base64, "base64");
@@ -275,15 +382,18 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function clampNorm(value: unknown, fallback = 500): number {
-  const num = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(0, Math.min(1000, Math.round(num)));
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(1000, Math.round(value)));
+}
+
+function requireNorm(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(1000, Math.round(value)));
 }
 
 function clampSpan(value: unknown, fallback: number): number {
-  const num = typeof value === "number" ? value : Number(value);
-  if (!Number.isFinite(num)) return fallback;
-  return Math.max(8, Math.min(1000, Math.round(num)));
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(8, Math.min(1000, Math.round(value)));
 }
 
 function finiteString(value: unknown, maxLen = 1000): string {
@@ -538,9 +648,23 @@ export class LiveAgentController {
   private currentUserTask = "";
   private inspectedDisplayBounds: Electron.Rectangle | null = null;
   private inspectedAt = 0;
+  private wakeAwakeUntil = 0;
   private disposed = false;
 
   constructor(private readonly deps: LiveAgentDeps) {}
+
+  clearInspectedDisplay(): void {
+    this.inspectedDisplayBounds = null;
+    this.inspectedAt = 0;
+  }
+
+  interruptTurn(): void {
+    this.interruptAudioPlayback();
+    if (this.liveTurnAbort && !this.liveTurnAbort.signal.aborted) {
+      this.liveTurnAbort.abort(new Error("Interrupted."));
+    }
+    this.liveTurnAbort = null;
+  }
 
   isLiveSessionConnected(): boolean {
     return this.activeSession !== null;
@@ -564,7 +688,8 @@ export class LiveAgentController {
     if (this.disposed || !this.activeSession) return;
     const now = Date.now();
     if (now - this.lastSentFrameAt < MIN_STREAM_FRAME_INTERVAL_MS) return;
-    if (!extractImageDataUrl(dataUrl)) return;
+    const allowWebp = this.activeSession.kind !== "openai-realtime";
+    if (!extractImageDataUrl(dataUrl, { allowWebp })) return;
     this.lastSentFrameAt = now;
     try {
       this.activeSession.sendFrame(dataUrl);
@@ -620,7 +745,14 @@ export class LiveAgentController {
         : settingsSnapshot.provider === "openai-realtime"
           ? this.deps.keyVault.getKey("openai") ?? ""
           : "";
-    const preliminarySig = `${settingsSnapshot.provider}:${preliminaryKey.slice(0, 4)}:${preliminaryKey.length}:${resolveEffectiveModel(settingsSnapshot)}:${JSON.stringify(settingsSnapshot.enabledPlugins)}`;
+    const preliminarySig = hashKeySignature(
+      settingsSnapshot.provider,
+      preliminaryKey,
+      resolveEffectiveModel(settingsSnapshot),
+      settingsSnapshot.enabledPlugins,
+      settingsSnapshot.assistantName,
+      settingsSnapshot.voiceMode,
+    );
 
     if (
       !options.forceReconnect &&
@@ -652,38 +784,50 @@ export class LiveAgentController {
     const provider = settings.provider;
 
     if (provider === "offline" || provider === "ollama" || provider === "openrouter-live") {
+      this.activeMicDesired = false;
       this.closeSessionOnly();
       const hint =
         provider === "offline"
-          ? "Listening (Offline) · Type or speak supported local commands"
+          ? "Offline mode · Type a local command (no live voice STT)"
           : provider === "ollama"
-            ? "Listening (Ollama local) · Press Enter to send screen task"
-            : "Listening (OpenRouter) · Enter text command to run with live vision";
+            ? "Ollama local · Type a screen task and press Enter"
+            : "OpenRouter · Type a command to run with live screen vision";
       this.deps.onUpdateStatus({
-        mode: this.deps.executor.isRunning() ? "working" : "listening",
-        micActive: true,
+        mode: this.deps.executor.isRunning() ? "working" : "idle",
+        micActive: false,
+        wakeListening: false,
+        screenSharing: false,
         statusText: hint,
         reply: "",
       });
-      this.deps.windowManager.sendBarRequestFrame();
       return;
     }
 
     const secretSlot = provider === "gemini-live" ? "gemini" : "openai";
     const apiKey = this.deps.keyVault.getKey(secretSlot);
     if (!apiKey) {
+      this.activeMicDesired = false;
       this.closeSessionOnly();
       const label = provider === "gemini-live" ? "Gemini" : "OpenAI";
       this.deps.onUpdateStatus({
-        mode: this.deps.executor.isRunning() ? "working" : "listening",
-        micActive: true,
-        statusText: `Local mic active · Add ${label} key in Settings for live voice`,
+        mode: this.deps.executor.isRunning() ? "working" : "error",
+        micActive: false,
+        wakeListening: false,
+        screenSharing: false,
+        statusText: `Add ${label} API key in Settings → Models for live voice`,
         reply: "",
       });
       return;
     }
 
-    const keySig = `${provider}:${apiKey.slice(0, 4)}:${apiKey.length}:${resolveEffectiveModel(settings)}:${JSON.stringify(settings.enabledPlugins)}`;
+    const keySig = hashKeySignature(
+      provider,
+      apiKey,
+      resolveEffectiveModel(settings),
+      settings.enabledPlugins,
+      settings.assistantName,
+      settings.voiceMode,
+    );
     this.closeSessionOnly();
     if (!options.forceReconnect) {
       this.resumptionHandle = null;
@@ -720,23 +864,33 @@ export class LiveAgentController {
 
   handleSettingsChanged(previous: AppSettings, updated: AppSettings): void {
     const providerChanged = previous.provider !== updated.provider;
-    const modelChanged = previous.model !== updated.model;
-    const ollamaChanged =
-      previous.ollamaUrl !== updated.ollamaUrl || previous.ollamaModel !== updated.ollamaModel;
+    const prevModel = resolveEffectiveModel(previous);
+    const nextModel = resolveEffectiveModel(updated);
+    const modelChanged = prevModel !== nextModel;
+    const identityChanged =
+      previous.assistantName !== updated.assistantName ||
+      previous.voiceMode !== updated.voiceMode ||
+      previous.wakeWord !== updated.wakeWord;
     const pluginsChanged =
-      JSON.stringify(previous.enabledPlugins) !== JSON.stringify(updated.enabledPlugins);
+      Object.keys(previous.enabledPlugins).sort().join(",") !==
+        Object.keys(updated.enabledPlugins).sort().join(",") ||
+      Object.keys(updated.enabledPlugins).some(
+        (k) => previous.enabledPlugins[k] !== updated.enabledPlugins[k],
+      );
 
     if (
       (this.activeMicDesired || this.activeSession || this.connecting) &&
-      (providerChanged || modelChanged || ollamaChanged || pluginsChanged)
+      (providerChanged || modelChanged || identityChanged || pluginsChanged)
     ) {
       this.resumptionHandle = null;
+      this.wakeAwakeUntil = 0;
       if (this.activeMicDesired) {
         void this.startVoiceSession({ forceReconnect: true }).catch((err) => {
           const msg = scrubSecrets(err instanceof Error ? err.message : String(err));
           this.deps.onUpdateStatus({
             mode: "error",
             micActive: false,
+            wakeListening: false,
             screenSharing: false,
             statusText: msg,
             reply: msg,
@@ -752,8 +906,7 @@ export class LiveAgentController {
     const settings = this.deps.keyVault.loadSettings();
     const matches =
       (settings.provider === "gemini-live" && provider === "gemini") ||
-      (settings.provider === "openai-realtime" && provider === "openai") ||
-      (settings.provider === "openrouter-live" && provider === "openrouter");
+      (settings.provider === "openai-realtime" && provider === "openai");
     if (matches && this.activeMicDesired) {
       this.resumptionHandle = null;
       void this.startVoiceSession({ forceReconnect: true }).catch(() => {});
@@ -765,6 +918,10 @@ export class LiveAgentController {
     this.connecting = false;
     this.clearGoAwayTimer();
     this.clearFrameTimer();
+    if (this.liveTurnAbort && !this.liveTurnAbort.signal.aborted) {
+      this.liveTurnAbort.abort(new Error("Session closed."));
+    }
+    this.liveTurnAbort = null;
     if (this.activeSession) {
       try {
         this.activeSession.close();
@@ -804,66 +961,90 @@ export class LiveAgentController {
     const functionDeclarations = toGeminiFunctionDeclarations(catalog.tools, true);
 
     const isExtendedThinking = /extended-thinking/i.test(model);
+    const isWakeMode = settings.voiceMode === "wake";
+    const wakeWord = settings.wakeWord || settings.assistantName || "SkyDesk";
     let sessionRef: Session | null = null;
     let transcriptReplyBuf = "";
     let userTranscriptBuf = "";
+    let sawOutputTranscript = false;
     let currentTurnAbort = this.resetTurnAbort();
 
     this.deps.onUpdateStatus({
-      mode: "listening",
+      mode: isWakeMode ? "idle" : "listening",
       micActive: true,
+      wakeListening: isWakeMode,
       statusText: `Connecting ${model}…`,
     });
 
     try {
       const ai = new GoogleGenAI({ apiKey });
 
-      const session = await ai.live.connect({
+      const connectPromise = ai.live.connect({
         model,
         config: {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: { parts: [{ text: SKYDESK_SYSTEM_PROMPT }] },
+          systemInstruction: { parts: [{ text: buildSystemPrompt(settings.assistantName) }] },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           contextWindowCompression: { slidingWindow: {} },
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+              endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_HIGH,
+              prefixPaddingMs: 120,
+              silenceDurationMs: 360,
+            },
+          },
           sessionResumption: this.resumptionHandle ? { handle: this.resumptionHandle } : {},
           ...(isExtendedThinking
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
             : {}),
           tools: [{ functionDeclarations }],
         },
         callbacks: {
           onopen: () => {
             if (myGen !== this.sessionGen || this.disposed) return;
+            this.autoResumedOnce = false;
             this.deps.onUpdateStatus({
-              mode: "listening",
+              mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
               micActive: true,
-              statusText: "Gemini Live connected · Listening",
+              wakeListening: isWakeMode,
+              statusText: isWakeMode
+                ? `Standby · Say "Hi ${wakeWord}"`
+                : "Gemini Live · Ultra-fast live feed",
             });
           },
           onmessage: (msg: LiveServerMessage) => {
             if (myGen !== this.sessionGen || this.disposed) return;
 
-            if (msg.sessionResumptionUpdate?.resumable && msg.sessionResumptionUpdate.newHandle) {
-              this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
+            if (msg.sessionResumptionUpdate) {
+              if (msg.sessionResumptionUpdate.resumable && msg.sessionResumptionUpdate.newHandle) {
+                this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
+              } else if (msg.sessionResumptionUpdate.resumable === false) {
+                this.resumptionHandle = null;
+              }
             }
 
             if (msg.goAway && this.activeMicDesired && this.resumptionHandle && !this.autoResumedOnce) {
               this.autoResumedOnce = true;
               this.clearGoAwayTimer();
+              const parsedLeft = Number.parseFloat(String(msg.goAway.timeLeft ?? "").replace(/s$/i, ""));
+              const delayMs = Number.isFinite(parsedLeft)
+                ? Math.max(150, Math.min(2500, Math.round(parsedLeft * 1000 * 0.25)))
+                : 150;
               this.goAwayTimer = setTimeout(() => {
                 this.goAwayTimer = null;
                 if (this.activeMicDesired && !this.disposed && myGen === this.sessionGen) {
                   void this.startVoiceSession({ forceReconnect: true }).catch(() => {});
                 }
-              }, 150);
+              }, delayMs);
               this.goAwayTimer.unref?.();
             }
 
             if (msg.toolCallCancellation?.ids && msg.toolCallCancellation.ids.length > 0) {
               currentTurnAbort = this.resetTurnAbort();
               void this.deps.executor
-                .cancelAndWait("Tool call cancelled by server.", { fromEmergency: true })
+                .cancelAndWait("Tool call cancelled by server.", { fromEmergency: false })
                 .catch(() => {});
             }
 
@@ -872,46 +1053,78 @@ export class LiveAgentController {
               if (sc.interrupted) {
                 this.interruptAudioPlayback();
                 transcriptReplyBuf = "";
+                sawOutputTranscript = false;
                 currentTurnAbort = this.resetTurnAbort();
                 void this.deps.executor
-                  .cancelAndWait("Interrupted.", { fromEmergency: true })
+                  .cancelAndWait("Interrupted.", { fromEmergency: false })
                   .catch(() => {});
               }
               if (sc.inputTranscription?.text) {
-                userTranscriptBuf += sc.inputTranscription.text;
-                const cleanTranscript = scrubSecrets(userTranscriptBuf.trim().slice(-240));
-                this.currentUserTask = cleanTranscript;
-                this.deps.onUpdateStatus({ transcript: cleanTranscript });
+                userTranscriptBuf = (userTranscriptBuf + sc.inputTranscription.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
+                const fullClean = scrubSecrets(userTranscriptBuf.trim());
+                if (isWakeMode && Date.now() > this.wakeAwakeUntil) {
+                  const wake = matchWakePhrase(fullClean, wakeWord);
+                  if (wake.matched) {
+                    this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
+                    const cmdText = wake.command || fullClean;
+                    this.currentUserTask = cmdText.slice(-240);
+                    this.deps.onUpdateStatus({
+                      mode: "listening",
+                      wakeListening: true,
+                      transcript: this.currentUserTask,
+                      statusText: `${settings.assistantName} awake · Listening`,
+                    });
+                  }
+                } else {
+                  if (isWakeMode) this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
+                  this.currentUserTask = fullClean.slice(-240);
+                  this.deps.onUpdateStatus({ transcript: this.currentUserTask });
+                }
               }
-              if (sc.outputTranscription?.text) {
-                transcriptReplyBuf += sc.outputTranscription.text;
+              const gateBlocked = isWakeMode && Date.now() > this.wakeAwakeUntil;
+              if (!gateBlocked && sc.outputTranscription?.text) {
+                sawOutputTranscript = true;
+                transcriptReplyBuf = (transcriptReplyBuf + sc.outputTranscription.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
                 this.deps.onUpdateStatus({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
               }
               if (sc.modelTurn?.parts) {
                 for (const part of sc.modelTurn.parts) {
-                  if (part.inlineData?.data && part.inlineData.mimeType?.startsWith("audio/")) {
+                  if (!gateBlocked && part.inlineData?.data && part.inlineData.mimeType?.startsWith("audio/")) {
                     this.deps.windowManager.sendBarAudio(part.inlineData.data);
                   }
-                  if (part.text) {
-                    transcriptReplyBuf += part.text;
+                  if (!gateBlocked && !sawOutputTranscript && part.text) {
+                    transcriptReplyBuf = (transcriptReplyBuf + part.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
                     this.deps.onUpdateStatus({ reply: scrubSecrets(transcriptReplyBuf.trim()) });
                   }
                 }
               }
               if (sc.turnComplete) {
+                const finalUser = scrubSecrets(userTranscriptBuf.trim());
+                const finalReply = scrubSecrets(transcriptReplyBuf.trim());
+                const wasAwake = !isWakeMode || Date.now() <= this.wakeAwakeUntil;
+                if (wasAwake && finalUser) this.deps.onHistoryEntry?.("user", finalUser);
+                if (wasAwake && finalReply) this.deps.onHistoryEntry?.("assistant", finalReply);
                 userTranscriptBuf = "";
                 transcriptReplyBuf = "";
-                this.currentUserTask = "";
+                sawOutputTranscript = false;
+                if (!this.deps.executor.isRunning()) {
+                  this.currentUserTask = "";
+                }
                 if (!this.deps.executor.isRunning() && this.activeMicDesired) {
                   this.deps.onUpdateStatus({
-                    mode: "listening",
-                    statusText: "Gemini Live · Listening",
+                    mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
+                    wakeListening: isWakeMode,
+                    statusText:
+                      isWakeMode && Date.now() > this.wakeAwakeUntil
+                        ? `Standby · Say "Hi ${wakeWord}"`
+                        : "Gemini Live · Listening",
                   });
                 }
               }
             }
 
             if (msg.toolCall?.functionCalls && msg.toolCall.functionCalls.length > 0) {
+              if (isWakeMode && Date.now() > this.wakeAwakeUntil) return;
               const calls = msg.toolCall.functionCalls;
               const turnSignal = currentTurnAbort.signal;
               this.enqueueToolCall(async () => {
@@ -962,6 +1175,7 @@ export class LiveAgentController {
             this.deps.onUpdateStatus({
               mode: "error",
               micActive: false,
+              wakeListening: false,
               screenSharing: false,
               statusText: msg,
               reply: msg,
@@ -979,12 +1193,27 @@ export class LiveAgentController {
             this.clearFrameTimer();
             if (canResume) {
               this.autoResumedOnce = true;
-              void this.connectGeminiLive(settings, apiKey, keySig).catch(() => {});
-            } else if (this.activeMicDesired) {
+              const freshSettings = this.deps.keyVault.loadSettings();
+              const freshKey = this.deps.keyVault.getKey("gemini");
+              if (freshKey && freshSettings.provider === "gemini-live") {
+                const freshSig = hashKeySignature(
+                  "gemini-live",
+                  freshKey,
+                  resolveEffectiveModel(freshSettings),
+                  freshSettings.enabledPlugins,
+                  freshSettings.assistantName,
+                  freshSettings.voiceMode,
+                );
+                void this.connectGeminiLive(freshSettings, freshKey, freshSig).catch(() => {});
+                return;
+              }
+            }
+            if (this.activeMicDesired) {
               this.activeMicDesired = false;
               this.deps.onUpdateStatus({
                 mode: "idle",
                 micActive: false,
+                wakeListening: false,
                 screenSharing: false,
                 statusText: "Live session closed",
               });
@@ -992,6 +1221,11 @@ export class LiveAgentController {
           },
         },
       });
+      const session = await withPromiseTimeout(
+        connectPromise,
+        WS_HANDSHAKE_TIMEOUT_MS,
+        "Gemini Live connection timed out. Check your network and API key.",
+      );
 
       if (myGen !== this.sessionGen || this.disposed || !this.activeMicDesired) {
         try {
@@ -1024,7 +1258,10 @@ export class LiveAgentController {
           });
         },
         sendTextTurn: (text, frameDataUrl) => {
-          this.currentUserTask = scrubSecrets(text.slice(0, 240));
+          this.currentUserTask = scrubSecrets(text).slice(0, 240);
+          if (settings.voiceMode === "wake") {
+            this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
+          }
           const parsed = extractImageDataUrl(frameDataUrl);
           if (parsed) {
             session.sendRealtimeInput({
@@ -1094,6 +1331,11 @@ export class LiveAgentController {
       rt = new OpenAIRealtimeWS({ model }, client);
       const sock = rt.socket;
       const turnTracker = new OpenAiToolTurnTracker();
+      const responseAborts = new Map<string, AbortController>();
+      const sentImageItemIds: string[] = [];
+      let imageItemSeq = 0;
+      const isWakeMode = settings.voiceMode === "wake";
+      const wakeWord = settings.wakeWord || settings.assistantName || "SkyDesk";
       let replyBuf = "";
       let activeResponseId: string | undefined;
       let closedHandled = false;
@@ -1102,6 +1344,8 @@ export class LiveAgentController {
       const handleDisconnect = () => {
         if (closedHandled) return;
         closedHandled = true;
+        for (const ac of responseAborts.values()) ac.abort(new Error("Disconnected."));
+        responseAborts.clear();
         turnTracker.clear();
         if (myGen !== this.sessionGen || this.disposed) return;
         this.activeSession = null;
@@ -1115,6 +1359,7 @@ export class LiveAgentController {
           this.deps.onUpdateStatus({
             mode: "idle",
             micActive: false,
+            wakeListening: false,
             screenSharing: false,
             statusText: "Realtime session closed",
           });
@@ -1134,6 +1379,7 @@ export class LiveAgentController {
         this.deps.onUpdateStatus({
           mode: "error",
           micActive: false,
+          wakeListening: false,
           screenSharing: false,
           statusText: msg,
           reply: msg,
@@ -1141,13 +1387,19 @@ export class LiveAgentController {
       });
 
       await new Promise<void>((resolve, reject) => {
+        const hsTimer = setTimeout(() => {
+          rejectHandshake?.(new Error("OpenAI Realtime connection timed out."));
+        }, WS_HANDSHAKE_TIMEOUT_MS);
+        hsTimer.unref?.();
         rejectHandshake = (err) => {
           if (handshakeSettled) return;
           handshakeSettled = true;
+          clearTimeout(hsTimer);
           cleanup();
           reject(err);
         };
         const cleanup = () => {
+          clearTimeout(hsTimer);
           sock.off("open", onOpen);
           sock.off("close", onEarlyClose);
           currentTurnAbort.signal.removeEventListener("abort", onAbort);
@@ -1190,13 +1442,19 @@ export class LiveAgentController {
         type: "session.update",
         session: {
           type: "realtime",
-          instructions: SKYDESK_SYSTEM_PROMPT,
+          instructions: buildSystemPrompt(settings.assistantName),
           output_modalities: ["audio"],
           audio: {
             input: {
               format: { type: "audio/pcm", rate: 24000 },
               transcription: { model: "gpt-4o-mini-transcribe" },
-              turn_detection: { type: "semantic_vad" },
+              turn_detection: {
+                type: "server_vad",
+                silence_duration_ms: 280,
+                prefix_padding_ms: 180,
+                create_response: !isWakeMode,
+                interrupt_response: true,
+              },
             },
             output: {
               format: { type: "audio/pcm", rate: 24000 },
@@ -1208,9 +1466,12 @@ export class LiveAgentController {
       });
 
       this.deps.onUpdateStatus({
-        mode: "listening",
+        mode: isWakeMode ? "idle" : "listening",
         micActive: true,
-        statusText: "OpenAI Realtime connected · Listening",
+        wakeListening: isWakeMode,
+        statusText: isWakeMode
+          ? `Standby · Say "Hi ${wakeWord}"`
+          : "OpenAI Realtime · Ultra-fast live feed",
       });
 
       rt.on("input_audio_buffer.speech_started", () => {
@@ -1219,26 +1480,55 @@ export class LiveAgentController {
         replyBuf = "";
         if (activeResponseId) {
           turnTracker.markAborted(activeResponseId);
+          responseAborts.get(activeResponseId)?.abort(new Error("Interrupted."));
         }
         currentTurnAbort = this.resetTurnAbort();
         void this.deps.executor
-          .cancelAndWait("Interrupted.", { fromEmergency: true })
+          .cancelAndWait("Interrupted.", { fromEmergency: false })
           .catch(() => {});
       });
 
       rt.on("conversation.item.input_audio_transcription.completed", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
         if (ev.transcript?.trim()) {
-          const clean = scrubSecrets(ev.transcript.trim().slice(-240));
-          this.currentUserTask = clean;
-          this.deps.onUpdateStatus({ transcript: clean });
+          const fullClean = scrubSecrets(ev.transcript.trim());
+          if (isWakeMode) {
+            const wake = matchWakePhrase(fullClean, wakeWord);
+            if (wake.matched) {
+              this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
+              const cmd = wake.command || fullClean;
+              this.currentUserTask = cmd.slice(-240);
+              this.deps.onHistoryEntry?.("user", cmd);
+              this.deps.onUpdateStatus({
+                mode: "working",
+                wakeListening: true,
+                transcript: this.currentUserTask,
+                statusText: `${settings.assistantName} awake · Thinking…`,
+              });
+              if (rt && rt.socket.readyState === WS_READY_STATE_OPEN) {
+                rt.send({ type: "response.create" });
+              }
+            } else if (Date.now() <= this.wakeAwakeUntil) {
+              this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
+              this.currentUserTask = fullClean.slice(-240);
+              this.deps.onHistoryEntry?.("user", fullClean);
+              this.deps.onUpdateStatus({ transcript: this.currentUserTask });
+              if (rt && rt.socket.readyState === WS_READY_STATE_OPEN) {
+                rt.send({ type: "response.create" });
+              }
+            }
+            return;
+          }
+          this.currentUserTask = fullClean.slice(-240);
+          this.deps.onHistoryEntry?.("user", fullClean);
+          this.deps.onUpdateStatus({ transcript: this.currentUserTask });
         }
       });
 
       rt.on("response.output_audio_transcript.delta", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
         if (ev.delta) {
-          replyBuf += ev.delta;
+          replyBuf = (replyBuf + ev.delta).slice(-MAX_TRANSCRIPT_BUF_CHARS);
           this.deps.onUpdateStatus({ reply: scrubSecrets(replyBuf.trim()) });
         }
       });
@@ -1254,6 +1544,9 @@ export class LiveAgentController {
         if (myGen !== this.sessionGen || this.disposed) return;
         if (ev.response_id) {
           activeResponseId = ev.response_id;
+          if (!responseAborts.has(ev.response_id)) {
+            responseAborts.set(ev.response_id, new AbortController());
+          }
         }
         if (ev.item?.type === "function_call") {
           turnTracker.registerFunctionCall(ev.response_id);
@@ -1262,10 +1555,19 @@ export class LiveAgentController {
 
       rt.on("response.done", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
+        const finalReply = scrubSecrets(replyBuf.trim());
         replyBuf = "";
         const respId = ev.response?.id;
+        const respStatus = ev.response?.status;
         if (respId === activeResponseId) {
           activeResponseId = undefined;
+        }
+        if (respId && respStatus && respStatus !== "completed") {
+          turnTracker.markAborted(respId);
+          responseAborts.get(respId)?.abort(new Error(`Response ${respStatus}.`));
+        }
+        if (respStatus === "completed" && finalReply) {
+          this.deps.onHistoryEntry?.("assistant", finalReply);
         }
         const { shouldCreateResponse, hasPendingTools } = turnTracker.markResponseDone(respId);
         if (
@@ -1278,29 +1580,36 @@ export class LiveAgentController {
           return;
         }
         if (!hasPendingTools) {
-          this.currentUserTask = "";
+          if (respId) responseAborts.delete(respId);
+          if (!this.deps.executor.isRunning()) this.currentUserTask = "";
           if (!this.deps.executor.isRunning() && this.activeMicDesired) {
-            this.deps.onUpdateStatus({ mode: "listening", statusText: "OpenAI Realtime · Listening" });
+            this.deps.onUpdateStatus({
+              mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
+              wakeListening: isWakeMode,
+              statusText:
+                isWakeMode && Date.now() > this.wakeAwakeUntil
+                  ? `Standby · Say "Hi ${wakeWord}"`
+                  : "OpenAI Realtime · Listening",
+            });
           }
         }
       });
 
       rt.on("response.function_call_arguments.done", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
-        const turnSignal = currentTurnAbort.signal;
+        const respId = ev.response_id;
+        const respAbort = respId ? responseAborts.get(respId) : undefined;
+        const turnSignal = respAbort ? respAbort.signal : currentTurnAbort.signal;
         this.enqueueToolCall(async () => {
-          const respId = ev.response_id;
           let result: Record<string, unknown> = { ok: false, summary: "Cancelled." };
 
           if (myGen === this.sessionGen && !this.disposed && !turnSignal.aborted) {
-            let parsedArgs: Record<string, unknown> = {};
-            try {
-              const raw = JSON.parse(ev.arguments || "{}");
-              if (isPlainRecord(raw)) parsedArgs = raw;
-            } catch {
-              // Handled inside dispatchToolCall
+            const parsed = parseToolArgsJson(ev.arguments);
+            if (!parsed.ok) {
+              result = { ok: false, summary: `${parsed.error} (${ev.name})` };
+            } else {
+              result = await this.dispatchToolCall(ev.name, parsed.args, catalog.mcpMap, turnSignal);
             }
-            result = await this.dispatchToolCall(ev.name, parsedArgs, catalog.mcpMap, turnSignal);
           }
 
           if (turnSignal.aborted) {
@@ -1327,6 +1636,7 @@ export class LiveAgentController {
               },
             });
             if (shouldCreateResponse) {
+              if (respId) responseAborts.delete(respId);
               rt.send({ type: "response.create" });
             }
           } catch {
@@ -1354,18 +1664,32 @@ export class LiveAgentController {
         sendFrame: (dataUrl) => {
           if (liveRt.socket.readyState !== WS_READY_STATE_OPEN) return;
           if (!extractImageDataUrl(dataUrl, { allowWebp: false })) return;
+          const itemId = `skydesk_img_${++imageItemSeq}`;
           liveRt.send({
             type: "conversation.item.create",
             item: {
+              id: itemId,
               type: "message",
               role: "user",
               content: [{ type: "input_image", image_url: dataUrl, detail: "low" }],
             },
           });
+          sentImageItemIds.push(itemId);
+          while (sentImageItemIds.length > MAX_OPENAI_IMAGE_ITEMS) {
+            const staleId = sentImageItemIds.shift();
+            if (staleId) {
+              try {
+                liveRt.send({ type: "conversation.item.delete", item_id: staleId });
+              } catch {
+                // Ignore delete errors on rolling eviction
+              }
+            }
+          }
         },
         sendTextTurn: (text, frameDataUrl) => {
           if (liveRt.socket.readyState !== WS_READY_STATE_OPEN) return;
-          this.currentUserTask = scrubSecrets(text.slice(0, 240));
+          this.currentUserTask = scrubSecrets(text).slice(0, 240);
+          if (isWakeMode) this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
           const content: Array<
             | { type: "input_image"; image_url: string; detail: "high" | "low" | "auto" }
             | { type: "input_text"; text: string }
@@ -1425,17 +1749,21 @@ export class LiveAgentController {
     await this.deps.mcpHost.waitUntilReady().catch(() => {});
     signal.throwIfAborted();
 
-    this.currentUserTask = scrubSecrets(text.slice(0, 240));
+    const safeUserText = scrubSecrets(text);
+    this.currentUserTask = safeUserText.slice(0, 240);
     this.inspectedDisplayBounds = null;
     const settings = this.deps.keyVault.loadSettings();
 
     if (settings.provider === "offline") {
+      const offlineReply =
+        'Offline mode handles local commands: "open calculator", "open notepad", "open settings", "highlight center", "scroll down", "show numbers", "find <text>", "type <text>", "press <keys>", or "clear".';
+      this.deps.onHistoryEntry?.("assistant", offlineReply);
       this.deps.onUpdateStatus({
         mode: "done",
-        transcript: text,
-        reply:
-          'Offline mode handles local commands: "open calculator", "open notepad", "open settings", "highlight center", "scroll down", "show numbers", "find <text>", "type <text>", "press <keys>", or "clear".',
+        transcript: safeUserText,
+        reply: offlineReply,
         statusText: "Ready",
+        approval: null,
       });
       return;
     }
@@ -1443,24 +1771,33 @@ export class LiveAgentController {
     if (
       this.activeSession &&
       this.activeSession.provider === settings.provider &&
+      this.activeSession.model === resolveEffectiveModel(settings) &&
       this.activeMicDesired
     ) {
       this.deps.onUpdateStatus({
         mode: "working",
-        transcript: text,
+        transcript: safeUserText,
         reply: "",
         statusText: "Thinking…",
+        approval: null,
       });
-      const frame = await this.deps.captureScreenFrame(signal).catch(() => null);
+      const frame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
-      this.activeSession.sendTextTurn(text, frame);
-      return;
+      if (
+        this.activeSession &&
+        this.activeSession.provider === settings.provider &&
+        this.activeSession.model === resolveEffectiveModel(settings) &&
+        this.activeMicDesired
+      ) {
+        this.activeSession.sendTextTurn(text, frame);
+        return;
+      }
     }
 
     if (settings.provider === "gemini-live") {
       const apiKey = this.deps.keyVault.getKey("gemini");
       if (!apiKey) {
-        this.reportMissingKey("gemini-live", "Gemini", text);
+        this.reportMissingKey("gemini-live", "Gemini", safeUserText);
         return;
       }
       await this.runGeminiGenerateLoop(text, settings, apiKey, signal);
@@ -1470,14 +1807,15 @@ export class LiveAgentController {
     if (settings.provider === "openai-realtime") {
       const apiKey = this.deps.keyVault.getKey("openai");
       if (!apiKey) {
-        this.reportMissingKey("openai-realtime", "OpenAI", text);
+        this.reportMissingKey("openai-realtime", "OpenAI", safeUserText);
         return;
       }
+      const effectiveModel = resolveEffectiveModel(settings);
       await this.runOpenAiCompatibleLoop(
         text,
         settings,
-        new OpenAI({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS }),
-        /realtime/i.test(resolveEffectiveModel(settings)) ? "gpt-4o" : resolveEffectiveModel(settings),
+        new OpenAI({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS, maxRetries: 1 }),
+        /realtime/i.test(effectiveModel) ? "gpt-4o" : effectiveModel,
         signal,
       );
       return;
@@ -1486,7 +1824,7 @@ export class LiveAgentController {
     if (settings.provider === "openrouter-live") {
       const apiKey = this.deps.keyVault.getKey("openrouter");
       if (!apiKey) {
-        this.reportMissingKey("openrouter-live", "OpenRouter", text);
+        this.reportMissingKey("openrouter-live", "OpenRouter", safeUserText);
         return;
       }
       await this.runOpenAiCompatibleLoop(
@@ -1496,6 +1834,7 @@ export class LiveAgentController {
           apiKey,
           baseURL: "https://openrouter.ai/api/v1",
           timeout: HTTP_TURN_TIMEOUT_MS,
+          maxRetries: 1,
           defaultHeaders: {
             "HTTP-Referer": "https://github.com/mohamedmubeels/SkyDesk",
             "X-Title": "SkyDesk",
@@ -1513,11 +1852,14 @@ export class LiveAgentController {
   }
 
   private reportMissingKey(provider: ProviderId, label: string, transcript: string): void {
+    const reply = `No API key saved for ${provider}. Open Settings → Models and save your ${label} API key, or try a local command like "open calculator", "highlight center", "scroll down", or "clear".`;
+    this.deps.onHistoryEntry?.("assistant", reply);
     this.deps.onUpdateStatus({
       mode: "done",
-      transcript,
-      reply: `No API key saved for ${provider}. Open Settings (gear icon) and save your ${label} API key, or try a local command like "open calculator", "highlight center", "scroll down", or "clear".`,
+      transcript: scrubSecrets(transcript),
+      reply,
       statusText: `Missing ${label} API key`,
+      approval: null,
     });
   }
 
@@ -1530,19 +1872,19 @@ export class LiveAgentController {
     const ai = new GoogleGenAI({ apiKey });
     const catalog = buildAgentToolCatalog(this.deps.mcpHost, settings.enabledPlugins);
     const decls = toGeminiFunctionDeclarations(catalog.tools, false);
-    const loopModel =
-      resolveEffectiveModel(settings) === "gemini-3.8-live"
-        ? "gemini-2.5-flash"
-        : resolveEffectiveModel(settings);
+    const effectiveModel = resolveEffectiveModel(settings);
+    const loopModel = /-live/i.test(effectiveModel) ? "gemini-2.5-flash" : effectiveModel;
+    const safeUserText = scrubSecrets(userText);
 
     this.deps.onUpdateStatus({
       mode: "working",
-      transcript: userText,
+      transcript: safeUserText,
       reply: "",
       statusText: "Inspecting screen…",
+      approval: null,
     });
 
-    const firstFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+    const firstFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
     signal.throwIfAborted();
     const firstImg = extractImageDataUrl(firstFrame);
     const userParts: Array<
@@ -1565,7 +1907,7 @@ export class LiveAgentController {
         model: loopModel,
         contents: contents as never,
         config: {
-          systemInstruction: SKYDESK_SYSTEM_PROMPT,
+          systemInstruction: buildSystemPrompt(settings.assistantName),
           tools: [{ functionDeclarations: decls }],
           abortSignal: turnSignal,
         },
@@ -1580,11 +1922,13 @@ export class LiveAgentController {
       const calls = resp.functionCalls ?? [];
       if (calls.length === 0) {
         const finalText = scrubSecrets((resp.text || lastSummary || "Done.").trim());
+        this.deps.onHistoryEntry?.("assistant", finalText);
         this.deps.onUpdateStatus({
           mode: "done",
-          transcript: userText,
+          transcript: safeUserText,
           reply: finalText,
           statusText: "Done",
+          approval: null,
         });
         return;
       }
@@ -1601,13 +1945,14 @@ export class LiveAgentController {
         lastSummary = typeof result.summary === "string" ? result.summary : lastSummary;
         responseParts.push({
           functionResponse: {
+            ...(call.id ? { id: call.id } : {}),
             name: call.name,
             response: result,
           },
         });
       }
 
-      const nextFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+      const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       const nextImg = extractImageDataUrl(nextFrame);
       if (nextImg) {
@@ -1621,11 +1966,13 @@ export class LiveAgentController {
 
     signal.throwIfAborted();
     const doneText = scrubSecrets(lastSummary || "Reached maximum action steps for this command.");
+    this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
-      transcript: userText,
+      transcript: safeUserText,
       reply: doneText,
       statusText: "Done",
+      approval: null,
     });
   }
 
@@ -1638,15 +1985,17 @@ export class LiveAgentController {
   ): Promise<void> {
     const catalog = buildAgentToolCatalog(this.deps.mcpHost, settings.enabledPlugins);
     const openAiTools = toOpenAiChatTools(catalog.tools);
+    const safeUserText = scrubSecrets(userText);
 
     this.deps.onUpdateStatus({
       mode: "working",
-      transcript: userText,
+      transcript: safeUserText,
       reply: "",
       statusText: "Inspecting screen…",
+      approval: null,
     });
 
-    const firstFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+    const firstFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
     signal.throwIfAborted();
     const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
       { type: "text", text: userText },
@@ -1656,7 +2005,7 @@ export class LiveAgentController {
     }
 
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-      { role: "system", content: SKYDESK_SYSTEM_PROMPT },
+      { role: "system", content: buildSystemPrompt(settings.assistantName) },
       { role: "user", content: userContent },
     ];
 
@@ -1665,6 +2014,7 @@ export class LiveAgentController {
       signal.throwIfAborted();
       this.deps.onUpdateStatus({ statusText: step === 0 ? `Thinking (${model})…` : `Step ${step + 1}…` });
 
+      const turnSignal = AbortSignal.any([signal, AbortSignal.timeout(HTTP_TURN_TIMEOUT_MS)]);
       const completion = await client.chat.completions.create(
         {
           model,
@@ -1672,7 +2022,7 @@ export class LiveAgentController {
           tools: openAiTools,
           tool_choice: "auto",
         },
-        { signal },
+        { signal: turnSignal },
       );
       signal.throwIfAborted();
 
@@ -1683,26 +2033,31 @@ export class LiveAgentController {
       const toolCalls = msg.tool_calls ?? [];
       if (toolCalls.length === 0) {
         const finalReply = scrubSecrets((msg.content || lastSummary || "Done.").trim());
+        this.deps.onHistoryEntry?.("assistant", finalReply);
         this.deps.onUpdateStatus({
           mode: "done",
-          transcript: userText,
+          transcript: safeUserText,
           reply: finalReply,
           statusText: "Done",
+          approval: null,
         });
         return;
       }
 
       for (const tc of toolCalls) {
         signal.throwIfAborted();
-        if (tc.type !== "function") continue;
-        let parsedArgs: Record<string, unknown> = {};
-        try {
-          const parsed = JSON.parse(tc.function.arguments || "{}");
-          if (isPlainRecord(parsed)) parsedArgs = parsed;
-        } catch {
-          // Handled cleanly inside dispatchToolCall
+        if (tc.type !== "function") {
+          messages.push({
+            role: "tool",
+            tool_call_id: tc.id,
+            content: JSON.stringify({ ok: false, summary: "Unsupported tool call type." }),
+          });
+          continue;
         }
-        const res = await this.dispatchToolCall(tc.function.name, parsedArgs, catalog.mcpMap, signal);
+        const parsed = parseToolArgsJson(tc.function.arguments);
+        const res = parsed.ok
+          ? await this.dispatchToolCall(tc.function.name, parsed.args, catalog.mcpMap, signal)
+          : { ok: false, summary: `${parsed.error} (${tc.function.name})` };
         lastSummary = typeof res.summary === "string" ? res.summary : lastSummary;
         messages.push({
           role: "tool",
@@ -1711,7 +2066,7 @@ export class LiveAgentController {
         });
       }
 
-      const nextFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+      const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       if (extractImageDataUrl(nextFrame)) {
         messages.push({
@@ -1726,11 +2081,13 @@ export class LiveAgentController {
 
     signal.throwIfAborted();
     const doneText = scrubSecrets(lastSummary || "Reached maximum action steps for this command.");
+    this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
-      transcript: userText,
+      transcript: safeUserText,
       reply: doneText,
       statusText: "Done",
+      approval: null,
     });
   }
 
@@ -1742,20 +2099,22 @@ export class LiveAgentController {
     const model = resolveEffectiveModel(settings);
     const catalog = buildAgentToolCatalog(this.deps.mcpHost, settings.enabledPlugins);
     const ollamaTools = toOpenAiChatTools(catalog.tools);
+    const safeUserText = scrubSecrets(userText);
 
     this.deps.onUpdateStatus({
       mode: "working",
-      transcript: userText,
+      transcript: safeUserText,
       reply: "",
       statusText: `Connecting Ollama (${model})…`,
+      approval: null,
     });
 
-    const firstFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+    const firstFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
     signal.throwIfAborted();
     const firstImg = extractImageDataUrl(firstFrame);
 
     const messages: Array<Record<string, unknown>> = [
-      { role: "system", content: SKYDESK_SYSTEM_PROMPT },
+      { role: "system", content: buildSystemPrompt(settings.assistantName) },
       {
         role: "user",
         content: userText,
@@ -1790,23 +2149,25 @@ export class LiveAgentController {
           content?: string;
           tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>;
         };
-      };
-      const assistantMsg = data.message;
+      } | null;
+      const assistantMsg = data?.message;
       if (!assistantMsg) break;
       messages.push({
         role: "assistant",
         content: assistantMsg.content ?? "",
-        tool_calls: assistantMsg.tool_calls,
+        ...(assistantMsg.tool_calls ? { tool_calls: assistantMsg.tool_calls } : {}),
       });
 
       const calls = assistantMsg.tool_calls ?? [];
       if (calls.length === 0) {
         const reply = scrubSecrets((assistantMsg.content || lastSummary || "Done.").trim());
+        this.deps.onHistoryEntry?.("assistant", reply);
         this.deps.onUpdateStatus({
           mode: "done",
-          transcript: userText,
+          transcript: safeUserText,
           reply,
           statusText: "Done",
+          approval: null,
         });
         return;
       }
@@ -1815,23 +2176,24 @@ export class LiveAgentController {
         signal.throwIfAborted();
         const fnName = tc.function?.name || "";
         const rawArgs = tc.function?.arguments;
-        let parsedArgs: Record<string, unknown> = {};
+        let parsed: { ok: true; args: Record<string, unknown> } | { ok: false; error: string };
         if (isPlainRecord(rawArgs)) {
-          parsedArgs = rawArgs;
+          parsed = { ok: true, args: rawArgs };
         } else if (typeof rawArgs === "string") {
-          try {
-            const p = JSON.parse(rawArgs);
-            if (isPlainRecord(p)) parsedArgs = p;
-          } catch {
-            // Invalid args
-          }
+          parsed = parseToolArgsJson(rawArgs);
+        } else if (rawArgs === undefined) {
+          parsed = { ok: true, args: {} };
+        } else {
+          parsed = { ok: false, error: "Tool arguments must be an object." };
         }
-        const res = await this.dispatchToolCall(fnName, parsedArgs, catalog.mcpMap, signal);
+        const res = parsed.ok
+          ? await this.dispatchToolCall(fnName, parsed.args, catalog.mcpMap, signal)
+          : { ok: false, summary: `${parsed.error} (${fnName})` };
         lastSummary = typeof res.summary === "string" ? res.summary : lastSummary;
-        messages.push({ role: "tool", content: JSON.stringify(res) });
+        messages.push({ role: "tool", tool_name: fnName, content: JSON.stringify(res) });
       }
 
-      const nextFrame = await this.deps.captureScreenFrame(signal).catch(() => null);
+      const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       const nextImg = extractImageDataUrl(nextFrame);
       if (nextImg) {
@@ -1845,11 +2207,13 @@ export class LiveAgentController {
 
     signal.throwIfAborted();
     const doneText = scrubSecrets(lastSummary || "Done.");
+    this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
-      transcript: userText,
+      transcript: safeUserText,
       reply: doneText,
       statusText: "Done",
+      approval: null,
     });
   }
 
@@ -1933,11 +2297,16 @@ export class LiveAgentController {
         }
 
         case "desktop_move": {
+          const x = requireNorm(args.x);
+          const y = requireNorm(args.y);
+          if (x === null || y === null) {
+            return { ok: false, summary: "desktop_move requires numeric x and y (0..1000)." };
+          }
           const action = this.deps.executor.bindDisplayBounds(
             {
               type: "move",
-              x: clampNorm(args.x),
-              y: clampNorm(args.y),
+              x,
+              y,
               label: scrubSecrets(finiteString(args.label, 120)) || undefined,
             },
             activeBounds,
@@ -1951,6 +2320,11 @@ export class LiveAgentController {
         }
 
         case "desktop_click": {
+          const x = requireNorm(args.x);
+          const y = requireNorm(args.y);
+          if (x === null || y === null) {
+            return { ok: false, summary: "desktop_click requires numeric x and y (0..1000)." };
+          }
           const button = finiteString(args.button, 16);
           const actionType: "click" | "double_click" | "right_click" =
             button === "double" ? "double_click" : button === "right" ? "right_click" : "click";
@@ -1958,8 +2332,8 @@ export class LiveAgentController {
           const action = this.deps.executor.bindDisplayBounds(
             {
               type: actionType,
-              x: clampNorm(args.x),
-              y: clampNorm(args.y),
+              x,
+              y,
               target: targetLabel,
             },
             activeBounds,
@@ -2017,9 +2391,12 @@ export class LiveAgentController {
         }
 
         case "desktop_click_number": {
-          const num = Math.round(Number(args.number));
+          if (typeof args.number !== "number" || !Number.isInteger(args.number)) {
+            return { ok: false, summary: "desktop_click_number requires an integer target number." };
+          }
+          const num = args.number;
           const targets = this.deps.executor.getNumberedTargets();
-          const target = Number.isInteger(num) && num >= 1 ? targets[num - 1] : undefined;
+          const target = num >= 1 ? targets[num - 1] : undefined;
           if (!target) {
             return {
               ok: false,
@@ -2066,13 +2443,20 @@ export class LiveAgentController {
         }
 
         case "desktop_drag": {
+          const fromX = requireNorm(args.from_x);
+          const fromY = requireNorm(args.from_y);
+          const toX = requireNorm(args.to_x);
+          const toY = requireNorm(args.to_y);
+          if (fromX === null || fromY === null || toX === null || toY === null) {
+            return { ok: false, summary: "desktop_drag requires numeric from_x, from_y, to_x, and to_y (0..1000)." };
+          }
           const action = this.deps.executor.bindDisplayBounds(
             {
               type: "drag",
-              from_x: clampNorm(args.from_x),
-              from_y: clampNorm(args.from_y),
-              to_x: clampNorm(args.to_x),
-              to_y: clampNorm(args.to_y),
+              from_x: fromX,
+              from_y: fromY,
+              to_x: toX,
+              to_y: toY,
             },
             activeBounds,
           );
@@ -2085,16 +2469,18 @@ export class LiveAgentController {
         }
 
         case "desktop_scroll": {
-          const rawDy = Number(args.dy);
-          const dy = Number.isFinite(rawDy)
-            ? Math.max(-25, Math.min(25, Math.round(rawDy)))
-            : 5;
+          if (typeof args.dy !== "number" || !Number.isFinite(args.dy)) {
+            return { ok: false, summary: "desktop_scroll requires a numeric dy value." };
+          }
+          const dy = Math.max(-25, Math.min(25, Math.round(args.dy)));
+          const optX = args.x === undefined ? undefined : requireNorm(args.x);
+          const optY = args.y === undefined ? undefined : requireNorm(args.y);
           const action = this.deps.executor.bindDisplayBounds(
             {
               type: "scroll",
               dy,
-              ...(args.x !== undefined && args.y !== undefined
-                ? { x: clampNorm(args.x), y: clampNorm(args.y) }
+              ...(optX !== null && optX !== undefined && optY !== null && optY !== undefined
+                ? { x: optX, y: optY }
                 : {}),
             },
             activeBounds,
@@ -2166,4 +2552,21 @@ export class LiveAgentController {
     this.disposed = true;
     this.stopVoiceSession({ fromEmergency: true });
   }
+}
+
+function withPromiseTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }

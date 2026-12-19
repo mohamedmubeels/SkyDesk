@@ -17,9 +17,9 @@ import { IPC_CHANNELS } from "../shared/ipc";
 import type { BarStatusPayload, OverlayEvent } from "../shared/types";
 import type { ActiveWindowInfo, Win32Driver } from "../core/win32-driver";
 
-export const BAR_DEFAULT_WIDTH = 268;
+export const BAR_DEFAULT_WIDTH = 288;
 export const BAR_DEFAULT_HEIGHT = 58;
-const BAR_MIN_WIDTH = 220;
+const BAR_MIN_WIDTH = 260;
 const BAR_MAX_WIDTH = 720;
 const BAR_MIN_HEIGHT = 48;
 const BAR_TOP_OFFSET = 10;
@@ -117,13 +117,18 @@ export class WindowManager {
 
   private registeredHotkey: string | null = null;
   private hotkeyCallback: (() => void) | null = null;
+  private hotkeySuspended = false;
   private escapeArmed = false;
   private lastEscapeAt = 0;
+  private overlayReady = false;
+  private pendingOverlayEvents: OverlayEvent[] = [];
+  private activeAssistantName = "SkyDesk";
 
   private overlayAutoClearTimer: NodeJS.Timeout | null = null;
   private overlayHideTimer: NodeJS.Timeout | null = null;
   private displayListenersAttached = false;
   private mediaHandlersRegistered = false;
+  private targetCaptureDisplayId: number | null = null;
 
   private readonly handleDisplayChange = () => {
     this.syncOverlayBounds();
@@ -179,7 +184,23 @@ export class WindowManager {
     overlay.setIgnoreMouseEvents(true);
     overlay.setAlwaysOnTop(true, "screen-saver");
     overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (process.platform === "win32") {
+      try {
+        overlay.setContentProtection(true);
+      } catch {
+        // Older Windows builds may ignore content protection
+      }
+    }
     lockWindowNavigation(overlay);
+    this.overlayReady = false;
+    overlay.webContents.once("did-finish-load", () => {
+      if (this.overlayWindow !== overlay || overlay.isDestroyed() || overlay.webContents.isDestroyed()) return;
+      this.overlayReady = true;
+      const queued = this.pendingOverlayEvents.splice(0, this.pendingOverlayEvents.length);
+      for (const ev of queued) {
+        overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, ev);
+      }
+    });
     loadRendererPage(overlay, "overlay.html");
 
     overlay.on("show", () => {
@@ -233,6 +254,13 @@ export class WindowManager {
 
     bar.setAlwaysOnTop(true, "floating");
     bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (process.platform === "win32") {
+      try {
+        bar.setContentProtection(true);
+      } catch {
+        // Older Windows builds may ignore content protection
+      }
+    }
     lockWindowNavigation(bar);
 
     bar.webContents.on("before-input-event", (_event, input) => {
@@ -282,19 +310,19 @@ export class WindowManager {
       try {
         const bar = this.barWindow;
         if (!bar || bar.isDestroyed() || !request.frame || request.frame !== bar.webContents.mainFrame) {
-          callback(null);
+          callback({});
           return;
         }
-        const primary = screen.getPrimaryDisplay();
+        const displayId = this.getActiveCaptureDisplay().id;
         const sources = await desktopCapturer.getSources({
           types: ["screen"],
           thumbnailSize: { width: 0, height: 0 },
         });
-        const source = selectPrimaryScreenSource(sources, primary.id, this.driver);
-        callback(source ? { video: source } : null);
+        const source = selectPrimaryScreenSource(sources, displayId, this.driver);
+        callback(source ? { video: source } : {});
       } catch {
         try {
-          callback(null);
+          callback({});
         } catch {
           // Callback may fail if requesting frame has already disposed.
         }
@@ -315,18 +343,36 @@ export class WindowManager {
     });
   }
 
-  private createTray(): void {
-    if (this.tray) return;
-    const tray = new Tray(resolveTrayIcon());
-    tray.setToolTip("SkyDesk");
+  getActiveCaptureDisplay(): Display {
+    const primary = screen.getPrimaryDisplay();
+    if (this.targetCaptureDisplayId !== null) {
+      const explicit = screen.getAllDisplays().find((d) => d.id === this.targetCaptureDisplayId);
+      if (explicit) return explicit;
+    }
+    const active = this.driver?.activeWindowInfo() ?? null;
+    if (active && active.pid !== process.pid && active.bounds && active.bounds.width > 0 && active.bounds.height > 0) {
+      return screen.getDisplayMatching(active.bounds);
+    }
+    if (this.lastExternalWindow?.bounds && this.lastExternalWindow.bounds.width > 0) {
+      return screen.getDisplayMatching(this.lastExternalWindow.bounds);
+    }
+    return primary;
+  }
 
+  private formatHotkeyLabel(accel: string): string {
+    return accel.replace(/CommandOrControl/gi, "Ctrl").replace(/Super/gi, "Win");
+  }
+
+  updateTrayMenu(hotkey = this.registeredHotkey ?? "CommandOrControl+Space", assistantName = this.activeAssistantName): void {
+    this.activeAssistantName = assistantName || "SkyDesk";
+    if (!this.tray || this.tray.isDestroyed()) return;
     const menu = Menu.buildFromTemplate([
       {
-        label: "Show SkyDesk",
+        label: `Show ${this.activeAssistantName}`,
         click: () => this.callbacks.onShowBar(),
       },
       {
-        label: "Toggle Listening (Ctrl+Space)",
+        label: `Toggle Listening (${this.formatHotkeyLabel(hotkey)})`,
         click: () => this.callbacks.onToggleListening(),
       },
       {
@@ -339,10 +385,16 @@ export class WindowManager {
         click: () => this.callbacks.onQuit(),
       },
     ]);
+    this.tray.setContextMenu(menu);
+  }
 
-    tray.setContextMenu(menu);
-    tray.on("click", () => this.callbacks.onShowBar());
+  private createTray(): void {
+    if (this.tray) return;
+    const tray = new Tray(resolveTrayIcon());
+    tray.setToolTip("SkyDesk");
     this.tray = tray;
+    this.updateTrayMenu();
+    tray.on("click", () => this.callbacks.onShowBar());
   }
 
   private attachDisplayListeners(): void {
@@ -560,18 +612,23 @@ export class WindowManager {
   }
 
   sendBarStatus(payload: BarStatusPayload): void {
-    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    if (!this.barWindow || this.barWindow.isDestroyed() || this.barWindow.webContents.isDestroyed()) return;
     this.barWindow.webContents.send(IPC_CHANNELS.BAR_STATUS, payload);
   }
 
   sendBarRequestFrame(): void {
-    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    if (!this.barWindow || this.barWindow.isDestroyed() || this.barWindow.webContents.isDestroyed()) return;
     this.barWindow.webContents.send(IPC_CHANNELS.BAR_REQUEST_FRAME);
   }
 
   sendBarAudio(pcmBase64: string): void {
-    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    if (!this.barWindow || this.barWindow.isDestroyed() || this.barWindow.webContents.isDestroyed()) return;
     this.barWindow.webContents.send(IPC_CHANNELS.BAR_AUDIO_OUTPUT, pcmBase64);
+  }
+
+  sendBarHistory(entries: import("../shared/types").ConversationEntry[]): void {
+    if (!this.barWindow || this.barWindow.isDestroyed() || this.barWindow.webContents.isDestroyed()) return;
+    this.barWindow.webContents.send(IPC_CHANNELS.HISTORY_UPDATE, entries);
   }
 
   private clearOverlayTimers(): void {
@@ -626,7 +683,7 @@ export class WindowManager {
     }
 
     if (event.type === "cursor-hide") {
-      if (overlay.isVisible()) {
+      if (overlay.isVisible() && this.overlayReady && !overlay.webContents.isDestroyed()) {
         overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
       }
       return;
@@ -643,7 +700,11 @@ export class WindowManager {
       this.callbacks.onOverlayVisibilityChange?.();
     }
 
-    overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
+    if (this.overlayReady && !overlay.webContents.isDestroyed()) {
+      overlay.webContents.send(IPC_CHANNELS.OVERLAY_EVENT, event);
+    } else {
+      this.pendingOverlayEvents = [...this.pendingOverlayEvents.slice(-31), event];
+    }
 
     if (options.autoClearMs && options.autoClearMs > 0) {
       if (this.overlayAutoClearTimer) clearTimeout(this.overlayAutoClearTimer);
@@ -700,41 +761,64 @@ export class WindowManager {
     if (/^(?:esc|escape)$/i.test(trimmed)) return false;
 
     const previous = this.registeredHotkey;
-    if (previous) {
-      try {
-        globalShortcut.unregister(previous);
-      } catch {
-        // Ignore cleanup errors on already-unregistered accelerators.
-      }
-      this.registeredHotkey = null;
+    if (previous === trimmed && !this.hotkeySuspended) {
+      return globalShortcut.isRegistered(trimmed);
     }
 
+    // Try registering the new accelerator BEFORE unregistering the old one so we never drop both on conflict.
+    let registeredNew = false;
     try {
-      const ok = globalShortcut.register(trimmed, () => {
-        this.hotkeyCallback?.();
+      registeredNew = globalShortcut.register(trimmed, () => {
+        if (!this.hotkeySuspended) this.hotkeyCallback?.();
       });
-      if (ok) {
-        this.registeredHotkey = trimmed;
-        return true;
-      }
     } catch {
-      // Fall through and restore previous accelerator if possible.
+      registeredNew = false;
     }
 
-    if (previous) {
-      try {
-        if (
-          globalShortcut.register(previous, () => {
-            this.hotkeyCallback?.();
-          })
-        ) {
-          this.registeredHotkey = previous;
+    if (registeredNew) {
+      if (previous && previous !== trimmed) {
+        try {
+          globalShortcut.unregister(previous);
+        } catch {
+          // Ignore cleanup errors on already-unregistered accelerators.
         }
-      } catch {
-        // Ignore restore errors
       }
+      this.registeredHotkey = trimmed;
+      this.hotkeySuspended = false;
+      this.updateTrayMenu(trimmed);
+      return true;
     }
     return false;
+  }
+
+  suspendHotkey(): void {
+    this.hotkeySuspended = true;
+    this.disarmDoubleEscape();
+    if (this.registeredHotkey) {
+      try {
+        globalShortcut.unregister(this.registeredHotkey);
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  resumeHotkey(): void {
+    if (!this.hotkeySuspended) return;
+    this.hotkeySuspended = false;
+    if (this.registeredHotkey) {
+      try {
+        globalShortcut.register(this.registeredHotkey, () => {
+          if (!this.hotkeySuspended) this.hotkeyCallback?.();
+        });
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  getRegisteredHotkey(): string | null {
+    return this.registeredHotkey;
   }
 
   armDoubleEscape(): void {
@@ -813,5 +897,23 @@ export class WindowManager {
       this.mediaHandlersRegistered = false;
     }
     this.destroyTray();
+    if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
+      try {
+        this.overlayWindow.destroy();
+      } catch {
+        // Ignore
+      }
+    }
+    this.overlayWindow = null;
+    if (this.barWindow && !this.barWindow.isDestroyed()) {
+      try {
+        this.barWindow.destroy();
+      } catch {
+        // Ignore
+      }
+    }
+    this.barWindow = null;
+    this.hotkeyCallback = null;
+    this.lastExternalWindow = null;
   }
 }
