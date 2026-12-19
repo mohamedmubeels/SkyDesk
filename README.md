@@ -2,6 +2,8 @@
 
 **SkyDesk** (`skydesk-win`) is a standalone, open-source voice-and-vision desktop assistant for **Windows x64**. Speak naturally or type a command from a floating frosted-glass bar, watch a smooth sculpted virtual pointer guide and operate real Windows apps over a **change-driven live screen feed**, and keep full control with deterministic safety confirmations, Windows DPAPI key encryption, and modular Model Context Protocol (MCP) plugins.
 
+**[Download SkyDesk v0.1.0 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.0/SkyDesk-Setup-0.1.0-x64.exe)** · [View Release Notes](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.0)
+
 > **App Identity & Custom Wake Name:** The application remains **SkyDesk**, while **Settings → General → Call / Wake Name** lets you set any call name you like (default: `SkyDesk`, so you can say `"Hi SkyDesk, ..."` or rename it to `"Nova"`, `"Jarvis"`, etc.) — or leave always-on mic off and use your own custom global shortcut.
 
 ---
@@ -56,17 +58,11 @@ flowchart TD
 
 ## Download, Install & Run
 
-### Option 1 — Standalone Windows Installer (`SkyDesk-Setup-0.1.0-x64.exe`)
-A standalone NSIS setup installer is compiled locally via `npm run dist:win` to:
-```text
-release\SkyDesk-Setup-0.1.0-x64.exe
-```
-*(Note: No separate Node.js or Python installation is required to run the packaged `.exe` — native `koffi`, `.NET UIAutomation` script, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are unpacked automatically inside `resources\app.asar.unpacked`.)*
-
-To install from a built/released installer:
-1. Run **`SkyDesk-Setup-0.1.0-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts).
-2. Launch **SkyDesk** — the compact frosted-glass command bar floats near the top center of your screen and a tray icon appears in the Windows notification area.
-3. Click the **Settings** gear icon (`Models` tab) to enter your API key (encrypted with Windows DPAPI) — or switch to **Ollama (Local)** / **Offline** for local use with zero cloud keys.
+### Option 1 — One-Click Windows Installer (`SkyDesk-Setup-0.1.0-x64.exe`)
+1. Download **[SkyDesk-Setup-0.1.0-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.0/SkyDesk-Setup-0.1.0-x64.exe)** from the **[v0.1.0 GitHub Release](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.0)** *(149.3 MB, Windows x64 — no separate Node.js or Python installation required; native `koffi`, `.NET UIAutomation`, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are bundled inside `resources\app.asar.unpacked`)*.
+2. Run **`SkyDesk-Setup-0.1.0-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts).
+3. Launch **SkyDesk** — the compact frosted-glass command bar floats near the top center of your screen and a tray icon appears in the Windows notification area.
+4. Click the **Settings** gear icon (`Models` tab) to enter your API key (encrypted with Windows DPAPI) — or switch to **Ollama (Local)** / **Offline** for local use with zero cloud keys.
 
 ### Option 2 — Build & Run From Source
 **Prerequisites:** Windows x64 and Node.js 20+ (verified on Node `v24.16.0`).
