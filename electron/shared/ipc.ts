@@ -2,6 +2,7 @@ import type {
   AppSettings,
   BarStatusPayload,
   ConversationEntry,
+  KeyTestResult,
   OverlayEvent,
   PluginStatus,
 } from "./types";
@@ -26,6 +27,7 @@ export const IPC_CHANNELS = {
   SETTINGS_GET: "skydesk:settings-get",
   SETTINGS_SAVE: "skydesk:settings-save",
   KEY_SET: "skydesk:key-set",
+  KEY_TEST: "skydesk:key-test",
   PLUGINS_GET: "skydesk:plugins-get",
   PLUGIN_TOGGLE: "skydesk:plugin-toggle",
   OVERLAY_EVENT: "skydesk:overlay-event",
@@ -51,6 +53,7 @@ export interface SkyDeskBarApi {
   getSettings(): Promise<AppSettings>;
   saveSettings(partial: Partial<AppSettings>): Promise<AppSettings>;
   setApiKey(provider: "gemini" | "openai" | "openrouter", key: string): Promise<AppSettings>;
+  testApiKey(provider: "gemini" | "openai" | "openrouter", candidateKey?: string): Promise<KeyTestResult>;
   getPlugins(): Promise<PluginStatus[]>;
   togglePlugin(pluginId: string, enabled: boolean): Promise<PluginStatus[]>;
 }

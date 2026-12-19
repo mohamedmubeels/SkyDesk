@@ -17,6 +17,7 @@ import type {
   BarStatusPayload,
   ConversationEntry,
   DesktopAction,
+  KeyTestResult,
   ProviderId,
 } from "../shared/types";
 import { sanitizeAssistantName, type KeyVaultStore } from "./key-vault";
@@ -588,6 +589,244 @@ export function buildAgentToolCatalog(
   return { tools, mcpMap };
 }
 
+const MAX_INT32_SCHEMA_BOUND = 2_147_483_647;
+const UNSUPPORTED_GEMINI_SCHEMA_KEYS = new Set([
+  "$schema",
+  "$id",
+  "$comment",
+  "$defs",
+  "definitions",
+  "additionalProperties",
+  "default",
+  "examples",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+]);
+
+/** Strip JSON Schema 2020-12 keywords that strict Gemini BidiGenerateContent setup validators reject (e.g. $schema, exclusiveMinimum, MAX_SAFE_INTEGER bounds). */
+export function sanitizeJsonSchemaForGemini(node: unknown, depth = 0): Record<string, unknown> {
+  if (!isPlainRecord(node) || depth > 12) {
+    return depth === 0 ? { type: "object", properties: {} } : {};
+  }
+  const out: Record<string, unknown> = {};
+  const rawType = node.type;
+  let normalizedType: string | undefined;
+  if (typeof rawType === "string") {
+    normalizedType = rawType;
+    out.type = rawType;
+  } else if (Array.isArray(rawType)) {
+    const firstNonNull = rawType.find((t): t is string => typeof t === "string" && t !== "null");
+    if (firstNonNull) {
+      normalizedType = firstNonNull;
+      out.type = firstNonNull;
+    }
+  }
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "type" || UNSUPPORTED_GEMINI_SCHEMA_KEYS.has(key)) continue;
+    if (key === "const") {
+      if (out.enum === undefined) out.enum = [value];
+      continue;
+    }
+    if (key === "properties" && isPlainRecord(value)) {
+      const props: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(value)) {
+        props[pk] = sanitizeJsonSchemaForGemini(pv, depth + 1);
+      }
+      out.properties = props;
+      continue;
+    }
+    if (key === "items") {
+      if (Array.isArray(value)) {
+        out.items = value.map((item) => sanitizeJsonSchemaForGemini(item, depth + 1));
+      } else if (isPlainRecord(value)) {
+        out.items = sanitizeJsonSchemaForGemini(value, depth + 1);
+      }
+      continue;
+    }
+    if ((key === "anyOf" || key === "oneOf" || key === "allOf") && Array.isArray(value)) {
+      out[key] = value.map((entry) => sanitizeJsonSchemaForGemini(entry, depth + 1));
+      continue;
+    }
+    if (
+      (key === "minimum" || key === "maximum") &&
+      typeof value === "number" &&
+      (!Number.isFinite(value) || Math.abs(value) > MAX_INT32_SCHEMA_BOUND)
+    ) {
+      continue;
+    }
+    out[key] = value;
+  }
+
+  if (typeof node.exclusiveMinimum === "number" && Number.isFinite(node.exclusiveMinimum)) {
+    const adjusted = normalizedType === "integer" ? Math.floor(node.exclusiveMinimum) + 1 : node.exclusiveMinimum;
+    if (Math.abs(adjusted) <= MAX_INT32_SCHEMA_BOUND && out.minimum === undefined) {
+      out.minimum = adjusted;
+    }
+  }
+  if (typeof node.exclusiveMaximum === "number" && Number.isFinite(node.exclusiveMaximum)) {
+    const adjusted = normalizedType === "integer" ? Math.ceil(node.exclusiveMaximum) - 1 : node.exclusiveMaximum;
+    if (Math.abs(adjusted) <= MAX_INT32_SCHEMA_BOUND && out.maximum === undefined) {
+      out.maximum = adjusted;
+    }
+  }
+
+  if (depth === 0 && !out.type) {
+    out.type = "object";
+  }
+  if (depth === 0 && out.type === "object" && !isPlainRecord(out.properties)) {
+    out.properties = {};
+  }
+  return out;
+}
+
+export function shouldTreatCloseAsError(code?: number): boolean {
+  if (code === undefined) return false;
+  return code !== 1000 && code !== 1005;
+}
+
+export function formatLiveCloseError(
+  label: string,
+  code?: number,
+  rawReason?: unknown,
+  model?: string,
+): string {
+  const reasonText =
+    typeof rawReason === "string"
+      ? rawReason
+      : Buffer.isBuffer(rawReason)
+        ? rawReason.toString("utf8")
+        : "";
+  const cleanReason = scrubSecrets(reasonText.replace(/[\r\n]+/g, " ").trim()).slice(0, 260);
+  const codePart = typeof code === "number" && Number.isFinite(code) ? ` (code ${code})` : "";
+  const lower = cleanReason.toLowerCase();
+
+  let hint = "";
+  if (code === 1007) {
+    if (lower.includes("api key")) {
+      hint = " — Create a valid Gemini API key in Google AI Studio and paste it in Settings → Models.";
+    } else {
+      hint = " — Invalid setup or schema argument.";
+    }
+  } else if (code === 1008) {
+    hint = model
+      ? ` — Key may lack access to "${model}", or billing/key restrictions apply.`
+      : " — Key restrictions or missing model access.";
+  } else if (code === 1011) {
+    hint = " — Upstream server error; retry in a moment.";
+  } else if (code === 1006 && !cleanReason) {
+    hint = " — Network drop or invalid key/model during handshake.";
+  } else if (/\b403\b/.test(cleanReason)) {
+    hint = " — Check API key permissions, billing, or referrer/IP restrictions.";
+  } else if (/\b404\b/.test(cleanReason)) {
+    hint = model
+      ? ` — Model "${model}" or endpoint was not found for this key.`
+      : " — Model or endpoint not found.";
+  } else if (/\b429\b/.test(cleanReason)) {
+    hint = " — Rate limit or quota exceeded on this API key.";
+  }
+
+  const base = `${label} error${codePart}${cleanReason ? `: ${cleanReason}` : ": Session closed unexpectedly."}`;
+  return scrubSecrets(`${base}${hint}`).slice(0, 420);
+}
+
+/** Lightweight key verification against provider REST endpoints without logging or echoing secrets. */
+export async function testProviderApiKey(
+  provider: "gemini" | "openai" | "openrouter",
+  apiKey: string,
+  targetModel?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<KeyTestResult> {
+  const key = apiKey.trim();
+  if (!key) {
+    return { ok: false, message: "Paste and save an API key first." };
+  }
+  const signal = AbortSignal.timeout(8000);
+  try {
+    if (provider === "gemini") {
+      const res = await fetchImpl("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
+        method: "GET",
+        headers: { "x-goog-api-key": key },
+        signal,
+      });
+      const body = (await res.json().catch(() => null)) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+        error?: { code?: number; status?: string; message?: string; details?: Array<{ reason?: string }> };
+      } | null;
+      if (!res.ok) {
+        const reasonTag = body?.error?.details?.[0]?.reason || body?.error?.status || "";
+        const errMsg = scrubSecrets(body?.error?.message || res.statusText || "Request rejected.");
+        return {
+          ok: false,
+          status: res.status,
+          message: `Gemini HTTP ${res.status}${reasonTag ? ` (${reasonTag})` : ""}: ${errMsg}`,
+        };
+      }
+      const models = Array.isArray(body?.models) ? body.models : [];
+      const wanted = (targetModel || DEFAULT_PROVIDER_MODELS["gemini-live"]).replace(/^models\//, "");
+      const exactMatch = models.find((m) => (m.name || "").replace(/^models\//, "") === wanted);
+      const liveModels = models
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("bidiGenerateContent"))
+        .map((m) => (m.name || "").replace(/^models\//, ""))
+        .filter(Boolean);
+      if (exactMatch || liveModels.includes(wanted)) {
+        return {
+          ok: true,
+          status: res.status,
+          message: `Gemini key valid · ${wanted} is accessible.`,
+        };
+      }
+      const sample = liveModels.slice(0, 4).join(", ");
+      return {
+        ok: false,
+        status: res.status,
+        message: sample
+          ? `Key valid, but "${wanted}" was not listed. Live models available: ${sample}.`
+          : `Key valid (${models.length} models listed), but "${wanted}" was not found on this key.`,
+      };
+    }
+
+    if (provider === "openai") {
+      const res = await fetchImpl("https://api.openai.com/v1/models", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${key}` },
+        signal,
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null;
+        const errMsg = scrubSecrets(body?.error?.message || res.statusText || "Request rejected.");
+        return {
+          ok: false,
+          status: res.status,
+          message: `OpenAI HTTP ${res.status}: ${errMsg}`,
+        };
+      }
+      return { ok: true, status: res.status, message: "OpenAI key valid." };
+    }
+
+    const res = await fetchImpl("https://openrouter.ai/api/v1/key", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}` },
+      signal,
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: { message?: string } } | null;
+      const errMsg = scrubSecrets(body?.error?.message || res.statusText || "Request rejected.");
+      return {
+        ok: false,
+        status: res.status,
+        message: `OpenRouter HTTP ${res.status}: ${errMsg}`,
+      };
+    }
+    return { ok: true, status: res.status, message: "OpenRouter key valid." };
+  } catch (err) {
+    return {
+      ok: false,
+      message: scrubSecrets(err instanceof Error ? err.message : "Network error while checking API key."),
+    };
+  }
+}
+
 export function toGeminiFunctionDeclarations(
   tools: UnifiedToolDef[],
   nonBlocking = false,
@@ -596,7 +835,7 @@ export function toGeminiFunctionDeclarations(
     name: tool.name,
     description: tool.description,
     ...(nonBlocking ? { behavior: Behavior.NON_BLOCKING } : {}),
-    parametersJsonSchema: tool.parametersJsonSchema,
+    parametersJsonSchema: sanitizeJsonSchemaForGemini(tool.parametersJsonSchema),
   }));
 }
 
@@ -964,6 +1203,8 @@ export class LiveAgentController {
     const isWakeMode = settings.voiceMode === "wake";
     const wakeWord = settings.wakeWord || settings.assistantName || "SkyDesk";
     let sessionRef: Session | null = null;
+    let handshakeDone = false;
+    const lastClose: { code?: number; reason?: string } = {};
     let transcriptReplyBuf = "";
     let userTranscriptBuf = "";
     let sawOutputTranscript = false;
@@ -997,7 +1238,7 @@ export class LiveAgentController {
           },
           sessionResumption: this.resumptionHandle ? { handle: this.resumptionHandle } : {},
           ...(isExtendedThinking
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
           tools: [{ functionDeclarations }],
         },
@@ -1170,7 +1411,12 @@ export class LiveAgentController {
             if (myGen !== this.sessionGen || this.disposed) return;
             const raw =
               err instanceof Error ? err.message : (err as ErrorEvent)?.message || "Live stream error.";
-            const msg = scrubSecrets(raw);
+            const msg = formatLiveCloseError("Gemini Live", lastClose.code, raw, model);
+            if (!handshakeDone) {
+              // Let the pending connectPromise rejection finalize state once (avoid duplicate flashes).
+              lastClose.reason = raw;
+              return;
+            }
             this.stopVoiceSession({ preserveStatus: true });
             this.deps.onUpdateStatus({
               mode: "error",
@@ -1181,10 +1427,17 @@ export class LiveAgentController {
               reply: msg,
             });
           },
-          onclose: () => {
+          onclose: (ev?: { code?: number; reason?: string }) => {
             if (myGen !== this.sessionGen || this.disposed) return;
+            const closeCode = typeof ev?.code === "number" ? ev.code : lastClose.code;
+            const closeReason = typeof ev?.reason === "string" && ev.reason ? ev.reason : lastClose.reason;
+            lastClose.code = closeCode;
+            lastClose.reason = closeReason;
             const canResume =
-              this.activeMicDesired && Boolean(this.resumptionHandle) && !this.autoResumedOnce;
+              handshakeDone &&
+              this.activeMicDesired &&
+              Boolean(this.resumptionHandle) &&
+              !this.autoResumedOnce;
             this.activeSession = null;
             this.activeProvider = null;
             this.activeKeySignature = "";
@@ -1208,14 +1461,21 @@ export class LiveAgentController {
                 return;
               }
             }
+            // During handshake, let connectPromise's catch emit the single formatted error message.
+            if (!handshakeDone) return;
             if (this.activeMicDesired) {
               this.activeMicDesired = false;
+              const isErr = shouldTreatCloseAsError(closeCode) || Boolean(closeReason?.trim());
+              const statusText = isErr
+                ? formatLiveCloseError("Gemini Live", closeCode, closeReason, model)
+                : "Live session closed";
               this.deps.onUpdateStatus({
-                mode: "idle",
+                mode: isErr ? "error" : "idle",
                 micActive: false,
                 wakeListening: false,
                 screenSharing: false,
-                statusText: "Live session closed",
+                statusText,
+                ...(isErr ? { reply: statusText } : {}),
               });
             }
           },
@@ -1226,6 +1486,7 @@ export class LiveAgentController {
         WS_HANDSHAKE_TIMEOUT_MS,
         "Gemini Live connection timed out. Check your network and API key.",
       );
+      handshakeDone = true;
 
       if (myGen !== this.sessionGen || this.disposed || !this.activeMicDesired) {
         try {
@@ -1295,11 +1556,17 @@ export class LiveAgentController {
     } catch (err) {
       if (myGen !== this.sessionGen) return;
       this.connecting = false;
-      const safeMsg = scrubSecrets(err instanceof Error ? err.message : String(err));
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const codeMatch = errMsg.match(/\(code\s+(\d+)\)/i);
+      const code = codeMatch ? Number(codeMatch[1]) : lastClose.code;
+      const strippedErr = errMsg.replace(/^Live connection closed before setup completed\s*\(code\s+\d+\):\s*/i, "").replace(/^Live connection failed before setup completed:\s*/i, "");
+      const reason = lastClose.reason && errMsg.includes("Abnormal closure") ? lastClose.reason : strippedErr;
+      const safeMsg = formatLiveCloseError("Gemini Live", code, reason, model);
       this.activeMicDesired = false;
       this.deps.onUpdateStatus({
         mode: "error",
         micActive: false,
+        wakeListening: false,
         screenSharing: false,
         statusText: safeMsg,
         reply: safeMsg,
@@ -1341,7 +1608,7 @@ export class LiveAgentController {
       let closedHandled = false;
       let handshakeSettled = false;
 
-      const handleDisconnect = () => {
+      const handleDisconnect = (code?: number, reason?: unknown) => {
         if (closedHandled) return;
         closedHandled = true;
         for (const ac of responseAborts.values()) ac.abort(new Error("Disconnected."));
@@ -1356,12 +1623,17 @@ export class LiveAgentController {
         this.clearFrameTimer();
         if (this.activeMicDesired) {
           this.activeMicDesired = false;
+          const isErr = shouldTreatCloseAsError(code);
+          const statusText = isErr
+            ? formatLiveCloseError("OpenAI Realtime", code, reason, model)
+            : "Realtime session closed";
           this.deps.onUpdateStatus({
-            mode: "idle",
+            mode: isErr ? "error" : "idle",
             micActive: false,
             wakeListening: false,
             screenSharing: false,
-            statusText: "Realtime session closed",
+            statusText,
+            ...(isErr ? { reply: statusText } : {}),
           });
         }
       };
@@ -1435,8 +1707,8 @@ export class LiveAgentController {
         return;
       }
 
-      rt.on("close", handleDisconnect);
-      sock.once("close", handleDisconnect);
+      rt.on("close", () => handleDisconnect());
+      sock.once("close", (code, reason) => handleDisconnect(code, reason));
 
       rt.send({
         type: "session.update",

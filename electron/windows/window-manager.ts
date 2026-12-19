@@ -123,6 +123,7 @@ export class WindowManager {
   private overlayReady = false;
   private pendingOverlayEvents: OverlayEvent[] = [];
   private activeAssistantName = "SkyDesk";
+  private contentProtected = false;
 
   private overlayAutoClearTimer: NodeJS.Timeout | null = null;
   private overlayHideTimer: NodeJS.Timeout | null = null;
@@ -143,8 +144,13 @@ export class WindowManager {
 
   constructor(private readonly callbacks: WindowManagerCallbacks) {}
 
-  createWindows(driver: Win32Driver | null, initialHotkey = "CommandOrControl+Space"): boolean {
+  createWindows(
+    driver: Win32Driver | null,
+    initialHotkey = "CommandOrControl+Space",
+    hideFromCapture = false,
+  ): boolean {
     this.driver = driver;
+    this.contentProtected = Boolean(hideFromCapture);
     const primary = screen.getPrimaryDisplay();
 
     this.createOverlayWindow(primary);
@@ -184,7 +190,7 @@ export class WindowManager {
     overlay.setIgnoreMouseEvents(true);
     overlay.setAlwaysOnTop(true, "screen-saver");
     overlay.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    if (process.platform === "win32") {
+    if (process.platform === "win32" && this.contentProtected) {
       try {
         overlay.setContentProtection(true);
       } catch {
@@ -254,7 +260,7 @@ export class WindowManager {
 
     bar.setAlwaysOnTop(true, "floating");
     bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    if (process.platform === "win32") {
+    if (process.platform === "win32" && this.contentProtected) {
       try {
         bar.setContentProtection(true);
       } catch {
@@ -455,6 +461,23 @@ export class WindowManager {
 
   getOverlayWindow(): BrowserWindow | null {
     return this.overlayWindow;
+  }
+
+  isContentProtected(): boolean {
+    return this.contentProtected;
+  }
+
+  setContentProtection(enabled: boolean): void {
+    this.contentProtected = Boolean(enabled);
+    if (process.platform !== "win32") return;
+    for (const win of [this.overlayWindow, this.barWindow]) {
+      if (!win || win.isDestroyed()) continue;
+      try {
+        win.setContentProtection(this.contentProtected);
+      } catch {
+        // Older Windows builds may ignore content protection
+      }
+    }
   }
 
   resizeBar(width: number, height: number, options: { skipDragDetect?: boolean } = {}): void {

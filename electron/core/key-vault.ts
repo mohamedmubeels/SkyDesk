@@ -48,6 +48,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   wakeWord: DEFAULT_ASSISTANT_NAME,
   teachMode: true,
   voiceResponses: true,
+  hideFromCapture: false,
   enabledPlugins: {
     "win32-input": true,
     "win32-uia": true,
@@ -293,6 +294,7 @@ export class KeyVaultStore {
           base.wakeWordEnabled = base.voiceMode === "wake";
           if (typeof parsed.teachMode === "boolean") base.teachMode = parsed.teachMode;
           if (typeof parsed.voiceResponses === "boolean") base.voiceResponses = parsed.voiceResponses;
+          if (typeof parsed.hideFromCapture === "boolean") base.hideFromCapture = parsed.hideFromCapture;
           if (isPlainObject(parsed.enabledPlugins)) {
             for (const [k, v] of Object.entries(parsed.enabledPlugins)) {
               if (
@@ -390,6 +392,8 @@ export class KeyVaultStore {
       teachMode: typeof partial.teachMode === "boolean" ? partial.teachMode : current.teachMode,
       voiceResponses:
         typeof partial.voiceResponses === "boolean" ? partial.voiceResponses : current.voiceResponses,
+      hideFromCapture:
+        typeof partial.hideFromCapture === "boolean" ? partial.hideFromCapture : Boolean(current.hideFromCapture),
       enabledPlugins: { ...current.enabledPlugins },
     };
 

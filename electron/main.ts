@@ -45,7 +45,12 @@ import type {
   PluginStatus,
 } from "./shared/types";
 import { WindowManager, selectPrimaryScreenSource } from "./windows/window-manager";
-import { LiveAgentController, type AgentNumberedControl } from "./core/live-agent";
+import {
+  LiveAgentController,
+  resolveEffectiveModel,
+  testProviderApiKey,
+  type AgentNumberedControl,
+} from "./core/live-agent";
 
 const APP_USER_MODEL_ID = "com.skydesk.windows";
 const MAX_ACTION_HISTORY = 40;
@@ -949,7 +954,7 @@ async function resolveUiaOrOcrTarget(
       width: Math.max(1, Math.floor(rawW * capScale)),
       height: Math.max(1, Math.floor(rawH * capScale)),
     };
-    const needPark = process.platform !== "win32";
+    const needPark = !windowManager.isContentProtected();
     const parked = needPark ? windowManager.parkBarForCapture() : false;
     if (parked) await delay(50, undefined, { signal });
     try {
@@ -1842,7 +1847,11 @@ if (!hasSingleInstanceLock) {
     });
 
     registerIpcHandlers();
-    const hotkeyOk = windowManager.createWindows(driver, initialSettings.hotkey);
+    const hotkeyOk = windowManager.createWindows(
+      driver,
+      initialSettings.hotkey,
+      Boolean(initialSettings.hideFromCapture),
+    );
     windowManager.updateTrayMenu(initialSettings.hotkey, initialSettings.assistantName);
     if (!hotkeyOk) {
       if (initialSettings.hotkey !== DEFAULT_HOTKEY && windowManager.registerGlobalHotkey(DEFAULT_HOTKEY)) {
@@ -2059,6 +2068,7 @@ if (!hasSingleInstanceLock) {
 
           const updated = keyVault!.saveSettings(nextPartial);
           barState.assistantName = updated.assistantName;
+          windowManager?.setContentProtection(Boolean(updated.hideFromCapture));
           windowManager?.updateTrayMenu(
             windowManager.getRegisteredHotkey() ?? updated.hotkey,
             updated.assistantName,
@@ -2098,6 +2108,25 @@ if (!hasSingleInstanceLock) {
         keyVault.setKey(provider as SecretProvider, key);
         liveAgent?.handleKeyUpdated(provider as SecretProvider);
         return keyVault.loadSettings();
+      },
+    );
+
+    ipcMain.handle(
+      IPC_CHANNELS.KEY_TEST,
+      async (event, provider: unknown, candidateKey?: unknown) => {
+        if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+        if (!keyVault) throw new Error("Settings store not initialized.");
+        if (provider !== "gemini" && provider !== "openai" && provider !== "openrouter") {
+          throw new Error("Unsupported API key provider.");
+        }
+        const trimmedCandidate = typeof candidateKey === "string" ? candidateKey.trim() : "";
+        const apiKey = trimmedCandidate || keyVault.getKey(provider as SecretProvider) || "";
+        const settings = keyVault.loadSettings();
+        const targetModel =
+          provider === "gemini"
+            ? settings.providerModels?.["gemini-live"] || resolveEffectiveModel({ ...settings, provider: "gemini-live" })
+            : undefined;
+        return await testProviderApiKey(provider as SecretProvider, apiKey, targetModel);
       },
     );
 

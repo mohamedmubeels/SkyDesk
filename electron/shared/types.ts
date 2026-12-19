@@ -94,11 +94,18 @@ export interface AppSettings {
   wakeWord: string;
   teachMode: boolean;
   voiceResponses: boolean;
+  hideFromCapture?: boolean;
   enabledPlugins: Record<string, boolean>;
   hasGeminiKey?: boolean;
   hasOpenaiKey?: boolean;
   hasOpenrouterKey?: boolean;
   hotkeyError?: string;
+}
+
+export interface KeyTestResult {
+  ok: boolean;
+  status?: number;
+  message: string;
 }
 
 export interface BarStatusPayload {

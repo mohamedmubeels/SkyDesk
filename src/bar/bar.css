@@ -519,17 +519,29 @@ progress.status-spinner:indeterminate::-webkit-progress-value {
 /* Status Banner for Error / Paused when no drawer is open */
 .inline-banner {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 8px;
-  padding: 6px 12px 9px;
+  padding: 7px 10px 9px 12px;
   border-top: 1px solid var(--color-line);
   font-size: 12.5px;
-  line-height: 1.35;
+  line-height: 1.38;
   color: var(--color-text-2);
   overflow-wrap: anywhere;
-  max-height: 76px;
+  max-height: 112px;
   overflow-y: auto;
+  user-select: text;
   -webkit-app-region: no-drag;
+}
+
+.inline-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.inline-banner-copy {
+  flex: none;
+  margin-top: 1px;
 }
 
 .inline-banner.is-error {
@@ -1164,6 +1176,22 @@ progress.status-spinner:indeterminate::-webkit-progress-value {
 .key-row .btn {
   flex: none;
   min-height: 36px;
+}
+
+.key-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.feedback-with-copy {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  user-select: text;
+  overflow-wrap: anywhere;
 }
 
 .check-list {

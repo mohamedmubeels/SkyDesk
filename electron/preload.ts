@@ -28,6 +28,7 @@ const IPC_CHANNELS = {
   SETTINGS_GET: "skydesk:settings-get",
   SETTINGS_SAVE: "skydesk:settings-save",
   KEY_SET: "skydesk:key-set",
+  KEY_TEST: "skydesk:key-test",
   PLUGINS_GET: "skydesk:plugins-get",
   PLUGIN_TOGGLE: "skydesk:plugin-toggle",
   OVERLAY_EVENT: "skydesk:overlay-event",
@@ -60,6 +61,8 @@ const barApi: SkyDeskBarApi = {
   getSettings: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET),
   saveSettings: (partial: Partial<AppSettings>) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SAVE, partial),
   setApiKey: (provider, key) => ipcRenderer.invoke(IPC_CHANNELS.KEY_SET, provider, key),
+  testApiKey: (provider, candidateKey) =>
+    ipcRenderer.invoke(IPC_CHANNELS.KEY_TEST, provider, candidateKey),
   getPlugins: () => ipcRenderer.invoke(IPC_CHANNELS.PLUGINS_GET),
   togglePlugin: (pluginId, enabled) => ipcRenderer.invoke(IPC_CHANNELS.PLUGIN_TOGGLE, pluginId, enabled),
 };

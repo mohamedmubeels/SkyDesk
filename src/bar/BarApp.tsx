@@ -83,6 +83,7 @@ const PREVIEW_SETTINGS: AppSettings = {
   wakeWord: "SkyDesk",
   teachMode: true,
   voiceResponses: true,
+  hideFromCapture: false,
   enabledPlugins: {
     "win32-input": true,
     "win32-uia": true,
@@ -393,6 +394,7 @@ export function BarApp() {
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [togglingPluginId, setTogglingPluginId] = useState<string | null>(null);
   const [approvalBusyId, setApprovalBusyId] = useState<string | null>(null);
@@ -470,6 +472,8 @@ export function BarApp() {
   const teachModeHintId = useId();
   const voiceResponsesId = useId();
   const voiceResponsesHintId = useId();
+  const hideFromCaptureId = useId();
+  const hideFromCaptureHintId = useId();
   const pluginsHeadingId = useId();
   const approvalTitleId = useId();
   const approvalDescId = useId();
@@ -1632,7 +1636,7 @@ export function BarApp() {
   };
 
   const handleSettingToggle = async (
-    field: "teachMode" | "voiceResponses",
+    field: "teachMode" | "voiceResponses" | "hideFromCapture",
     checked: boolean,
   ) => {
     setFeedback(null);
@@ -1692,8 +1696,15 @@ export function BarApp() {
       setApiKeyInput("");
       setFeedback({
         kind: "ok",
-        text: `${SECRET_PROVIDER_LABELS[secretProvider]} API key encrypted and saved via Windows DPAPI.`,
+        text: `${SECRET_PROVIDER_LABELS[secretProvider]} API key encrypted and saved via Windows DPAPI. Click "Test Key" to verify access.`,
       });
+      if (
+        status.mode === "error" &&
+        /add (?:gemini|openai) api key/i.test(status.statusText) &&
+        secretProviderForModel(settings.provider) === secretProvider
+      ) {
+        setStatus((prev) => ({ ...prev, mode: "idle", statusText: "Ready", reply: "" }));
+      }
     } catch (err) {
       setFeedback({
         kind: "error",
@@ -1701,6 +1712,35 @@ export function BarApp() {
       });
     } finally {
       setSavingKey(false);
+    }
+  };
+
+  const handleTestApiKey = async () => {
+    if (testingKey) return;
+    if (!window.skydeskBar) {
+      setFeedback({ kind: "ok", text: "Preview mode: key verification runs inside desktop app." });
+      return;
+    }
+    const candidate = apiKeyInput.trim();
+    if (!candidate && !hasStoredSecret(settings, secretProvider)) {
+      setFeedback({ kind: "error", text: "Paste or save an API key first." });
+      return;
+    }
+    setTestingKey(true);
+    setFeedback(null);
+    try {
+      const res = await window.skydeskBar.testApiKey(secretProvider, candidate || undefined);
+      setFeedback({
+        kind: res.ok ? "ok" : "error",
+        text: res.message,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to test API key.",
+      });
+    } finally {
+      setTestingKey(false);
     }
   };
 
@@ -2074,7 +2114,16 @@ export function BarApp() {
             role={status.mode === "error" ? "alert" : undefined}
             inert={showApproval || undefined}
           >
-            <span>{status.statusText}</span>
+            <span className="inline-banner-text" dir="auto">{status.statusText}</span>
+            <button
+              type="button"
+              className="btn-copy-inline inline-banner-copy"
+              title="Copy message"
+              aria-label="Copy message"
+              onClick={() => void handleCopyText(status.statusText, "inline-banner")}
+            >
+              {copiedId === "inline-banner" ? <Check size={13} /> : <Copy size={13} />}
+            </button>
           </div>
         )}
 
@@ -2397,6 +2446,26 @@ export function BarApp() {
                       </span>
                     </span>
                   </label>
+
+                  <label className="check-row" htmlFor={hideFromCaptureId} style={{ cursor: "pointer" }}>
+                    <input
+                      id={hideFromCaptureId}
+                      name="hideFromCapture"
+                      type="checkbox"
+                      className="ui-checkbox"
+                      aria-describedby={hideFromCaptureHintId}
+                      checked={Boolean(settings.hideFromCapture)}
+                      onChange={(e) =>
+                        void handleSettingToggle("hideFromCapture", e.target.checked)
+                      }
+                    />
+                    <span className="check-copy">
+                      <span className="check-label">Hide from Screenshots</span>
+                      <span id={hideFromCaptureHintId} className="check-hint">
+                        Off by default so Snipping Tool &amp; Win+Shift+S can capture SkyDesk
+                      </span>
+                    </span>
+                  </label>
                 </div>
 
                 {feedback && (
@@ -2577,16 +2646,37 @@ export function BarApp() {
                         {savingKey ? "Saving…" : "Save"}
                       </button>
                     </div>
+                    <div className="key-actions-row">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        disabled={testingKey || (!hasCurrentSecret && apiKeyInput.trim().length === 0)}
+                        onClick={() => void handleTestApiKey()}
+                      >
+                        {testingKey ? "Testing…" : "Test Key"}
+                      </button>
+                      <span className="field-hint">
+                        Checks key validity and live model access.
+                      </span>
+                    </div>
                   </div>
                 </form>
 
                 {feedback && (
-                  <p
-                    className={`feedback-msg is-${feedback.kind}`}
-                    role={feedback.kind === "error" ? "alert" : "status"}
-                  >
-                    {feedback.text}
-                  </p>
+                  <div className={`feedback-msg is-${feedback.kind} feedback-with-copy`} role={feedback.kind === "error" ? "alert" : "status"}>
+                    <span>{feedback.text}</span>
+                    {feedback.kind === "error" && (
+                      <button
+                        type="button"
+                        className="btn-copy-inline"
+                        title="Copy error"
+                        aria-label="Copy error"
+                        onClick={() => void handleCopyText(feedback.text, "models-feedback")}
+                      >
+                        {copiedId === "models-feedback" ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,9 +12,14 @@ import {
   LiveAgentController,
   OpenAiToolTurnTracker,
   buildSystemPrompt,
+  formatLiveCloseError,
   matchWakePhrase,
   resamplePcm16Base64,
   resolveEffectiveModel,
+  sanitizeJsonSchemaForGemini,
+  shouldTreatCloseAsError,
+  testProviderApiKey,
+  toGeminiFunctionDeclarations,
   type ActionExecutorBridge,
 } from "../electron/core/live-agent";
 import { assessActionRisk, describeDesktopAction, scrubSecrets } from "../electron/core/policy";
@@ -233,4 +238,151 @@ test("live-agent strict numeric guards, OpenAiToolTurnTracker orphan safety, and
   assert.equal(resScrollNull.ok, false);
   assert.equal(executed.length, 0);
   agent.dispose();
+});
+
+test("sanitizeJsonSchemaForGemini strips draft 2020-12 keywords and normalizes bounds", () => {
+  const cleaned = sanitizeJsonSchemaForGemini({
+    type: "object",
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    additionalProperties: false,
+    properties: {
+      depth: {
+        type: "integer",
+        exclusiveMinimum: 0,
+        maximum: 9007199254740991,
+        default: 1,
+        description: "Levels",
+      },
+      mode: {
+        type: ["string", "null"],
+        const: "fast",
+      },
+      excludes: {
+        type: "array",
+        default: [],
+        items: { type: "string", $comment: "glob" },
+      },
+    },
+    required: ["depth"],
+  });
+
+  assert.equal("$schema" in cleaned, false);
+  assert.equal("additionalProperties" in cleaned, false);
+  const props = cleaned.properties as Record<string, Record<string, unknown>>;
+  assert.equal(props.depth.minimum, 1);
+  assert.equal("exclusiveMinimum" in props.depth, false);
+  assert.equal("maximum" in props.depth, false);
+  assert.equal("default" in props.depth, false);
+  assert.equal(props.mode.type, "string");
+  assert.deepEqual(props.mode.enum, ["fast"]);
+  assert.equal("default" in props.excludes, false);
+  assert.equal("$comment" in (props.excludes.items as Record<string, unknown>), false);
+
+  const decls = toGeminiFunctionDeclarations([
+    {
+      name: "mcp__fs__tree",
+      description: "Tree",
+      parametersJsonSchema: {
+        type: "object",
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        properties: { depth: { type: "integer", exclusiveMinimum: 0 } },
+      },
+    },
+  ], true);
+  assert.equal("$schema" in (decls[0].parametersJsonSchema as Record<string, unknown>), false);
+});
+
+test("formatLiveCloseError surfaces codes cleanly, scrubs secrets, and never uses ThinkingLevel.MINIMAL", () => {
+  assert.equal(shouldTreatCloseAsError(1000), false);
+  assert.equal(shouldTreatCloseAsError(1005), false);
+  assert.equal(shouldTreatCloseAsError(1007), true);
+  assert.equal(shouldTreatCloseAsError(1008), true);
+
+  const err1007 = formatLiveCloseError(
+    "Gemini Live",
+    1007,
+    "API key not valid. Please pass a valid API key. AIzaSyD1234567890123456789012345",
+    "gemini-3.8-live",
+  );
+  assert.ok(err1007.includes("code 1007"));
+  assert.ok(err1007.includes("Google AI Studio"));
+  assert.ok(!err1007.includes("AIzaSy"));
+
+  const err1008 = formatLiveCloseError("Gemini Live", 1008, "Permission denied", "gemini-3.8-live");
+  assert.ok(err1008.includes("code 1008"));
+  assert.ok(err1008.includes("gemini-3.8-live"));
+
+  const liveSource = readFileSync(join(process.cwd(), "electron/core/live-agent.ts"), "utf8");
+  assert.equal(liveSource.includes("ThinkingLevel.MINIMAL"), false);
+  assert.ok(liveSource.includes("ThinkingLevel.LOW"));
+});
+
+test("KeyVaultStore defaults hideFromCapture to false and WindowManager guards content protection", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skydesk-cap-"));
+  try {
+    const kv = new KeyVaultStore(dir, makeCrypto());
+    assert.equal(kv.loadSettings().hideFromCapture, false);
+    const updated = kv.saveSettings({ hideFromCapture: true });
+    assert.equal(updated.hideFromCapture, true);
+    assert.equal(kv.saveSettings({ hideFromCapture: false }).hideFromCapture, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const wmSource = readFileSync(join(process.cwd(), "electron/windows/window-manager.ts"), "utf8");
+  assert.equal(/if \(process\.platform === "win32"\) \{\s*try \{\s*(?:bar|overlay)\.setContentProtection\(true\)/.test(wmSource), false);
+});
+
+test("testProviderApiKey reports Gemini validity, missing model list, and scrubbed HTTP errors", async () => {
+  const okRes = await testProviderApiKey(
+    "gemini",
+    "AIzaFakeValidTestKey1234567890",
+    "gemini-3.8-live",
+    (async () =>
+      new Response(
+        JSON.stringify({
+          models: [{ name: "models/gemini-3.8-live", supportedGenerationMethods: ["bidiGenerateContent"] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch,
+  );
+  assert.equal(okRes.ok, true);
+  assert.ok(okRes.message.includes("gemini-3.8-live"));
+
+  const missingModel = await testProviderApiKey(
+    "gemini",
+    "AIzaFakeValidTestKey1234567890",
+    "gemini-3.8-live",
+    (async () =>
+      new Response(
+        JSON.stringify({
+          models: [{ name: "models/gemini-live-alt", supportedGenerationMethods: ["bidiGenerateContent"] }],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as typeof fetch,
+  );
+  assert.equal(missingModel.ok, false);
+  assert.ok(missingModel.message.includes("gemini-live-alt"));
+
+  const invalidKey = await testProviderApiKey(
+    "gemini",
+    "AIzaSyD1234567890123456789012345",
+    "gemini-3.8-live",
+    (async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            status: "INVALID_ARGUMENT",
+            message: "API key not valid: AIzaSyD1234567890123456789012345",
+            details: [{ reason: "API_KEY_INVALID" }],
+          },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      )) as typeof fetch,
+  );
+  assert.equal(invalidKey.ok, false);
+  assert.ok(invalidKey.message.includes("HTTP 400"));
+  assert.ok(invalidKey.message.includes("API_KEY_INVALID"));
+  assert.ok(!invalidKey.message.includes("AIzaSy"));
 });
