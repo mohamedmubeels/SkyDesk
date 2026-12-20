@@ -168,7 +168,7 @@ test("HTML CSP, BAR_COMMAND 16KB payload bound, and Electron sandbox/isMainFrame
         };
         constructor(opts: Record<string, unknown>) {
           createdOpts.push(opts);
-          if (createdOpts.length === 2) barWc = this.webContents;
+          if (opts.focusable !== false) barWc = this.webContents;
         }
         isDestroyed = () => false;
         isVisible = () => false;

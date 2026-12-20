@@ -24,9 +24,27 @@ const VALID_SECRET_PROVIDERS = new Set<SecretProvider>(["gemini", "openai", "ope
 const MAX_HISTORY_ENTRIES = 80;
 const MAX_HISTORY_TEXT_CHARS = 1200;
 const MAX_SETTINGS_STR_CHARS = 128;
+const MAX_BAR_COORD = 32768;
+
+export function sanitizeBarPosition(raw: unknown): { x: number; y: number } | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as { x?: unknown; y?: unknown };
+  if (typeof obj.x !== "number" || typeof obj.y !== "number") return undefined;
+  if (!Number.isFinite(obj.x) || !Number.isFinite(obj.y)) return undefined;
+  const x = Math.round(obj.x);
+  const y = Math.round(obj.y);
+  if (Math.abs(x) > MAX_BAR_COORD || Math.abs(y) > MAX_BAR_COORD) return undefined;
+  return { x, y };
+}
 
 export const DEFAULT_HOTKEY = "CommandOrControl+Space";
 export const DEFAULT_ASSISTANT_NAME = "SkyDesk";
+
+function cleanInstructions(value: string): string {
+  return scrubSecrets(value.replace(/[\p{Cf}\u0000-\u0009\u000b-\u001f]/gu, " ").trim()).slice(0, 1500);
+}
 
 function migrateRetiredModel(model: string): string {
   const trimmed = model.trim();
@@ -53,9 +71,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   alwaysOnMic: false,
   wakeWordEnabled: false,
   wakeWord: DEFAULT_ASSISTANT_NAME,
+  actionSpeed: "balanced",
+  customInstructions: "",
   teachMode: true,
   voiceResponses: true,
   hideFromCapture: false,
+  barPosition: null,
   enabledPlugins: {
     "win32-input": true,
     "win32-uia": true,
@@ -348,9 +369,17 @@ export class KeyVaultStore {
             }
             parsedBase.alwaysOnMic = parsedBase.voiceMode === "wake";
             parsedBase.wakeWordEnabled = parsedBase.voiceMode === "wake";
+            if (parsed.actionSpeed === "deliberate" || parsed.actionSpeed === "fast") {
+              parsedBase.actionSpeed = parsed.actionSpeed;
+            }
+            if (typeof parsed.customInstructions === "string") {
+              parsedBase.customInstructions = cleanInstructions(parsed.customInstructions);
+            }
             if (typeof parsed.teachMode === "boolean") parsedBase.teachMode = parsed.teachMode;
             if (typeof parsed.voiceResponses === "boolean") parsedBase.voiceResponses = parsed.voiceResponses;
             if (typeof parsed.hideFromCapture === "boolean") parsedBase.hideFromCapture = parsed.hideFromCapture;
+            const barPos = sanitizeBarPosition(parsed.barPosition);
+            if (barPos !== undefined) parsedBase.barPosition = barPos;
             if (isPlainObject(parsed.enabledPlugins)) {
               for (const [k, v] of Object.entries(parsed.enabledPlugins)) {
                 if (
@@ -451,11 +480,20 @@ export class KeyVaultStore {
       alwaysOnMic: voiceMode === "wake",
       wakeWordEnabled: voiceMode === "wake",
       wakeWord,
+      actionSpeed:
+        partial.actionSpeed === "deliberate" || partial.actionSpeed === "balanced" || partial.actionSpeed === "fast"
+          ? partial.actionSpeed : current.actionSpeed,
+      customInstructions: typeof partial.customInstructions === "string"
+        ? cleanInstructions(partial.customInstructions) : current.customInstructions,
       teachMode: typeof partial.teachMode === "boolean" ? partial.teachMode : current.teachMode,
       voiceResponses:
         typeof partial.voiceResponses === "boolean" ? partial.voiceResponses : current.voiceResponses,
       hideFromCapture:
         typeof partial.hideFromCapture === "boolean" ? partial.hideFromCapture : Boolean(current.hideFromCapture),
+      barPosition: (() => {
+        const barPos = sanitizeBarPosition(partial.barPosition);
+        return barPos !== undefined ? barPos : (current.barPosition ?? null);
+      })(),
       enabledPlugins: { ...current.enabledPlugins },
     };
 

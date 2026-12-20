@@ -221,6 +221,7 @@ export interface ActionExecutorWindowManager {
   restoreBar(): void;
   parkBarForCapture(point?: ScreenPoint): boolean;
   getBarWindow(): { getBounds(): ScreenRect } | null;
+  getActiveCaptureDisplay?(): { bounds: ScreenRect };
   getLastExternalWindow(): { hwnd: bigint } | null;
   releaseFocusToExternalWindow(driver?: Win32Driver | null): boolean;
   releaseFocusWithDetails(driver?: Win32Driver | null): {
@@ -239,6 +240,7 @@ export interface ActionExecutorDeps {
   mcpHost: Pick<McpPluginHost, "requiresApproval" | "callTool">;
   onUpdateStatus: (patch: Partial<BarStatusPayload>) => void;
   isMicActive: () => boolean;
+  onApprovalDeclined?: () => void;
   screenAdapter?: ScreenAdapter;
 }
 
@@ -312,7 +314,7 @@ export class ActionExecutor {
       });
       this.actionDisplayBounds.set(action, disp);
     }
-    return action;
+    return this.bindDisplayBounds(action, displayBounds);
   }
 
   private resolveActionCoords(action: DesktopAction, nx: number, ny: number): {
@@ -328,7 +330,7 @@ export class ActionExecutor {
         displayBounds: bound.displayBounds,
       };
     }
-    const boundDisplay = this.actionDisplayBounds.get(action);
+    const boundDisplay = this.actionDisplayBounds.get(action) ?? this.deps.windowManager.getActiveCaptureDisplay?.().bounds;
     const displayBounds = boundDisplay ?? this.screenAdapter.getPrimaryDisplayBounds();
     return {
       phys: normalizedToPhysical(nx, ny, displayBounds, this.screenAdapter),
@@ -375,6 +377,7 @@ export class ActionExecutor {
     actions: DesktopAction[],
     task: string,
     externalSignal?: AbortSignal,
+    options?: { intermediate?: boolean },
   ): Promise<{ ok: boolean; summary: string }> {
     if (externalSignal?.aborted) {
       return Promise.reject(new ActionCancelledError("Cancelled."));
@@ -390,7 +393,7 @@ export class ActionExecutor {
     };
     externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
 
-    const run = this.runBatchInternal(actions, task, controller).finally(() => {
+    const run = this.runBatchInternal(actions, task, controller, options?.intermediate === true).finally(() => {
       externalSignal?.removeEventListener("abort", onExternalAbort);
     });
     this.activeRun = run;
@@ -401,6 +404,7 @@ export class ActionExecutor {
     actions: DesktopAction[],
     task: string,
     controller: AbortController,
+    intermediate: boolean,
   ): Promise<{ ok: boolean; summary: string }> {
     let finalSummary = "Done";
     let placedPersistentOverlay = false;
@@ -442,8 +446,8 @@ export class ActionExecutor {
 
       const safeSummary = scrubSecrets(finalSummary);
       this.deps.onUpdateStatus({
-        mode: "done",
-        reply: safeSummary,
+        mode: intermediate ? "working" : "done",
+        reply: intermediate ? "" : safeSummary,
         statusText: capStatusText(safeSummary, 160),
         approval: null,
       });
@@ -566,7 +570,7 @@ export class ActionExecutor {
     }
   }
 
-  private async ensureExternalFocus(signal: AbortSignal, alreadyReleased = false): Promise<void> {
+  private async ensureExternalFocus(signal: AbortSignal, alreadyReleased = false, expected?: bigint): Promise<void> {
     const { driver, windowManager } = this.deps;
     if (!alreadyReleased) {
       const res = windowManager.releaseFocusWithDetails(driver);
@@ -576,6 +580,10 @@ export class ActionExecutor {
     }
     if (!driver) return;
     const active = driver.activeWindowInfo();
+    signal.throwIfAborted();
+    if (expected !== undefined && active?.hwnd !== expected) {
+      throw new Error("Paused · Foreground window changed");
+    }
     if (!active || active.hwnd === 0n || active.pid === process.pid) {
       throw new Error("Paused · Click a target window first, then try again.");
     }
@@ -589,6 +597,8 @@ export class ActionExecutor {
     const settings = this.deps.keyVault.loadSettings();
     const { driver, windowManager, mcpHost } = this.deps;
 
+    if (isPointerAction(action)) this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
+    let keyboardTarget: bigint | undefined;
     let controlLabel: string | undefined;
     let isPasswordField = false;
     let releasedExternalFocus = false;
@@ -623,6 +633,7 @@ export class ActionExecutor {
         active && active.pid !== process.pid
           ? active.hwnd
           : windowManager.getLastExternalWindow()?.hwnd ?? null;
+      keyboardTarget = externalHwnd ?? undefined;
       if (externalHwnd !== null && this.lastClickedHwnd !== null && externalHwnd === this.lastClickedHwnd) {
         isPasswordField = this.lastClickedIsPassword;
       }
@@ -651,6 +662,7 @@ export class ActionExecutor {
     if (risk.requiresApproval) {
       const allowed = await this.requestApproval(risk, action, signal);
       if (!allowed) {
+        if (!signal.aborted) this.deps.onApprovalDeclined?.();
         throw new ActionCancelledError("Action cancelled.");
       }
       this.deps.onUpdateStatus({
@@ -664,10 +676,10 @@ export class ActionExecutor {
 
     switch (action.type) {
       case "move": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
         const { phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
         await driver.glideTo(phys, {
+          speed: settings.actionSpeed,
           signal,
           onFrame: (pt) => {
             const payload = physicalToOverlayCursor(pt, action.label, undefined, this.screenAdapter);
@@ -684,7 +696,6 @@ export class ActionExecutor {
       case "click":
       case "double_click":
       case "right_click": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
         const { dip, phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
@@ -694,6 +705,7 @@ export class ActionExecutor {
         }
 
         await driver.glideTo(phys, {
+          speed: settings.actionSpeed,
           signal,
           onFrame: (pt) => {
             const payload = physicalToOverlayCursor(pt, action.target, undefined, this.screenAdapter);
@@ -729,7 +741,6 @@ export class ActionExecutor {
       }
 
       case "drag": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
         const origin = this.resolveActionCoords(action, action.from_x, action.from_y);
@@ -742,7 +753,7 @@ export class ActionExecutor {
         await driver.drag(origin.phys, dest.phys, signal, (pt) => {
           const payload = physicalToOverlayCursor(pt, "Dragging", undefined, this.screenAdapter);
           windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
-        });
+        }, settings.actionSpeed);
         windowManager.sendOverlayEvent(
           { type: "halo", x: action.to_x, y: action.to_y, ok: true },
           { displayBounds: dest.displayBounds },
@@ -751,15 +762,15 @@ export class ActionExecutor {
       }
 
       case "scroll": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
-        windowManager.releaseFocusToExternalWindow(driver);
-        await delay(35, undefined, { signal });
+        const focus = windowManager.releaseFocusWithDetails(driver);
+        if (focus.changedFocus) await delay(35, undefined, { signal });
 
         if (action.x !== undefined && action.y !== undefined) {
           const target = this.resolveActionCoords(action, action.x, action.y);
           await driver.glideTo(target.phys, {
+            speed: settings.actionSpeed,
             signal,
             onFrame: (pt) => {
               const payload = physicalToOverlayCursor(pt, "Scroll", undefined, this.screenAdapter);
@@ -793,8 +804,8 @@ export class ActionExecutor {
               ) ?? candidates[1];
             const safePhys = this.screenAdapter.dipToScreenPoint(safeDip);
             await driver.glideTo(safePhys, {
+              speed: settings.actionSpeed,
               signal,
-              durationMs: 140,
               onFrame: (pt) => {
                 const payload = physicalToOverlayCursor(pt, undefined, undefined, this.screenAdapter);
                 windowManager.sendOverlayEvent(payload.event, { displayBounds: payload.displayBounds });
@@ -807,20 +818,19 @@ export class ActionExecutor {
       }
 
       case "type": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
-        await this.ensureExternalFocus(signal, releasedExternalFocus);
-        await driver.typeText(action.text, signal);
+        await this.ensureExternalFocus(signal, releasedExternalFocus, keyboardTarget);
+        await driver.typeText(action.text, signal, settings.actionSpeed);
         if (action.submit) {
+          await this.ensureExternalFocus(signal, true, keyboardTarget);
           driver.pressChord("enter");
         }
         return "Typed text";
       }
 
       case "key": {
-        this.assertPluginEnabled("win32-input", "Windows Native Input Controller", settings);
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
-        await this.ensureExternalFocus(signal, releasedExternalFocus);
+        await this.ensureExternalFocus(signal, releasedExternalFocus, keyboardTarget);
 
         const isEscape = normalizeChord(action.keys) === "escape";
         const wasArmed = isEscape && windowManager.isDoubleEscapeArmed();
@@ -842,7 +852,7 @@ export class ActionExecutor {
 
       case "annotate": {
         const displayBounds =
-          this.actionDisplayBounds.get(action) ?? this.screenAdapter.getPrimaryDisplayBounds();
+          this.actionDisplayBounds.get(action) ?? windowManager.getActiveCaptureDisplay?.().bounds ?? this.screenAdapter.getPrimaryDisplayBounds();
         windowManager.sendOverlayEvent(
           {
             type: "mark",

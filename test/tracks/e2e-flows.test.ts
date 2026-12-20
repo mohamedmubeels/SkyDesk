@@ -396,6 +396,27 @@ test("E2E flow (b): Always-On Wake standby ignores chatter and executes action a
       }
       assert.ok(driverEvents.includes("scroll:5"), `Expected scroll:5, got ${driverEvents.join(",")}`);
       assert.ok(statusUpdates.some((p) => p.statusText?.includes("Nova awake")));
+
+      // A typed correction must get a fresh abort signal on the same live socket.
+      agent.interruptTurn();
+      await agent.handleUserCommand("scroll up instead", new AbortController().signal);
+      const emit = onMessageCb as (m: Record<string, unknown>) => void;
+      emit({
+        usageMetadata: { totalTokenCount: 210 },
+        toolCall: { functionCalls: [{ id: "t3", name: "desktop_scroll", args: { dy: -3 } }] },
+      });
+      for (let i = 0; i < 100 && !driverEvents.includes("scroll:-3"); i++) {
+        await new Promise(r => setTimeout(r, 10));
+      }
+      assert.ok(driverEvents.includes("scroll:-3"));
+      assert.ok(statusUpdates.some(p => p.usage?.tokens === 210));
+      agent.stopVoiceSession();
+      await agent.startVoiceSession();
+      (onMessageCb as (m: Record<string, unknown>) => void)({
+        toolCall: { functionCalls: [{ id: "t4", name: "desktop_scroll", args: { dy: 11 } }] },
+      });
+      await new Promise(r => setTimeout(r, 30));
+      assert.ok(!driverEvents.includes("scroll:11"), "A restarted standby must require a fresh wake phrase.");
     } finally {
       agent.dispose();
     }

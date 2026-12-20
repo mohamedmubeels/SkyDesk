@@ -10,8 +10,8 @@ export default defineConfig({
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        bar: resolve(__dirname, "bar.html"),
-        overlay: resolve(__dirname, "overlay.html"),
+        bar: resolve(import.meta.dirname, "bar.html"),
+        overlay: resolve(import.meta.dirname, "overlay.html"),
       },
     },
   },

@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { ActionSpeed } from "../shared/types";
 import koffi from "koffi";
 import { checkUserTakeover, type Point } from "./input-guard";
 import { normalizeChord } from "./policy";
@@ -84,6 +85,7 @@ export interface Win32Driver {
     options?: {
       from?: Point;
       durationMs?: number;
+      speed?: ActionSpeed;
       signal?: AbortSignal;
       allowedMouseButtons?: readonly number[];
       onFrame?: (pt: Point) => void;
@@ -96,10 +98,23 @@ export interface Win32Driver {
     signal?: AbortSignal,
     options?: { skipGlide?: boolean },
   ): Promise<void>;
-  drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void): Promise<void>;
+  drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void, speed?: ActionSpeed): Promise<void>;
   scroll(dy: number, dx?: number): void;
-  typeText(text: string, signal?: AbortSignal): Promise<void>;
+  typeText(text: string, signal?: AbortSignal, speed?: ActionSpeed): Promise<void>;
   pressChord(chord: string): void;
+}
+
+export function glideDuration(distance: number, speed: ActionSpeed = "balanced"): number {
+  const base = Math.min(210, Math.max(55, distance * 0.16));
+  return Math.round(base * (speed === "fast" ? 0.45 : speed === "deliberate" ? 2 : 1));
+}
+
+// Keep per-character focus and takeover checks. Yield between small groups of plain
+// characters, and after any key that can move focus to a different control.
+export function typingCadence(speed: ActionSpeed = "balanced") {
+  if (speed === "fast") return { group: 8, delay: 2 };
+  if (speed === "deliberate") return { group: 1, delay: 25 };
+  return { group: 3, delay: 6 };
 }
 
 /** Minimum-jerk trajectory s(t) = 10t^3 - 15t^4 + 6t^5 for smooth human-like motion. */
@@ -253,6 +268,7 @@ export function createWin32Driver(): Win32Driver {
     options: {
       from?: Point;
       durationMs?: number;
+      speed?: ActionSpeed;
       signal?: AbortSignal;
       allowedMouseButtons?: readonly number[];
       onFrame?: (pt: Point) => void;
@@ -272,12 +288,15 @@ export function createWin32Driver(): Win32Driver {
       options.onFrame?.(landed);
       return landed;
     }
-    const duration = options.durationMs ?? Math.min(260, Math.max(65, Math.round(dist * 0.2)));
-    const steps = Math.max(6, Math.min(22, Math.round(duration / 12)));
+    const duration = options.durationMs ?? glideDuration(dist, options.speed);
+    const steps = Math.max(3, Math.min(36, Math.round(duration / 12)));
+    const started = performance.now();
     let expected = start;
 
     for (let i = 1; i <= steps; i += 1) {
       assertNoTakeover(i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
+      // Skip overdue samples when Windows timers or a busy renderer run late.
+      if (duration > 0) i = Math.min(steps, Math.max(i, Math.floor((performance.now() - started) * steps / duration) + 1));
       const t = minimumJerk(i / steps);
       const next: Point = {
         x: Math.round(start.x + (rx - start.x) * t),
@@ -286,7 +305,7 @@ export function createWin32Driver(): Win32Driver {
       expected = move(next, bounds);
       options.onFrame?.(expected);
       if (i < steps) {
-        await delay(Math.max(7, Math.round(duration / steps)), undefined, {
+        await delay(Math.max(1, Math.round(started + i * duration / steps - performance.now())), undefined, {
           signal: options.signal,
         });
       }
@@ -345,8 +364,7 @@ export function createWin32Driver(): Win32Driver {
     move,
     glideTo,
     async click(pt, button = "left", count = 1, signal, options) {
-      const landed = options?.skipGlide ? cursorPos() : await glideTo(pt, { signal });
-      assertNoTakeover(options?.skipGlide ? undefined : landed, signal);
+      const landed = options?.skipGlide ? pt : await glideTo(pt, { signal });
       const downFlag =
         button === "right"
           ? MOUSEEVENTF_RIGHTDOWN
@@ -360,6 +378,7 @@ export function createWin32Driver(): Win32Driver {
             ? MOUSEEVENTF_MIDDLEUP
             : MOUSEEVENTF_LEFTUP;
       for (let i = 0; i < count; i += 1) {
+        assertNoTakeover(landed, signal);
         let isDown = false;
         try {
           sendMouseInput(downFlag);
@@ -371,8 +390,8 @@ export function createWin32Driver(): Win32Driver {
         if (i < count - 1) await delay(60, undefined, { signal });
       }
     },
-    async drag(from, to, signal, onFrame) {
-      const landed = await glideTo(from, { signal, onFrame });
+    async drag(from, to, signal, onFrame, speed) {
+      const landed = await glideTo(from, { signal, onFrame, speed });
       assertNoTakeover(landed, signal);
       let isDown = false;
       try {
@@ -381,7 +400,7 @@ export function createWin32Driver(): Win32Driver {
         await delay(35, undefined, { signal });
         await glideTo(to, {
           from: landed,
-          durationMs: 300,
+          durationMs: speed === "fast" ? 150 : speed === "deliberate" ? 520 : 300,
           signal,
           allowedMouseButtons: [1],
           onFrame,
@@ -400,7 +419,9 @@ export function createWin32Driver(): Win32Driver {
         sendMouseInput(MOUSEEVENTF_HWHEEL, 0, 0, clampedX * 120);
       }
     },
-    async typeText(text: string, signal?: AbortSignal) {
+    async typeText(text: string, signal?: AbortSignal, speed?: ActionSpeed) {
+      const cadence = typingCadence(speed);
+      let sent = 0;
       const targetWin = BigInt(getForegroundWindow());
       for (let i = 0; i < text.length; i += 1) {
         assertNoTakeover(undefined, signal);
@@ -437,7 +458,11 @@ export function createWin32Driver(): Win32Driver {
             }
           }
         }
-        await delay(6, undefined, { signal });
+        sent++;
+        if (sent >= cadence.group || /[\r\n\t]/.test(ch)) {
+          sent = 0;
+          await delay(cadence.delay, undefined, { signal });
+        }
       }
     },
     pressChord(chord: string) {

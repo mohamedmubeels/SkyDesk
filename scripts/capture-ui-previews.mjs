@@ -37,7 +37,12 @@ const barApi = {
   onAudioOutput: (cb) => subscribe("skydesk:bar-audio-output", cb),
   onRequestFrame: (cb) => subscribe("skydesk:bar-request-frame", () => cb()),
   onHistoryUpdate: (cb) => subscribe("skydesk:history-update", cb),
+  onExpand: (cb) => subscribe("skydesk:bar-expand", () => cb()),
   resizeBar: (w, h) => ipcRenderer.send("skydesk:bar-resize", w, h),
+  moveBar: () => {},
+  resetBarPosition: async () => {},
+  hideToTray: async () => {},
+  quitApp: async () => {},
   sendTextCommand: async () => {},
   toggleMic: async () => {},
   stopExecution: async () => {},
@@ -77,7 +82,7 @@ const PREVIEW_SETTINGS = {
   providerModels: {
     "gemini-live": "gemini-3.8-live",
     "openai-realtime": "gpt-realtime-2.1",
-    "openrouter-live": "google/gemini-2.5-flash",
+    "openrouter-live": "google/gemini-3.5-flash-lite",
     ollama: "qwen2.5vl",
     offline: "offline",
   },
@@ -224,6 +229,7 @@ async function saveCapture(win, fileName) {
   if (!png || png.length <= 1024) {
     throw new Error(`Captured PNG for ${fileName} is unexpectedly empty (${png?.length ?? 0} bytes).`);
   }
+  console.log("Rendered", fileName);
   const dest = join(OUT_DIR, fileName);
   writeFileSync(dest, png);
   return { fileName, dest, bytes: statSync(dest).size };
@@ -253,7 +259,7 @@ async function main() {
   ipcMain.handle("skydesk:history-get", () => PREVIEW_HISTORY);
   ipcMain.on("skydesk:bar-resize", (_ev, width, height) => {
     if (!barWin || barWin.isDestroyed()) return;
-    const w = Math.max(368, Math.min(760, Math.ceil(Number(width) || 368)));
+    const w = Math.max(92, Math.min(760, Math.ceil(Number(width) || 368)));
     const h = Math.max(98, Math.min(760, Math.ceil(Number(height) || 98)));
     barWin.setContentSize(w, h);
   });
@@ -262,8 +268,7 @@ async function main() {
     width: 368,
     height: 112,
     frame: false,
-    transparent: false,
-    backgroundColor: "#d9e2ef",
+    transparent: true,
     show: false,
     paintWhenInitiallyHidden: true,
     webPreferences: {
@@ -284,8 +289,35 @@ async function main() {
   // 1. Idle pill
   currentStatus = { ...BASE_STATUS, mode: "idle", statusText: "Ready" };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(368, 108);
+  barWin.setContentSize(400, 108);
+  await delay(140);
   results.push(await saveCapture(barWin, "01-bar-idle.png"));
+
+  // 1b. Turn Off popover (Hide to Tray / Quit SkyDesk)
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('button[aria-label="Turn off or hide SkyDesk"]')?.click();
+  `);
+  barWin.setContentSize(400, 196);
+  await delay(200);
+  results.push(await saveCapture(barWin, "08-bar-turnoff-popover.png"));
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('button[aria-label="Turn off or hide SkyDesk"]')?.click();
+  `);
+  barWin.setContentSize(400, 108);
+  await delay(120);
+
+  // 1c. Collapsed floating movable orb icon (via double-click on orb)
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.orb-handle')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  `);
+  barWin.setContentSize(112, 112);
+  await delay(220);
+  results.push(await saveCapture(barWin, "09-bar-collapsed-orb.png"));
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.orb-handle')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  `);
+  barWin.setContentSize(400, 108);
+  await delay(180);
 
   // 2. Active listening state with live fluid wave canvas
   currentStatus = {
@@ -297,10 +329,17 @@ async function main() {
     statusText: "Gemini Live · Listening",
   };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(448, 112);
+  await barWin.webContents.executeJavaScript("document.querySelector('.command-input')?.focus()");
+  barWin.setContentSize(476, 112);
   await delay(260);
   results.push(await saveCapture(barWin, "02-bar-listening.png"));
 
+  await barWin.webContents.executeJavaScript("document.activeElement?.blur()");
+  await delay(1950);
+  if (!await barWin.webContents.executeJavaScript(`!!document.querySelector('.voice-orb img')?.naturalWidth`)) {
+    throw new Error("Missing compact voice icon.");
+  }
+  results.push(await saveCapture(barWin, "02b-voice-compact.png"));
   // 3. Extended thinking / working pill state
   currentStatus = {
     ...BASE_STATUS,
@@ -310,8 +349,12 @@ async function main() {
     statusText: "Thinking · Analyzing UIA controls…",
   };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(448, 112);
+  barWin.setContentSize(476, 112);
   results.push(await saveCapture(barWin, "03-bar-thinking-working.png"));
+  if (!(await barWin.webContents.executeJavaScript(`
+    !!document.querySelector('.task-progress') && !!document.querySelector('.command-input') &&
+      !!document.querySelector('button[aria-label="Stop"]')
+  `))) throw new Error("Missing steering, progress or Stop during work.");
 
   // Reset to idle before opening Settings drawer
   currentStatus = { ...BASE_STATUS, mode: "idle", statusText: "Ready" };
@@ -328,8 +371,12 @@ async function main() {
   await barWin.webContents.executeJavaScript(`
     document.querySelector('button[role="tab"][id$="-tab-general"]')?.click();
   `);
-  barWin.setContentSize(492, 640);
-  await delay(260);
+  barWin.setContentSize(492, 820);
+  await delay(300);
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.window-power-card')?.scrollIntoView({ block: 'end' });
+  `);
+  await delay(120);
   results.push(await saveCapture(barWin, "04-settings-general.png"));
 
   // 5. Settings -> Models tab
@@ -337,7 +384,7 @@ async function main() {
     document.querySelector('button[role="tab"][id$="-tab-models"]')?.click();
   `);
   barWin.setContentSize(492, 540);
-  await delay(260);
+  await delay(320);
   results.push(await saveCapture(barWin, "05-settings-models.png"));
 
   // 6. Settings -> Plugins tab (with History badge visible in tab strip)
@@ -345,10 +392,10 @@ async function main() {
     document.querySelector('button[role="tab"][id$="-tab-plugins"]')?.click();
   `);
   barWin.setContentSize(492, 520);
-  await delay(260);
+  await delay(420);
   results.push(await saveCapture(barWin, "06-settings-plugins-history.png"));
 
-  // 7. Capture transparent bar approval card and composite cleanly over the overlay scene
+  // 7. Capture approval and overlay separately. The overlay CSP blocks data URL images.
   await barWin.webContents.executeJavaScript(`
     document.querySelector('button[aria-label="Close settings"]')?.click();
   `);
@@ -367,21 +414,7 @@ async function main() {
       y: 420,
     },
   };
-  const approvalBarWin = new BrowserWindow({
-    width: 492,
-    height: 360,
-    frame: false,
-    transparent: true,
-    show: false,
-    paintWhenInitiallyHidden: true,
-    webPreferences: {
-      preload: preloadPath,
-      sandbox: true,
-      contextIsolation: true,
-      backgroundThrottling: false,
-    },
-  });
-  await approvalBarWin.loadFile(DIST_BAR);
+  const approvalBarWin = barWin;
   await approvalBarWin.webContents.insertCSS(`
     .sheet-drawer, .approval-card {
       animation-duration: 0.001ms !important;
@@ -396,25 +429,10 @@ async function main() {
     ({ hasApi: Boolean(window.skydeskBar), alerts: document.querySelectorAll('[role="alertdialog"]').length, text: document.body.innerText.slice(0, 100) })
   `);
   console.log("Approval bar state:", JSON.stringify(approvalDiag));
-  const approvalPngPath = join(tmpRoot, "approval-card.png");
-  writeFileSync(approvalPngPath, (await approvalBarWin.webContents.capturePage()).toPNG());
-  approvalBarWin.destroy();
-
-  const overlayWin = new BrowserWindow({
-    width: 1280,
-    height: 720,
-    frame: false,
-    transparent: false,
-    backgroundColor: "#d9e2ef",
-    show: false,
-    paintWhenInitiallyHidden: true,
-    webPreferences: {
-      preload: preloadPath,
-      sandbox: true,
-      contextIsolation: true,
-      backgroundThrottling: false,
-    },
-  });
+  if (!approvalDiag.hasApi || approvalDiag.alerts !== 1) throw new Error("Approval render failed.");
+  results.push(await saveCapture(approvalBarWin, "07b-approval.png"));
+  const overlayWin = barWin;
+  overlayWin.setContentSize(1280, 720);
   await overlayWin.loadFile(DIST_OVERLAY);
   await applyPreviewBackdrop(overlayWin);
   await overlayWin.webContents.insertCSS(`
@@ -472,30 +490,8 @@ async function main() {
     })
   `);
   console.log("Overlay DOM state:", JSON.stringify(overlayDiag));
-  const overlayPngPath = join(tmpRoot, "overlay-scene.png");
-  writeFileSync(overlayPngPath, (await overlayWin.webContents.capturePage()).toPNG());
-  overlayWin.destroy();
-
-  const compositeHtmlPath = join(tmpRoot, "composite.html");
-  writeFileSync(
-    compositeHtmlPath,
-    `<!doctype html><html><body style="margin:0;width:1280px;height:720px;overflow:hidden;position:relative;background:#d9e2ef;">
-      <img src="overlay-scene.png" style="position:absolute;inset:0;width:1280px;height:720px;" />
-      <img src="approval-card.png" style="position:absolute;top:0;left:50%;transform:translateX(-50%);width:492px;height:360px;" />
-    </body></html>`,
-    "utf8",
-  );
-  const compositeWin = new BrowserWindow({
-    width: 1280,
-    height: 720,
-    frame: false,
-    show: false,
-    paintWhenInitiallyHidden: true,
-    webPreferences: { sandbox: true, contextIsolation: true },
-  });
-  await compositeWin.loadFile(compositeHtmlPath);
-  results.push(await saveCapture(compositeWin, "07-overlay-targets-and-approval.png"));
-  compositeWin.destroy();
+  if (!overlayDiag.boxes || overlayDiag.badges !== 5 || !overlayDiag.cursorVisible) throw new Error("Overlay render failed.");
+  results.push(await saveCapture(overlayWin, "07-overlay-targets.png"));
   barWin.destroy();
 
   for (const r of results) {

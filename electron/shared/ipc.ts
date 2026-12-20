@@ -2,6 +2,7 @@ import type {
   AppSettings,
   BarStatusPayload,
   ConversationEntry,
+  CreditInfo,
   KeyTestResult,
   OverlayEvent,
   PluginStatus,
@@ -11,8 +12,15 @@ export const IPC_CHANNELS = {
   BAR_STATUS: "skydesk:bar-status",
   BAR_STATUS_GET: "skydesk:bar-status-get",
   BAR_RESIZE: "skydesk:bar-resize",
+  BAR_MOVE: "skydesk:bar-move",
+  BAR_EXPAND: "skydesk:bar-expand",
+  BAR_RESET_POSITION: "skydesk:bar-reset-position",
+  BAR_HIDE: "skydesk:bar-hide",
+  BAR_QUIT: "skydesk:bar-quit",
   BAR_COMMAND: "skydesk:bar-command",
   BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
+  BILLING: "skydesk:billing",
+  OPEN_SETTINGS: "skydesk:open-settings",
   BAR_STOP: "skydesk:bar-stop",
   BAR_APPROVAL_REPLY: "skydesk:bar-approval-reply",
   BAR_AUDIO_CHUNK: "skydesk:bar-audio-chunk",
@@ -39,9 +47,16 @@ export interface SkyDeskBarApi {
   onAudioOutput(cb: (pcmBase64: string) => void): () => void;
   onRequestFrame(cb: () => void): () => void;
   onHistoryUpdate(cb: (entries: ConversationEntry[]) => void): () => void;
+  onExpand(cb: () => void): () => void;
   resizeBar(width: number, height: number): void;
+  moveBar(phase: "start" | "move" | "end"): void;
+  resetBarPosition(): Promise<void>;
+  hideToTray(): Promise<void>;
+  quitApp(): Promise<void>;
   sendTextCommand(text: string): Promise<void>;
   toggleMic(active?: boolean, errorReason?: string): Promise<void>;
+  billing(action: "refresh" | "open"): Promise<CreditInfo>;
+  onOpenSettings(cb: () => void): () => void;
   stopExecution(): Promise<void>;
   respondApproval(id: string, allow: boolean): Promise<void>;
   sendAudioChunk(pcm16Base64: string, sampleRate?: number): void;

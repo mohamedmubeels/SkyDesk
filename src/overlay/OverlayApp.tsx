@@ -577,27 +577,27 @@ export function OverlayApp() {
         >
           <defs>
             <linearGradient id={cursorGradId} x1="0%" y1="0%" x2="88%" y2="100%">
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="52%" stopColor="#eef1f6" />
-              <stop offset="100%" stopColor="#d2d9e4" />
+              <stop offset="0%" stopColor="#5878a1" />
+              <stop offset="52%" stopColor="#243958" />
+              <stop offset="100%" stopColor="#0d1831" />
             </linearGradient>
           </defs>
           <path
-            d="M1 1 L1 29.5 L8.6 22.4 L14.2 35.4 L19.2 33.2 L13.6 20.6 L23.5 20.6 Z"
+            d="M1 1 Q2 0 5 1 L26 10 Q30 12 26 15 L17 18 Q15 19 14 21 L11 30 Q9 34 6.8 30 L1 5 Q0 2 1 1 Z"
             fill={`url(#${cursorGradId})`}
-            stroke="#111318"
+            stroke="#f9fcff"
             strokeWidth="2.0"
             strokeLinejoin="round"
             strokeLinecap="round"
             style={{ paintOrder: "stroke fill" }}
           />
           <path
-            d="M3.6 5.4 L3.6 23.6"
+            d="M4.7 4.5 L20 10.6"
             fill="none"
             stroke="#ffffff"
             strokeWidth="1.3"
             strokeLinecap="round"
-            opacity="0.92"
+            opacity="0.52"
           />
         </svg>
         <span

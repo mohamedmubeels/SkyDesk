@@ -18,13 +18,13 @@ import { IPC_CHANNELS } from "../shared/ipc";
 import type { BarStatusPayload, OverlayEvent } from "../shared/types";
 import type { ActiveWindowInfo, Win32Driver } from "../core/win32-driver";
 
-export const BAR_DEFAULT_WIDTH = 368;
+export const BAR_DEFAULT_WIDTH = 400;
 export const BAR_DEFAULT_HEIGHT = 98;
-const BAR_MIN_WIDTH = 312;
+const BAR_MIN_WIDTH = 92;
 const BAR_MAX_WIDTH = 760;
 const BAR_MIN_HEIGHT = 88;
 const BAR_TOP_OFFSET = 0;
-const DOUBLE_ESCAPE_WINDOW_MS = 450;
+const DOUBLE_ESCAPE_WINDOW_MS = 1000;
 
 export interface WindowManagerCallbacks {
   onShowBar: () => void;
@@ -113,6 +113,7 @@ export class WindowManager {
   private lastBarBounds: Rectangle | null = null;
   private anchorCenterX: number | null = null;
   private anchorTopY: number | null = null;
+  private barDragState: { startCursorX: number; startCursorY: number; startBounds: Rectangle } | null = null;
   private lastExternalWindow: ActiveWindowInfo | null = null;
   private externalWatchTimer: NodeJS.Timeout | null = null;
 
@@ -134,6 +135,7 @@ export class WindowManager {
   private targetCaptureDisplayId: number | null = null;
 
   private readonly handleDisplayChange = () => {
+    this.barDragState = null;
     this.syncOverlayBounds();
     if (this.barWindow && !this.barWindow.isDestroyed()) {
       const current = this.barWindow.getBounds();
@@ -150,6 +152,7 @@ export class WindowManager {
     driver: Win32Driver | null,
     initialHotkey = "CommandOrControl+Space",
     hideFromCapture = false,
+    initialBarPosition: { x: number; y: number } | null = null,
   ): boolean {
     this.driver = driver;
     this.contentProtected = Boolean(hideFromCapture);
@@ -161,8 +164,8 @@ export class WindowManager {
     }
     const primary = screen.getPrimaryDisplay();
 
+    this.createBarWindow(primary, initialBarPosition);
     this.createOverlayWindow(primary);
-    this.createBarWindow(primary);
     this.registerMediaHandlers();
     this.createTray();
     const hotkeyRegistered = this.registerGlobalHotkey(initialHotkey, () => this.callbacks.onToggleListening());
@@ -235,14 +238,34 @@ export class WindowManager {
     this.overlayWindow = overlay;
   }
 
-  private createBarWindow(primary: Display): void {
+  private createBarWindow(
+    primary: Display,
+    initialBarPosition: { x: number; y: number } | null = null,
+  ): void {
     if (this.barWindow && !this.barWindow.isDestroyed()) return;
 
+    let startWorkArea = primary.workArea;
+    let resetAnchor = true;
+    if (
+      initialBarPosition &&
+      Number.isFinite(initialBarPosition.x) &&
+      Number.isFinite(initialBarPosition.y)
+    ) {
+      const targetDisplay = screen.getDisplayNearestPoint({
+        x: Math.round(initialBarPosition.x + BAR_DEFAULT_WIDTH / 2),
+        y: Math.round(initialBarPosition.y + BAR_DEFAULT_HEIGHT / 2),
+      });
+      startWorkArea = targetDisplay.workArea;
+      this.anchorCenterX = initialBarPosition.x + BAR_DEFAULT_WIDTH / 2;
+      this.anchorTopY = initialBarPosition.y;
+      resetAnchor = false;
+    }
+
     const initialBounds = this.computeBarBounds(
-      primary.workArea,
+      startWorkArea,
       BAR_DEFAULT_WIDTH,
       BAR_DEFAULT_HEIGHT,
-      true,
+      resetAnchor,
     );
     this.lastBarBounds = initialBounds;
 
@@ -333,6 +356,7 @@ export class WindowManager {
           thumbnailSize: { width: 0, height: 0 },
         });
         const source = selectPrimaryScreenSource(sources, displayId, this.driver);
+        if (source) this.targetCaptureDisplayId = displayId;
         callback(source ? { video: source } : {});
       } catch {
         try {
@@ -367,18 +391,26 @@ export class WindowManager {
     });
   }
 
+  releaseCaptureDisplay(): void {
+    this.targetCaptureDisplayId = null;
+  }
+
   getActiveCaptureDisplay(): Display {
     const primary = screen.getPrimaryDisplay();
     if (this.targetCaptureDisplayId !== null) {
       const explicit = screen.getAllDisplays().find((d) => d.id === this.targetCaptureDisplayId);
       if (explicit) return explicit;
     }
+    // GetWindowRect returns physical pixels. Electron matches rectangles in DIP.
+    const displayFor = (bounds: Rectangle) =>
+      screen.getDisplayMatching(process.platform === "win32" && screen.screenToDipRect
+        ? screen.screenToDipRect(null, bounds) : bounds);
     const active = this.driver?.activeWindowInfo() ?? null;
     if (active && active.pid !== process.pid && active.bounds && active.bounds.width > 0 && active.bounds.height > 0) {
-      return screen.getDisplayMatching(active.bounds);
+      return displayFor(active.bounds);
     }
     if (this.lastExternalWindow?.bounds && this.lastExternalWindow.bounds.width > 0) {
-      return screen.getDisplayMatching(this.lastExternalWindow.bounds);
+      return displayFor(this.lastExternalWindow.bounds);
     }
     return primary;
   }
@@ -398,6 +430,13 @@ export class WindowManager {
       {
         label: `Toggle Listening (${this.formatHotkeyLabel(hotkey)})`,
         click: () => this.callbacks.onToggleListening(),
+      },
+      {
+        label: "Settings",
+        click: () => {
+          this.showBar(true);
+          this.barWindow?.webContents.send(IPC_CHANNELS.OPEN_SETTINGS);
+        },
       },
       {
         label: "Stop Action (Esc Esc)",
@@ -508,6 +547,7 @@ export class WindowManager {
     // Detect intentional user drag (>2px tolerance for fractional DPI rounding) to update the horizontal anchor.
     if (
       !options.skipDragDetect &&
+      !this.barDragState &&
       this.lastBarBounds &&
       (Math.abs(current.x - this.lastBarBounds.x) > 2 ||
         Math.abs(current.y - this.lastBarBounds.y) > 2)
@@ -527,6 +567,75 @@ export class WindowManager {
     ) {
       this.barWindow.setBounds(next);
     }
+  }
+
+  beginBarDrag(): void {
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const bounds = this.barWindow.getBounds();
+    this.barDragState = {
+      startCursorX: cursor.x,
+      startCursorY: cursor.y,
+      startBounds: { ...bounds },
+    };
+  }
+
+  updateBarDrag(): void {
+    if (!this.barWindow || this.barWindow.isDestroyed() || !this.barDragState) return;
+    const cursor = screen.getCursorScreenPoint();
+    const { startCursorX, startCursorY, startBounds } = this.barDragState;
+    const rawX = Math.round(startBounds.x + (cursor.x - startCursorX));
+    const rawY = Math.round(startBounds.y + (cursor.y - startCursorY));
+    const workArea = screen.getDisplayNearestPoint(cursor).workArea;
+    const x = clamp(rawX, workArea.x, workArea.x + workArea.width - startBounds.width);
+    const y = clamp(rawY, workArea.y, workArea.y + workArea.height - startBounds.height);
+    const next: Rectangle = { x, y, width: startBounds.width, height: startBounds.height };
+    this.anchorCenterX = x + startBounds.width / 2;
+    this.anchorTopY = y;
+    this.lastBarBounds = next;
+    const current = this.barWindow.getBounds();
+    if (next.x !== current.x || next.y !== current.y) {
+      if (typeof this.barWindow.setPosition === "function") {
+        this.barWindow.setPosition(next.x, next.y);
+      } else {
+        this.barWindow.setBounds(next);
+      }
+    }
+  }
+
+  endBarDrag(): { x: number; y: number } | null {
+    const hadDrag = Boolean(this.barDragState);
+    if (hadDrag) {
+      this.updateBarDrag();
+    }
+    this.barDragState = null;
+    if (!hadDrag || !this.barWindow || this.barWindow.isDestroyed()) return null;
+    const bounds = this.barWindow.getBounds();
+    const centerX = this.anchorCenterX ?? bounds.x + bounds.width / 2;
+    const topY = this.anchorTopY ?? bounds.y;
+    return {
+      x: Math.round(centerX - BAR_DEFAULT_WIDTH / 2),
+      y: Math.round(topY),
+    };
+  }
+
+  resetBarPosition(): void {
+    this.barDragState = null;
+    if (!this.barWindow || this.barWindow.isDestroyed()) return;
+    const current = this.barWindow.getBounds();
+    const primary = screen.getPrimaryDisplay();
+    const next = this.computeBarBounds(primary.workArea, current.width, current.height, true);
+    this.lastBarBounds = next;
+    if (typeof this.barWindow.setPosition === "function") {
+      this.barWindow.setPosition(next.x, next.y);
+    } else {
+      this.barWindow.setBounds(next);
+    }
+  }
+
+  sendBarExpand(): void {
+    if (!this.barWindow || this.barWindow.isDestroyed() || this.barWindow.webContents.isDestroyed()) return;
+    this.barWindow.webContents.send(IPC_CHANNELS.BAR_EXPAND);
   }
 
   showBar(focus = true): void {
@@ -940,6 +1049,7 @@ export class WindowManager {
   }
 
   dispose(): void {
+    this.barDragState = null;
     this.detachDisplayListeners();
     if (this.externalWatchTimer) {
       clearInterval(this.externalWatchTimer);

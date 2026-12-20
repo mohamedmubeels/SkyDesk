@@ -1,17 +1,17 @@
 import { createHash } from "node:crypto";
-import {
-  Behavior,
-  EndSensitivity,
-  GoogleGenAI,
-  Modality,
-  StartSensitivity,
-  ThinkingLevel,
-  type FunctionDeclaration,
-  type LiveServerMessage,
-  type Session,
-} from "@google/genai";
-import OpenAI from "openai";
-import { OpenAIRealtimeWS } from "openai/realtime/ws";
+// SDK initialization is deferred until the provider is used. Local commands
+// and first paint don't need either cloud client.
+import type { FunctionDeclaration, GoogleGenAI, LiveServerMessage, Session } from "@google/genai";
+import type OpenAI from "openai";
+import type { OpenAIRealtimeWS } from "openai/realtime/ws";
+
+function googleSdk(): typeof import("@google/genai") {
+  return require("@google/genai");
+}
+function openAiSdk(): typeof OpenAI {
+  const mod = require("openai");
+  return mod.default ?? mod.OpenAI ?? mod;
+}
 import type {
   AppSettings,
   BarStatusPayload,
@@ -34,7 +34,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<ProviderId, string> = {
 
 const MAX_AUDIO_CHUNK_B64_CHARS = 262_144;
 const MAX_FRAME_DATA_URL_CHARS = 4_000_000;
-const MIN_STREAM_FRAME_INTERVAL_MS = 380;
+const MIN_STREAM_FRAME_INTERVAL_MS = 270;
 const LIVE_FRAME_POLL_MS = 4500;
 const MAX_PRECONNECT_AUDIO_CHUNKS = 90;
 const TRANSCRIPT_COALESCE_MS = 55;
@@ -49,7 +49,7 @@ const WS_READY_STATE_OPEN = 1;
 
 const IMAGE_DATA_URL_RE = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]{1,4000000})$/i;
 
-export function buildSystemPrompt(assistantName = "SkyDesk"): string {
+export function buildSystemPrompt(assistantName = "SkyDesk", customInstructions = ""): string {
   const safeName = sanitizeAssistantName(assistantName);
   return [
     `You are "${safeName}", a fast, responsive Windows desktop assistant controlling the user's computer smoothly like a human.`,
@@ -59,6 +59,7 @@ export function buildSystemPrompt(assistantName = "SkyDesk"): string {
     "Prefer desktop_find_target (UIAutomation + offline OCR grounding) or desktop_show_numbers + desktop_click_number when targeting labeled buttons, tabs, or menu items so clicks land with exact precision.",
     "Use desktop_highlight when pointing something out visually or in Teach Mode.",
     "Safety gates run automatically before password fields, risky hotkeys, destructive commands, or sensitive MCP file writes: never attempt to bypass safety prompts.",
+    ...(customInstructions.trim() ? [`User preferences (subject to safety rules): ${scrubSecrets(customInstructions).slice(0, 1500)}`] : []),
     "Keep spoken and written responses short, direct, and natural; only claim actions succeeded after the tool call returns ok: true.",
   ].join(" ");
 }
@@ -158,6 +159,7 @@ export interface ActionExecutorBridge {
     actions: DesktopAction[],
     task: string,
     signal?: AbortSignal,
+    options?: { intermediate?: boolean },
   ): Promise<{ ok: boolean; summary: string }>;
   bindExactPoint<T extends DesktopAction>(
     action: T,
@@ -247,7 +249,7 @@ export class OpenAiToolTurnTracker {
     const ready = hasTools && pending <= 0 && !this.aborted.has(responseId);
     if (ready) {
       this.cleanup(responseId);
-    } else if (!hasTools) {
+    } else if (!hasTools || pending === 0) {
       this.cleanup(responseId);
     }
     return { shouldCreateResponse: ready, hasPendingTools: hasTools };
@@ -987,7 +989,7 @@ export function toGeminiFunctionDeclarations(
   return tools.map((tool) => ({
     name: tool.name,
     description: tool.description,
-    ...(nonBlocking ? { behavior: Behavior.NON_BLOCKING } : {}),
+    ...(nonBlocking ? { behavior: googleSdk().Behavior.NON_BLOCKING } : {}),
     parametersJsonSchema: sanitizeJsonSchemaForGemini(tool.parametersJsonSchema),
   }));
 }
@@ -1019,6 +1021,7 @@ interface ActiveWsSession {
   keySignature: string;
   sendAudio: (pcm16Base64: string, sampleRate?: number) => void;
   sendFrame: (dataUrl: string) => void;
+  interrupt?: () => void;
   sendTextTurn: (text: string, frameDataUrl?: string | null) => void;
   close: () => void;
 }
@@ -1055,6 +1058,7 @@ export class LiveAgentController {
   private getGeminiClient(apiKey: string): GoogleGenAI {
     if (this.cachedGemini?.key === apiKey) return this.cachedGemini.client;
     // @google/genai v3 defaults apiVersion to "v1", where BidiGenerateContent returns HTTP 404.
+    const { GoogleGenAI } = googleSdk();
     const client = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1beta" } });
     this.cachedGemini = { key: apiKey, client };
     return client;
@@ -1062,14 +1066,14 @@ export class LiveAgentController {
 
   private getOpenAiClient(apiKey: string): OpenAI {
     if (this.cachedOpenAi?.key === apiKey) return this.cachedOpenAi.client;
-    const client = new OpenAI({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS, maxRetries: 1 });
+    const client = new (openAiSdk())({ apiKey, timeout: HTTP_TURN_TIMEOUT_MS, maxRetries: 1 });
     this.cachedOpenAi = { key: apiKey, client };
     return client;
   }
 
   private getOpenRouterClient(apiKey: string): OpenAI {
     if (this.cachedOpenRouter?.key === apiKey) return this.cachedOpenRouter.client;
-    const client = new OpenAI({
+    const client = new (openAiSdk())({
       apiKey,
       baseURL: "https://openrouter.ai/api/v1",
       timeout: HTTP_TURN_TIMEOUT_MS,
@@ -1081,6 +1085,12 @@ export class LiveAgentController {
     });
     this.cachedOpenRouter = { key: apiKey, client };
     return client;
+  }
+
+  private reportUsage(provider: ProviderId, tokens: number | undefined): void {
+    if (tokens !== undefined && Number.isSafeInteger(tokens) && tokens >= 0) {
+      this.deps.onUpdateStatus({ usage: { provider, tokens } });
+    }
   }
 
   private queueTranscriptUpdate(patch: Partial<BarStatusPayload>): void {
@@ -1128,6 +1138,12 @@ export class LiveAgentController {
 
   interruptTurn(): void {
     this.interruptAudioPlayback();
+    this.pendingTranscriptPatch = null;
+    try {
+      this.activeSession?.interrupt?.();
+    } catch {
+      // The socket may close just before cancellation. Still abort local actions.
+    }
     if (this.liveTurnAbort && !this.liveTurnAbort.signal.aborted) {
       this.liveTurnAbort.abort(new Error("Interrupted."));
     }
@@ -1249,6 +1265,11 @@ export class LiveAgentController {
       return;
     }
 
+    // Close the previous socket before waiting for plugins. Never forward
+    // fresh media to the previous provider during a configuration change.
+    this.closeSessionOnly();
+    this.preConnectAudioBuf = [];
+    this.preConnectAudioHead = 0;
     const waitGen = ++this.sessionGen;
     this.activeMicDesired = true;
     this.connecting = true;
@@ -1283,7 +1304,7 @@ export class LiveAgentController {
         wakeListening: false,
         screenSharing: false,
         statusText: hint,
-        reply: "",
+        reply: hint,
       });
       return;
     }
@@ -1313,7 +1334,6 @@ export class LiveAgentController {
       settings.assistantName,
       settings.voiceMode,
     );
-    this.closeSessionOnly();
     if (!options.forceReconnect) {
       this.resumptionHandle = null;
     }
@@ -1330,6 +1350,7 @@ export class LiveAgentController {
     this.connecting = false;
     this.resumptionHandle = null;
     this.autoResumedOnce = false;
+    this.wakeAwakeUntil = 0;
     this.currentUserTask = "";
     this.inspectedDisplayBounds = null;
     this.clearGoAwayTimer();
@@ -1362,7 +1383,8 @@ export class LiveAgentController {
     const identityChanged =
       previous.assistantName !== updated.assistantName ||
       previous.voiceMode !== updated.voiceMode ||
-      previous.wakeWord !== updated.wakeWord;
+      previous.wakeWord !== updated.wakeWord ||
+      previous.customInstructions !== updated.customInstructions;
     const pluginsChanged =
       Object.keys(previous.enabledPlugins).sort().join(",") !==
         Object.keys(updated.enabledPlugins).sort().join(",") ||
@@ -1407,6 +1429,8 @@ export class LiveAgentController {
 
   private closeSessionOnly(): void {
     this.sessionGen += 1;
+    this.pendingTranscriptPatch = null;
+    this.lastSentFrameAt = 0;
     this.connecting = false;
     this.clearGoAwayTimer();
     this.clearFrameTimer();
@@ -1473,11 +1497,12 @@ export class LiveAgentController {
     try {
       const ai = this.getGeminiClient(apiKey);
 
+      const { Modality, StartSensitivity, EndSensitivity, ThinkingLevel } = googleSdk();
       const connectPromise = ai.live.connect({
         model,
         config: {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: { parts: [{ text: buildSystemPrompt(settings.assistantName) }] },
+          systemInstruction: { parts: [{ text: buildSystemPrompt(settings.assistantName, settings.customInstructions) }] },
           inputAudioTranscription: {},
           outputAudioTranscription: {},
           contextWindowCompression: { slidingWindow: {} },
@@ -1498,7 +1523,6 @@ export class LiveAgentController {
         callbacks: {
           onopen: () => {
             if (myGen !== this.sessionGen || this.disposed) return;
-            this.autoResumedOnce = false;
             this.deps.onUpdateStatus({
               mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
               micActive: true,
@@ -1511,6 +1535,7 @@ export class LiveAgentController {
           onmessage: (msg: LiveServerMessage) => {
             if (myGen !== this.sessionGen || this.disposed) return;
 
+            this.reportUsage(settings.provider, msg.usageMetadata?.totalTokenCount);
             if (msg.sessionResumptionUpdate) {
               if (msg.sessionResumptionUpdate.resumable && msg.sessionResumptionUpdate.newHandle) {
                 this.resumptionHandle = msg.sessionResumptionUpdate.newHandle;
@@ -1556,6 +1581,7 @@ export class LiveAgentController {
                   .catch(() => {});
               }
               if (sc.inputTranscription?.text) {
+                if (currentTurnAbort.signal.aborted) currentTurnAbort = this.resetTurnAbort();
                 userTranscriptBuf = (userTranscriptBuf + sc.inputTranscription.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
                 const fullClean = scrubSecrets(userTranscriptBuf.trim());
                 if (isWakeMode && Date.now() > this.wakeAwakeUntil) {
@@ -1577,7 +1603,7 @@ export class LiveAgentController {
                   this.queueTranscriptUpdate({ transcript: this.currentUserTask });
                 }
               }
-              const gateBlocked = isWakeMode && Date.now() > this.wakeAwakeUntil;
+              const gateBlocked = currentTurnAbort.signal.aborted || (isWakeMode && Date.now() > this.wakeAwakeUntil);
               if (!gateBlocked && sc.outputTranscription?.text) {
                 sawOutputTranscript = true;
                 transcriptReplyBuf = (transcriptReplyBuf + sc.outputTranscription.text).slice(-MAX_TRANSCRIPT_BUF_CHARS);
@@ -1763,6 +1789,10 @@ export class LiveAgentController {
           },
         },
       });
+      // A timed-out SDK connection can still resolve. Retire that socket too.
+      void connectPromise.then((late) => {
+        if (myGen !== this.sessionGen || !this.activeMicDesired || this.disposed) late.close();
+      }).catch(() => {});
       const session = await withPromiseTimeout(
         connectPromise,
         WS_HANDSHAKE_TIMEOUT_MS,
@@ -1803,7 +1833,13 @@ export class LiveAgentController {
             video: { data: parsed.base64, mimeType: parsed.mimeType },
           });
         },
+        interrupt: () => {
+          userTranscriptBuf = "";
+          transcriptReplyBuf = "";
+          sawOutputTranscript = false;
+        },
         sendTextTurn: (text, frameDataUrl) => {
+          currentTurnAbort = this.resetTurnAbort();
           this.currentUserTask = scrubSecrets(text).slice(0, 240);
           if (settings.voiceMode === "wake") {
             this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
@@ -1843,7 +1879,7 @@ export class LiveAgentController {
       }
     } catch (err) {
       if (myGen !== this.sessionGen) return;
-      this.connecting = false;
+      this.closeSessionOnly();
       const errMsg = err instanceof Error ? err.message : String(err);
       const codeMatch = errMsg.match(/\(code\s+(\d+)\)/i);
       const code = codeMatch ? Number(codeMatch[1]) : lastClose.code;
@@ -1882,7 +1918,8 @@ export class LiveAgentController {
 
     let rt: OpenAIRealtimeWS | null = null;
     try {
-      const client = new OpenAI({ apiKey });
+      const client = new (openAiSdk())({ apiKey });
+      const { OpenAIRealtimeWS } = require("openai/realtime/ws") as typeof import("openai/realtime/ws");
       rt = new OpenAIRealtimeWS({ model }, client);
       const sock = rt.socket;
       const turnTracker = new OpenAiToolTurnTracker();
@@ -2002,7 +2039,7 @@ export class LiveAgentController {
         type: "session.update",
         session: {
           type: "realtime",
-          instructions: buildSystemPrompt(settings.assistantName),
+          instructions: buildSystemPrompt(settings.assistantName, settings.customInstructions),
           output_modalities: ["audio"],
           audio: {
             input: {
@@ -2038,9 +2075,9 @@ export class LiveAgentController {
         if (myGen !== this.sessionGen || this.disposed) return;
         this.interruptAudioPlayback();
         replyBuf = "";
-        if (activeResponseId) {
-          turnTracker.markAborted(activeResponseId);
-          responseAborts.get(activeResponseId)?.abort(new Error("Interrupted."));
+        for (const [id, controller] of responseAborts) {
+          turnTracker.markAborted(id);
+          controller.abort(new Error("Interrupted."));
         }
         currentTurnAbort = this.resetTurnAbort();
         void this.deps.executor
@@ -2087,15 +2124,15 @@ export class LiveAgentController {
 
       rt.on("response.output_audio_transcript.delta", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
-        if (ev.delta) {
+        if (ev.delta && !currentTurnAbort.signal.aborted && !responseAborts.get(ev.response_id)?.signal.aborted) {
           replyBuf = (replyBuf + ev.delta).slice(-MAX_TRANSCRIPT_BUF_CHARS);
-          this.deps.onUpdateStatus({ reply: scrubSecrets(replyBuf.trim()) });
+          this.queueTranscriptUpdate({ reply: scrubSecrets(replyBuf.trim()) });
         }
       });
 
       rt.on("response.output_audio.delta", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
-        if (ev.delta) {
+        if (ev.delta && !currentTurnAbort.signal.aborted && !responseAborts.get(ev.response_id)?.signal.aborted) {
           this.deps.windowManager.sendBarAudio(ev.delta);
         }
       });
@@ -2115,6 +2152,8 @@ export class LiveAgentController {
 
       rt.on("response.done", (ev) => {
         if (myGen !== this.sessionGen || this.disposed) return;
+        this.reportUsage(settings.provider, ev.response.usage?.total_tokens);
+        this.flushTranscriptUpdate();
         const finalReply = scrubSecrets(replyBuf.trim());
         replyBuf = "";
         const respId = ev.response?.id;
@@ -2136,6 +2175,7 @@ export class LiveAgentController {
           rt.socket.readyState === WS_READY_STATE_OPEN &&
           !currentTurnAbort.signal.aborted
         ) {
+          if (respId) responseAborts.delete(respId);
           rt.send({ type: "response.create" });
           return;
         }
@@ -2159,7 +2199,9 @@ export class LiveAgentController {
         if (myGen !== this.sessionGen || this.disposed) return;
         const respId = ev.response_id;
         const respAbort = respId ? responseAborts.get(respId) : undefined;
-        const turnSignal = respAbort ? respAbort.signal : currentTurnAbort.signal;
+        const turnSignal = respAbort
+          ? AbortSignal.any([respAbort.signal, currentTurnAbort.signal])
+          : currentTurnAbort.signal;
         this.enqueueToolCall(async () => {
           let result: Record<string, unknown> = { ok: false, summary: "Cancelled." };
 
@@ -2246,8 +2288,19 @@ export class LiveAgentController {
             }
           }
         },
+        interrupt: () => {
+          replyBuf = "";
+          for (const [id, controller] of responseAborts) {
+            turnTracker.markAborted(id);
+            controller.abort(new Error("Interrupted."));
+          }
+          if (activeResponseId && liveRt.socket.readyState === WS_READY_STATE_OPEN) {
+            liveRt.send({ type: "response.cancel", response_id: activeResponseId });
+          }
+        },
         sendTextTurn: (text, frameDataUrl) => {
-          if (liveRt.socket.readyState !== WS_READY_STATE_OPEN) return;
+          if (liveRt.socket.readyState !== WS_READY_STATE_OPEN) throw new Error("Realtime session closed.");
+          currentTurnAbort = this.resetTurnAbort();
           this.currentUserTask = scrubSecrets(text).slice(0, 240);
           if (isWakeMode) this.wakeAwakeUntil = Date.now() + WAKE_AWAKE_WINDOW_MS;
           const content: Array<
@@ -2309,9 +2362,7 @@ export class LiveAgentController {
 
   async handleUserCommand(text: string, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted();
-    const waitMcp = this.deps.mcpHost.waitUntilReady().catch(() => {});
-    await Promise.race([waitMcp, new Promise<void>((r) => setTimeout(r, 200).unref?.())]);
-    signal.throwIfAborted();
+
 
     const safeUserText = scrubSecrets(text);
     this.currentUserTask = safeUserText.slice(0, 240);
@@ -2356,6 +2407,13 @@ export class LiveAgentController {
         this.activeSession.sendTextTurn(text, frame);
         return;
       }
+    }
+
+    // Live sessions already have their tool catalog. For HTTP requests
+    // bound plugin startup so a disconnected server cannot stall the bar.
+    if (settings.enabledPlugins["mcp-filesystem"] !== false) {
+      await withPromiseTimeout(this.deps.mcpHost.waitUntilReady(), 200, "Plugins starting").catch(() => {});
+      signal.throwIfAborted();
     }
 
     if (settings.provider === "gemini-live") {
@@ -2454,24 +2512,26 @@ export class LiveAgentController {
     }
 
     const contents: Array<Record<string, unknown>> = [{ role: "user", parts: userParts }];
+    let previousParts: Array<Record<string, unknown>> = userParts;
     let lastSummary = "";
 
     for (let step = 0; step < MAX_AGENT_LOOP_STEPS; step += 1) {
       signal.throwIfAborted();
-      this.deps.onUpdateStatus({ statusText: step === 0 ? "Thinking…" : `Step ${step + 1}…` });
+      this.deps.onUpdateStatus({ mode: "working", reply: "", statusText: step === 0 ? "Thinking…" : `Step ${step + 1}…` });
 
       const turnSignal = AbortSignal.any([signal, AbortSignal.timeout(HTTP_TURN_TIMEOUT_MS)]);
       const resp = await ai.models.generateContent({
         model: loopModel,
         contents: contents as never,
         config: {
-          systemInstruction: buildSystemPrompt(settings.assistantName),
+          systemInstruction: buildSystemPrompt(settings.assistantName, settings.customInstructions),
           tools: [{ functionDeclarations: decls }],
           abortSignal: turnSignal,
         },
       });
       signal.throwIfAborted();
 
+      this.reportUsage(settings.provider, resp.usageMetadata?.totalTokenCount);
       const candidateContent = resp.candidates?.[0]?.content;
       if (candidateContent) {
         contents.push(candidateContent as unknown as Record<string, unknown>);
@@ -2510,10 +2570,14 @@ export class LiveAgentController {
         });
       }
 
+      if (step === MAX_AGENT_LOOP_STEPS - 1) break;
       const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       const nextImg = extractImageDataUrl(nextFrame);
       if (nextImg) {
+        // Retain text and tool results, but only transmit the latest desktop frame.
+        if (previousParts.at(-1)?.inlineData) previousParts.pop();
+        previousParts = responseParts;
         responseParts.push({
           inlineData: { mimeType: nextImg.mimeType, data: nextImg.base64 },
         });
@@ -2523,13 +2587,13 @@ export class LiveAgentController {
     }
 
     signal.throwIfAborted();
-    const doneText = scrubSecrets(lastSummary || "Reached maximum action steps for this command.");
+    const doneText = scrubSecrets(`Step limit reached. ${lastSummary || "Check the screen before continuing."}`);
     this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
       transcript: safeUserText,
       reply: doneText,
-      statusText: "Done",
+      statusText: "Step limit reached",
       approval: null,
     });
   }
@@ -2563,14 +2627,14 @@ export class LiveAgentController {
     }
 
     const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-      { role: "system", content: buildSystemPrompt(settings.assistantName) },
+      { role: "system", content: buildSystemPrompt(settings.assistantName, settings.customInstructions) },
       { role: "user", content: userContent },
     ];
 
     let lastSummary = "";
     for (let step = 0; step < MAX_AGENT_LOOP_STEPS; step += 1) {
       signal.throwIfAborted();
-      this.deps.onUpdateStatus({ statusText: step === 0 ? `Thinking (${model})…` : `Step ${step + 1}…` });
+      this.deps.onUpdateStatus({ mode: "working", reply: "", statusText: step === 0 ? `Thinking (${model})…` : `Step ${step + 1}…` });
 
       const turnSignal = AbortSignal.any([signal, AbortSignal.timeout(HTTP_TURN_TIMEOUT_MS)]);
       const completion = await client.chat.completions.create(
@@ -2584,6 +2648,7 @@ export class LiveAgentController {
       );
       signal.throwIfAborted();
 
+      this.reportUsage(settings.provider, completion.usage?.total_tokens);
       const msg = completion.choices[0]?.message;
       if (!msg) break;
       messages.push(msg);
@@ -2624,9 +2689,14 @@ export class LiveAgentController {
         });
       }
 
+      if (step === MAX_AGENT_LOOP_STEPS - 1) break;
       const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       if (extractImageDataUrl(nextFrame)) {
+        if (userContent.at(-1)?.type === "image_url") userContent.pop();
+        // Later user messages contain only a generated screen update.
+        const previousScreen = messages.findIndex((message, index) => index > 1 && message.role === "user");
+        if (previousScreen !== -1) messages.splice(previousScreen, 1);
         messages.push({
           role: "user",
           content: [
@@ -2638,13 +2708,13 @@ export class LiveAgentController {
     }
 
     signal.throwIfAborted();
-    const doneText = scrubSecrets(lastSummary || "Reached maximum action steps for this command.");
+    const doneText = scrubSecrets(`Step limit reached. ${lastSummary || "Check the screen before continuing."}`);
     this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
       transcript: safeUserText,
       reply: doneText,
-      statusText: "Done",
+      statusText: "Step limit reached",
       approval: null,
     });
   }
@@ -2672,7 +2742,7 @@ export class LiveAgentController {
     const firstImg = extractImageDataUrl(firstFrame);
 
     const messages: Array<Record<string, unknown>> = [
-      { role: "system", content: buildSystemPrompt(settings.assistantName) },
+      { role: "system", content: buildSystemPrompt(settings.assistantName, settings.customInstructions) },
       {
         role: "user",
         content: userText,
@@ -2685,6 +2755,7 @@ export class LiveAgentController {
 
     for (let step = 0; step < MAX_AGENT_LOOP_STEPS; step += 1) {
       signal.throwIfAborted();
+      this.deps.onUpdateStatus({ mode: "working", reply: "", statusText: step === 0 ? "Thinking…" : `Step ${step + 1}…` });
       const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2708,6 +2779,7 @@ export class LiveAgentController {
           tool_calls?: Array<{ function?: { name?: string; arguments?: unknown } }>;
         };
       } | null;
+      signal.throwIfAborted();
       const assistantMsg = data?.message;
       if (!assistantMsg) break;
       messages.push({
@@ -2751,10 +2823,14 @@ export class LiveAgentController {
         messages.push({ role: "tool", tool_name: fnName, content: JSON.stringify(res) });
       }
 
+      if (step === MAX_AGENT_LOOP_STEPS - 1) break;
       const nextFrame = await this.deps.captureScreenFrame(signal, { forceFresh: true }).catch(() => null);
       signal.throwIfAborted();
       const nextImg = extractImageDataUrl(nextFrame);
       if (nextImg) {
+        delete messages[1].images;
+        const previousScreen = messages.findIndex((message, index) => index > 1 && message.role === "user");
+        if (previousScreen !== -1) messages.splice(previousScreen, 1);
         messages.push({
           role: "user",
           content: "Updated screen frame after action:",
@@ -2764,13 +2840,13 @@ export class LiveAgentController {
     }
 
     signal.throwIfAborted();
-    const doneText = scrubSecrets(lastSummary || "Done.");
+    const doneText = scrubSecrets(`Step limit reached. ${lastSummary || "Check the screen before continuing."}`);
     this.deps.onHistoryEntry?.("assistant", doneText);
     this.deps.onUpdateStatus({
       mode: "done",
       transcript: safeUserText,
       reply: doneText,
-      statusText: "Done",
+      statusText: "Step limit reached",
       approval: null,
     });
   }
@@ -2799,6 +2875,7 @@ export class LiveAgentController {
           ],
           this.getTaskPrefix(`MCP: ${mcpTarget.pluginId}.${mcpTarget.toolName}`),
           signal,
+          { intermediate: true },
         );
         return { ok: res.ok, summary: scrubSecrets(res.summary) };
       }
@@ -2829,6 +2906,7 @@ export class LiveAgentController {
               [moveAction],
               this.getTaskPrefix(`Locate ${query}`),
               signal,
+              { intermediate: true },
             );
             return {
               ok: res.ok,
@@ -2846,6 +2924,7 @@ export class LiveAgentController {
             [clickAction],
             this.getTaskPrefix(`Click ${safeLabel}`),
             signal,
+            { intermediate: true },
           );
           return {
             ok: res.ok,
@@ -2873,6 +2952,7 @@ export class LiveAgentController {
             [action],
             this.getTaskPrefix(`Move (${action.x}, ${action.y})`),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -2900,6 +2980,7 @@ export class LiveAgentController {
             [action],
             this.getTaskPrefix(targetLabel || `Click (${action.x}, ${action.y})`),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -2925,6 +3006,7 @@ export class LiveAgentController {
             [action],
             this.getTaskPrefix(textLabel || "Highlight"),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -2977,6 +3059,7 @@ export class LiveAgentController {
             [clickAction, { type: "clear_annotations" }],
             this.getTaskPrefix(`Click #${num} ${safeTarget}`),
             signal,
+            { intermediate: true },
           );
           if (res.ok) {
             this.deps.executor.clearNumberedTargets();
@@ -3022,6 +3105,7 @@ export class LiveAgentController {
             [action],
             this.getTaskPrefix("Drag"),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -3047,6 +3131,7 @@ export class LiveAgentController {
             [action],
             this.getTaskPrefix(dy >= 0 ? "Scroll down" : "Scroll up"),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -3059,6 +3144,7 @@ export class LiveAgentController {
             [{ type: "type", text, submit }],
             this.getTaskPrefix("Type text"),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -3070,6 +3156,7 @@ export class LiveAgentController {
             [{ type: "key", keys }],
             this.getTaskPrefix(`Press ${keys}`),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -3081,6 +3168,7 @@ export class LiveAgentController {
             [{ type: "launch", app }],
             this.getTaskPrefix(`Launch ${app}`),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }
@@ -3091,6 +3179,7 @@ export class LiveAgentController {
             [{ type: "clear_annotations" }],
             this.getTaskPrefix("Clear overlay"),
             signal,
+            { intermediate: true },
           );
           return { ok: res.ok, summary: scrubSecrets(res.summary) };
         }

@@ -1,25 +1,16 @@
 # SkyDesk
 
-**SkyDesk** (`skydesk-win`) is a standalone, open-source voice-and-vision desktop assistant for **Windows x64**. Speak naturally or type a command from a floating frosted-glass bar, watch a smooth sculpted virtual pointer guide and operate real Windows apps over a **change-driven live screen feed**, and keep full control with deterministic safety confirmations, Windows DPAPI key encryption, and modular Model Context Protocol (MCP) plugins.
+**SkyDesk** is a Windows x64 desktop assistant. Use the floating bar to type a command or start a voice session. It can point out controls, label the screen, run local commands, and perform actions after any required approvals.
 
-**[Download SkyDesk v0.1.2 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.2/SkyDesk-Setup-0.1.2-x64.exe)** · [View Release Notes](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.2)
+This branch builds **0.1.4**. For published installers, see [GitHub Releases](https://github.com/mohamedmubeels/SkyDesk/releases). See the [integration and verification notes](docs/PERFORMANCE_UX_AUDIT.md) for what changed and what needs a live account.
 
-> **App Identity & Custom Wake Name:** The application remains **SkyDesk**, while **Settings → General → Call / Wake Name** lets you set any call name you like (default: `SkyDesk`, so you can say `"Hi SkyDesk, ..."` or rename it to `"Nova"`, `"Jarvis"`, etc.) — or leave always-on mic off and use your own custom global shortcut.
+## Using the bar
 
----
-
-## Why Choose SkyDesk?
-
-| Capability | SkyDesk (Windows, Open Source) | Closed macOS-only Assistants | Basic Screenshot-Loop Agents |
-|---|---|---|---|
-| **Platform** | Native **Windows x64** `.exe` installer | Often macOS-only or closed-source | Scripts / terminal / browser-only |
-| **Screen Vision Pipeline** | **Change-driven live video feed** (48×27 grayscale diff detector + instant post-action refresh) | Closed live feed | Slow fixed-interval full-screen polling |
-| **Capture Cleanliness** | Capturable by Snipping Tool / `Win+Shift+S` by default; optional **Hide from Screenshots** toggle (`setContentProtection`) in Settings | OS-native | Floating UI often blocks screenshots |
-| **UI Grounding Accuracy** | Dual **Windows UIAutomation + offline Tesseract WASM OCR** exact-pixel binding | Proprietary | Vision coordinates only (frequent misses) |
-| **Provider Freedom** | **Gemini Live** (default), **OpenAI Realtime**, **OpenRouter**, **Ollama (local)**, **Offline** | Single vendor lock-in | Usually single hardcoded API |
-| **Activation & Privacy** | **Shortcut Only** (zero background streaming, customizable hotkey) *or* opt-in **Always-On Wake** | Always-on / cloud-only | Manual CLI |
-| **Safety & Secrets** | DPAPI-encrypted vault, password-field guard, destructive-command & chord blocks, human takeover pause, `Esc Esc` kill switch | Closed policy | Minimal or none |
-| **License & Extensibility** | **MIT License** + modular **MCP** plugin host | Proprietary | Varies |
+- Hover over the bar for settings, history and power controls. Drag the orb or header to move it. SkyDesk remembers its position. Double-click the idle orb to switch between the full bar and a floating mini icon.
+- While a voice session is active, move away from the bar to see the compact listening view. Hover to type, or use the square Stop button to end the session.
+- While a task runs, a moving line indicates activity. Type a new instruction to redirect it. An approval pauses the task until you choose an action. Cancelling ends the pending task.
+- Use **Settings → General → Window & Power** to reset the position, hide to the tray or quit. The tray menu can bring the bar back.
+- Select **Deliberate**, **Balanced** or **Fast** under **Action speed**. Custom instructions are stored locally and sent to your chosen model. Keep secrets out of instructions.
 
 ---
 
@@ -33,7 +24,8 @@ flowchart TD
     B -->|"48×27 diff check + 16 kHz AudioWorklet"| M["Electron Main Process (window-manager + IPC guards)"]
     M --> L["Live Agent Controller (live-agent.ts)"]
     L -->|"Fast WebSocket"| P["Gemini Live (default) / OpenAI Realtime"]
-    L -->|"Vision + Tool Loop"| H["OpenRouter / Ollama Local / Offline"]
+    L -->|"Vision and tools"| H["OpenRouter / Ollama"]
+    M -->|"Local commands"| E
     L --> E["Action Executor + Safety Policy (policy.ts)"]
     E -->|"Pass"| G["Dual Grounding: .NET UIA Daemon + Offline WASM OCR"]
     E -->|"Password / Destructive / Write"| A["Human Approval Gate (Cancel auto-focused)"]
@@ -43,44 +35,42 @@ flowchart TD
     W --> O["Click-Through Overlay (Cursor, Dual-Contrast Halo, Badges)"]
 ```
 
-### Why It Feels Smooth & Responsive
-1. **Change-Driven Live Video Feed (no sluggish 2.6 s polling):** While a live call is active, a tiny `48×27` grayscale diff detector ticks every `260 ms` in the renderer. The instant anything changes on screen (scrolling, typing, opening a window, clicking a button), SkyDesk pushes a crisp `1024 px` JPEG frame (`0.72` quality) within `~380 ms`; when the screen is idle, redundant uploads pause (with a `3.5 s` heartbeat) to keep bandwidth and time-to-first-token low.
-2. **Instant Post-Action Refresh:** After every click, drag, type, or launch, the agent requests a **fresh frame** (`forceFresh: true`, bypassing frame cache) so follow-up steps react to what just happened instead of a stale screenshot.
-3. **Snappy Voice Turn-Taking & Lightweight Context:**
-   - **Gemini Live (`gemini-3.8-live`)**: pinned to `v1beta` (`httpOptions: { apiVersion: "v1beta" }`), configured with `START_SENSITIVITY_HIGH`, `END_SENSITIVITY_HIGH`, `prefixPaddingMs: 120`, and `silenceDurationMs: 360` (plus `ThinkingLevel.LOW` on extended-thinking models, sanitized MCP tool schemas, paginated `Test Key`, friendly DNS/offline errors for `ENOTFOUND`, `gemini-3.5-flash-lite` HTTP fallback, and session resumption across `goAway`).
-   - **OpenAI Realtime (`gpt-realtime-2.1`)**: configured with `server_vad` (`silence_duration_ms: 280`, `prefix_padding_ms: 180`) and **rolling 2-frame `input_image` eviction** (`conversation.item.delete`) so long sessions never bloat context or slow down responses.
-4. **Fluid Human-Like Pointer Motion:** `win32-driver.ts` drives `user32.dll` `SendInput` with Per-Monitor DPI awareness and a quintic **minimum-jerk** trajectory curve (`glideTo`), paired with a hardware-accelerated click-through overlay arrow whose painted tip sits at `(0, 0)` and emits dual-contrast click halos visible on both dark and pure-white apps.
-5. **Instant Local Fast-Path:** Common actions (`open calculator`, `scroll down`, `show numbers`, `highlight center`, `clear`, `Esc Esc`) execute locally in milliseconds without waiting on a cloud round-trip.
+### Responsiveness
 
-*Honest latency note:* SkyDesk removes every avoidable local delay inside the app; total end-to-end voice reply time still depends on your network connection and the cloud provider's API response speed (or local GPU speed for Ollama).
+- A 48 × 27 grayscale comparison skips JPEG encoding for small changes during a live session. Periodic refreshes keep context current.
+- Typed vision tasks request a fresh frame after tool calls. Each follow-up request retains the instructions and tool results along with the most recent available frame.
+- Local commands run without waiting for model credentials or file plugin startup. Native input uses time-based pointer motion and checks focus while typing. End-to-end latency depends on the computer, network and provider.
 
 ---
 
 ## Download, Install & Run
 
-### Option 1 — One-Click Windows Installer (`SkyDesk-Setup-0.1.2-x64.exe`)
-1. Download **[SkyDesk-Setup-0.1.2-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.2/SkyDesk-Setup-0.1.2-x64.exe)** from the **[v0.1.2 GitHub Release](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.2)** *(Windows x64 — no separate Node.js or Python installation required; native `koffi`, `.NET UIAutomation`, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are bundled inside `resources\app.asar.unpacked`)*.
-2. Run **`SkyDesk-Setup-0.1.2-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts; close any older SkyDesk instance first — your DPAPI-saved keys are preserved).
-3. Launch **SkyDesk** — the compact frosted-glass command bar floats near the top center of your screen and a tray icon appears in the Windows notification area.
-4. Click the **Settings** gear icon (`Models` tab) to enter your API key (encrypted with Windows DPAPI) — or switch to **Ollama (Local)** / **Offline** for local use with zero cloud keys.
+### Windows installer
 
-### Option 2 — Build & Run From Source
-**Prerequisites:** Windows x64 and Node.js 20+ (verified on Node `v24.16.0`).
+1. Use the matching setup executable from a published release or build this branch to produce `release\SkyDesk-Setup-0.1.4-x64.exe`.
+2. Quit any running SkyDesk instance from its tray menu. Run the installer, choose a per-user destination and follow the prompts.
+3. Launch SkyDesk. Try `help`, `highlight center` and `clear`. To use cloud voice, open **Settings → Models**, save your own key and select **Test Key**.
+
+### Build and test from source
+
+Use Windows x64 and a recent Node.js release. This build was tested on Node 24.
 
 ```powershell
-git clone https://github.com/mohamedmubeels/SkyDesk.git
-cd SkyDesk
-npm install
+git clone --branch codex/skydesk-performance-ux https://github.com/mohamedmubeels/SkyDesk.git
+Set-Location SkyDesk
+npm ci
 npm run typecheck
 npm run build
 npm test
+npm run test:app
 npm start
 ```
 
-To package your own standalone Windows Setup `.exe` installer:
+After quitting the app, build the Windows installer and test the distributed files.
 
 ```powershell
 npm run dist:win
+npm run test:app -- --packaged
 ```
 
 ---
@@ -88,16 +78,17 @@ npm run dist:win
 ## How to Use SkyDesk
 
 ### Tabbed Settings Drawer (`General` · `Models` · `Plugins` · `History`)
-Click the **gear icon** on the command bar to open the frosted-glass drawer:
+Select the gear on the command bar to open settings.
 
 - **`General` Tab**
-  - **Call / Wake Name:** Set any call name (default: `SkyDesk`). Sanitized against prompt injection and control characters while keeping the app identity as SkyDesk.
+  - You can change the wake name while the application keeps its SkyDesk identity.
   - **Voice Activation:**
     - **Shortcut Only *(default, private)*:** Microphone stays completely off until you click the mic or press your global shortcut — zero background audio streaming.
     - **Always-On Wake:** Press mic once to arm standby and say `"Hi <your name>, ..."` hands-free. *(Transparency note: wake mode uses cloud transcript gating on Gemini Live / OpenAI Realtime, so room audio streams to your chosen provider while standby is armed. It does not run a local offline wake-word model.)*
   - **Global Toggle Shortcut:** Displayed as beveled keycaps (default **`Ctrl` + `Space`**). Click **Record** to bind any modifier combo (e.g., `Ctrl+Alt+S`) or `F1`–`F24`, or click reset to restore `Ctrl+Space`. Bare printable keys and `Escape` (reserved for emergency stop) are rejected safely, and conflicting shortcuts preserve your previous binding.
   - **Teach Mode, Voice Responses & Hide from Screenshots:** Toggle visual callouts/halos, 24 kHz spoken audio replies, and opt-in capture protection (`Hide from Screenshots` defaults **off** so Windows Snipping Tool / `Win+Shift+S` can capture SkyDesk).
-- **`Models` Tab**
+- **Models**
+  - **Usage & credit** shows the latest token count a provider reported. OpenRouter can report account credit or a capped key's remaining allowance on refresh. Use **Open billing** for Gemini and OpenAI or when the provider cannot return a balance.
   - Switch anytime between **Gemini Live** (`gemini-3.8-live` default, `gemini-3.8-live-extended-thinking`), **OpenAI Realtime** (`gpt-realtime-2.1`), **OpenRouter Live**, **Ollama (Local)** (custom loopback/HTTPS URL + vision model), and **Offline**.
   - **DPAPI API Key Vault & Test Key:** Save keys for Gemini, OpenAI, or OpenRouter encrypted locally via Windows DPAPI (`safeStorage`), and click **Test Key** to verify validity and live model access immediately. Error banners also include a one-click **Copy** button. Switching providers clears any unsaved key input to prevent accidentally saving a key under the wrong slot.
 - **`Plugins` Tab**
@@ -105,8 +96,9 @@ Click the **gear icon** on the command bar to open the frosted-glass drawer:
 - **`History` Tab**
   - Review timestamped user prompts and assistant replies (with **Copy**, **Copy All**, and **Clear**), plus quick starter chips when empty. All entries are **secret-scrubbed before slicing/storage** and kept strictly separate from the security policy's internal action log.
 
-### Local Commands (Instant / Works Offline)
-Type or speak these anytime (even with no API key configured):
+### Offline commands
+
+Type these commands without an API key. Spoken commands require a live voice provider.
 - `open calculator` · `open notepad` · `open chrome` · `open settings`
 - `show numbers` (overlays numbered UIA badges on clickable controls) → then type `1`, `2`, etc.
 - `find <label>` · `highlight <label|center>` · `click <x, y>`
@@ -140,16 +132,9 @@ Type or speak these anytime (even with no API key configured):
 - `plugins/registry.json` — Declarative native & MCP plugin manifest.
 - `docs/AUDIT_REPORT.md` — 9-perspective A-to-Z engineering audit report.
 - `scripts/capture-ui-previews.mjs` — Headless Electron UI preview generator (`npm run screenshots:ui`).
-- `test/` — `70` automated tests (`npm test`), including 6 organized tracks under `test/tracks/` (`test:dsa`, `test:arch`, `test:security`, `test:smooth`, `test:optimizer`, `test:e2e`).
-
----
-
-## Verification & Roadmap Status
-
-- **Phase 1 — Windows Native Driver & Safety Policy:** Complete & audited.
-- **Phase 2 — Floating Light Frosted Liquid Glass Bar & Click-Through Overlay:** Complete & screenshot-verified.
-- **Phase 3 — Live Voice & Vision AI Streaming (Gemini Live `v1beta`, OpenAI Realtime, OpenRouter, Ollama):** Complete, migrated to `gemini-3.5-flash-lite` fallbacks, & latency-tuned.
-- **Phase 4 — Windows Packaging & A-to-Z Hardening:** Complete (`70/70` unit, track & integration tests passing, `0` TypeScript errors, standalone `SkyDesk-Setup-0.1.2-x64.exe` packaging).
+- `test/` contains unit, integration, policy and performance tests. The six tracks can also run separately using the package scripts.
+- `scripts/smoke-app.cjs` runs a real Electron session with a temporary profile, a synthetic image and a loopback provider. Use `--packaged` after building the installer to exercise the app archive.
+- [Integration audit](docs/PERFORMANCE_UX_AUDIT.md) describes the current checks and their limits.
 
 ---
 

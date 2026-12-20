@@ -5,6 +5,8 @@ export type ProviderId =
   | "ollama"
   | "offline";
 
+export type ActionSpeed = "deliberate" | "balanced" | "fast";
+
 export type VoiceMode = "shortcut" | "wake";
 
 export type BarMode =
@@ -92,9 +94,12 @@ export interface AppSettings {
   alwaysOnMic: boolean;
   wakeWordEnabled: boolean;
   wakeWord: string;
+  actionSpeed?: ActionSpeed;
+  customInstructions?: string;
   teachMode: boolean;
   voiceResponses: boolean;
   hideFromCapture?: boolean;
+  barPosition?: { x: number; y: number } | null;
   enabledPlugins: Record<string, boolean>;
   hasGeminiKey?: boolean;
   hasOpenaiKey?: boolean;
@@ -108,7 +113,16 @@ export interface KeyTestResult {
   message: string;
 }
 
+export interface CreditInfo {
+  scope?: "account" | "key";
+  remaining?: number;
+  spent?: number;
+  message?: string;
+}
+
 export interface BarStatusPayload {
+  usage?: { provider: ProviderId; tokens: number };
+
   mode: BarMode;
   transcript: string;
   reply: string;

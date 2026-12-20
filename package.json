@@ -1,9 +1,9 @@
 {
   "name": "skydesk-win",
   "productName": "SkyDesk",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "private": true,
-  "description": "Standalone Windows desktop voice-and-vision assistant with Skydive-grade overlay, virtual cursor, and MCP plugins.",
+  "description": "Windows desktop assistant with voice, screen guidance, a virtual cursor, and MCP plugins.",
   "license": "MIT",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -14,6 +14,7 @@
     "start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
     "test": "tsx --test test/*.test.ts test/tracks/*.test.ts",
+    "test:app": "electron scripts/smoke-app.cjs",
     "test:dsa": "tsx --test test/tracks/dsa.test.ts",
     "test:arch": "tsx --test test/tracks/architecture.test.ts",
     "test:security": "tsx --test test/tracks/security.test.ts",

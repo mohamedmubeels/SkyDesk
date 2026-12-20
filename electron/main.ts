@@ -8,6 +8,7 @@ import {
   globalShortcut,
   ipcMain,
   safeStorage,
+  shell,
   screen,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
@@ -35,6 +36,7 @@ import {
   type UiaControl,
   type Win32Driver,
 } from "./core";
+import { billingPages, openRouterCredit } from "./core/usage";
 import { IPC_CHANNELS } from "./shared/ipc";
 import type {
   AppSettings,
@@ -180,8 +182,8 @@ async function resolveUiaOrOcrTarget(
     };
     const needPark = !windowManager.isContentProtected();
     const parked = needPark ? windowManager.parkBarForCapture() : false;
-    if (parked) await delay(50, undefined, { signal });
     try {
+      if (parked) await delay(50, undefined, { signal });
       const sources = await desktopCapturer.getSources({
         types: ["screen"],
         thumbnailSize: captureSize,
@@ -248,7 +250,14 @@ async function inspectExternalWindowControls(deps: {
     y: Math.round(chosen[0].y + chosen[0].height / 2),
   };
   const displayBounds = getDisplayForPhysicalPoint(firstPhys).bounds;
-  const controls: AgentNumberedControl[] = chosen.map((ctrl, idx) => {
+  // A single overlay uses one display's coordinate space. Never clamp a
+  // control from an adjacent monitor onto its edge.
+  const visible = chosen.filter((ctrl) => {
+    const point = { x: Math.round(ctrl.x + ctrl.width / 2), y: Math.round(ctrl.y + ctrl.height / 2) };
+    const bounds = getDisplayForPhysicalPoint(point).bounds;
+    return bounds.x === displayBounds.x && bounds.y === displayBounds.y;
+  });
+  const controls: AgentNumberedControl[] = visible.map((ctrl, idx) => {
     const physX = Math.round(ctrl.x + ctrl.width / 2);
     const physY = Math.round(ctrl.y + ctrl.height / 2);
     const norm = physicalToNormalized(physX, physY, displayBounds);
@@ -260,7 +269,7 @@ async function inspectExternalWindowControls(deps: {
       y: norm.y,
     };
   });
-  return { title: snap.title, controls, chosen, displayBounds };
+  return { title: snap.title, controls, chosen: visible, displayBounds };
 }
 
 async function capturePrimaryScreenDataUrl(
@@ -429,6 +438,7 @@ async function dispatchLocalCommand(
   }
 
   if (/^(?:show\s+)?numbers$/i.test(lower)) {
+    deps.windowManager.clearOverlay();
     const inspected = await inspectExternalWindowControls({
       windowManager: deps.windowManager,
       driver: deps.driver,
@@ -731,7 +741,7 @@ if (!hasSingleInstanceLock) {
       windowManager.setTrayTooltip(`${name} · Waiting for approval`);
     } else if (barState.mode === "working") {
       windowManager.setTrayTooltip(`${name} · Working`);
-    } else if (barState.wakeListening && !barState.micActive) {
+    } else if (barState.wakeListening && barState.micActive && barState.mode === "idle") {
       windowManager.setTrayTooltip(`${name} · Wake standby`);
     } else if (barState.micActive || barState.mode === "listening") {
       windowManager.setTrayTooltip(`${name} · Listening`);
@@ -741,6 +751,10 @@ if (!hasSingleInstanceLock) {
   };
 
   const updateBarStatus = (patch: Partial<BarStatusPayload>) => {
+    if (patch.micActive === false) {
+      clearFrameCacheAndWaiters();
+      windowManager?.releaseCaptureDisplay();
+    }
     Object.assign(barState, patch);
     windowManager?.sendBarStatus({ ...barState });
     syncEscapeAndTray();
@@ -776,14 +790,11 @@ if (!hasSingleInstanceLock) {
         if (bar && !bar.isDestroyed() && !bar.isVisible()) {
           windowManager.showBar(false);
         }
+        windowManager.sendBarExpand();
       }
-      updateBarStatus({
-        micActive: true,
-        wakeListening: false,
-        mode: executor?.isRunning() ? barState.mode : "listening",
-        statusText: executor?.isRunning() ? barState.statusText : "Listening · Live vision active",
-        reply: "",
-      });
+      // Only publish micActive after the live provider and its key are validated.
+      // A transient true here also starts display capture in the renderer.
+      if (!executor?.isRunning()) updateBarStatus({ reply: "", transcript: "", statusText: "Connecting…" });
       void liveAgent?.startVoiceSession().catch((err) => {
         const msg = formatAgentError(err);
         updateBarStatus({
@@ -869,6 +880,7 @@ if (!hasSingleInstanceLock) {
 
   app.on("second-instance", () => {
     windowManager?.showBar(true);
+    windowManager?.sendBarExpand();
   });
 
   app.on("before-quit", () => {
@@ -910,12 +922,15 @@ if (!hasSingleInstanceLock) {
     const initialSettings = keyVault.loadSettings();
     barState.assistantName = initialSettings.assistantName;
     mcpHost.loadManifest();
-    void mcpHost.initialize(initialSettings.enabledPlugins).catch((err) => {
+    void mcpHost.initialize(initialSettings.enabledPlugins, [app.getPath("documents"), app.getPath("desktop")]).catch((err) => {
       console.warn("MCP plugin initialization failed:", err instanceof Error ? err.message : err);
     });
 
     windowManager = new WindowManager({
-      onShowBar: () => windowManager?.showBar(true),
+      onShowBar: () => {
+        windowManager?.showBar(true);
+        windowManager?.sendBarExpand();
+      },
       onToggleListening: () => toggleMicState(),
       onStopAction: () => emergencyStop("Stopped."),
       onEmergencyAbort: () => emergencyStop("Emergency stop (Esc Esc)"),
@@ -961,12 +976,14 @@ if (!hasSingleInstanceLock) {
       mcpHost,
       onUpdateStatus: updateBarStatus,
       isMicActive: () => barState.micActive,
+      onApprovalDeclined: () => emergencyStop("Action cancelled."),
     });
 
     const captureScreenFrameForAgent = async (
       signal?: AbortSignal,
       options?: { forceFresh?: boolean },
     ): Promise<string | null> => {
+      signal?.throwIfAborted();
       if (!options?.forceFresh && latestScreenFrame && Date.now() - latestScreenFrame.at < 350) {
         return latestScreenFrame.dataUrl;
       }
@@ -1027,6 +1044,7 @@ if (!hasSingleInstanceLock) {
         };
       },
       showNumberedControls: async (taskLabel, signal) => {
+        windowManager!.clearOverlay();
         const inspected = await inspectExternalWindowControls({
           windowManager: windowManager!,
           driver,
@@ -1064,6 +1082,7 @@ if (!hasSingleInstanceLock) {
       driver,
       initialSettings.hotkey,
       Boolean(initialSettings.hideFromCapture),
+      initialSettings.barPosition ?? null,
     );
     windowManager.updateTrayMenu(initialSettings.hotkey, initialSettings.assistantName);
     if (!hotkeyOk) {
@@ -1082,6 +1101,53 @@ if (!hasSingleInstanceLock) {
       if (!isFromBarMainFrame(event)) return;
       if (typeof width !== "number" || typeof height !== "number") return;
       windowManager?.resizeBar(width, height);
+    });
+
+    ipcMain.on(IPC_CHANNELS.BAR_MOVE, (event, phase: unknown) => {
+      if (!isFromBarMainFrame(event)) return;
+      if (phase === "start") {
+        windowManager?.beginBarDrag();
+        return;
+      }
+      if (phase === "move") {
+        windowManager?.updateBarDrag();
+        return;
+      }
+      if (phase === "end") {
+        const saved = windowManager?.endBarDrag();
+        if (saved && keyVault) {
+          keyVault.saveSettings({ barPosition: saved });
+        }
+      }
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_RESET_POSITION, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      windowManager?.resetBarPosition();
+      keyVault?.saveSettings({ barPosition: null });
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_HIDE, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (
+        barState.micActive ||
+        barState.mode === "listening" ||
+        barState.mode === "working" ||
+        barState.mode === "waiting_approval" ||
+        executor?.isRunning() ||
+        localCmdAbort ||
+        windowManager?.isOverlayVisible()
+      ) {
+        emergencyStop("Stopped.");
+      }
+      windowManager?.hideBar();
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_QUIT, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      emergencyStop("Stopped.");
+      isQuitting = true;
+      app.quit();
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_STATUS_GET, (event): BarStatusPayload => {
@@ -1127,14 +1193,15 @@ if (!hasSingleInstanceLock) {
       if (typeof jpegDataUrl !== "string" || !SAFE_FRAME_DATA_URL_RE.test(jpegDataUrl)) return;
       if (!barState.micActive && screenFrameWaiters.length === 0) return;
       latestScreenFrame = { dataUrl: jpegDataUrl, at: Date.now() };
-      if (screenFrameWaiters.length > 0) {
+      const requestedFrame = screenFrameWaiters.length > 0;
+      if (requestedFrame) {
         const waiters = screenFrameWaiters.splice(0, screenFrameWaiters.length);
         for (const resolveWaiter of waiters) resolveWaiter(jpegDataUrl);
       }
       if (!barState.screenSharing && barState.micActive) {
         updateBarStatus({ screenSharing: true });
       }
-      liveAgent?.onBarScreenFrame(jpegDataUrl);
+      if (!requestedFrame) liveAgent?.onBarScreenFrame(jpegDataUrl);
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_COMMAND, async (event, text: unknown) => {
@@ -1157,13 +1224,11 @@ if (!hasSingleInstanceLock) {
       if (activeCommandRun) {
         await activeCommandRun.catch(() => {});
       }
-      if (mcpHost) {
-        await mcpHost.waitUntilReady().catch(() => {});
-      }
       if (seq !== commandSeq || cmdAbort.signal.aborted) return;
 
       const run = (async () => {
         try {
+          updateBarStatus({ mode: "working", transcript: scrubSecrets(trimmed), reply: "", statusText: "Working…", approval: null });
           recordHistory("user", trimmed);
           const handledLocally = await dispatchLocalCommand(trimmed, {
             executor,
@@ -1207,12 +1272,12 @@ if (!hasSingleInstanceLock) {
           }
         }
       })();
-      activeCommandRun = run.finally(() => {
-        if (activeCommandRun === run) {
-          activeCommandRun = null;
-        }
-      });
-      await run;
+      activeCommandRun = run;
+      try {
+        await run;
+      } finally {
+        if (activeCommandRun === run) activeCommandRun = null;
+      }
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_TOGGLE_MIC, async (event, active?: unknown, errorReason?: unknown) => {
@@ -1224,6 +1289,21 @@ if (!hasSingleInstanceLock) {
         throw new Error("Invalid mic error message.");
       }
       toggleMicState(active, errorReason);
+    });
+
+
+    ipcMain.handle(IPC_CHANNELS.BILLING, async (event, action: unknown) => {
+      if (!isFromBarMainFrame(event) || !keyVault) throw new Error("Unauthorized IPC sender.");
+      const provider = keyVault.loadSettings().provider;
+      const url = billingPages[provider];
+      if (action === "open" && url) {
+        await shell.openExternal(url);
+        return {};
+      }
+      if (action === "refresh" && provider === "openrouter-live") {
+        return openRouterCredit(keyVault.getKey("openrouter") ?? "");
+      }
+      return { message: "View remaining credit on your provider’s billing page." };
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_STOP, async (event) => {
@@ -1304,7 +1384,7 @@ if (!hasSingleInstanceLock) {
             localCmdAbort?.abort(new Error("Plugin configuration changed."));
             await executor?.cancelAndWait("Plugin configuration changed.");
             if (activeCommandRun) await activeCommandRun.catch(() => {});
-            await mcpHost.initialize(updated.enabledPlugins).catch((err) => {
+            await mcpHost.initialize(updated.enabledPlugins, [app.getPath("documents"), app.getPath("desktop")]).catch((err) => {
               console.warn("MCP re-initialization failed:", err instanceof Error ? err.message : err);
             });
           }
@@ -1382,7 +1462,7 @@ if (!hasSingleInstanceLock) {
           localCmdAbort?.abort(new Error("Plugin toggled."));
           await executor?.cancelAndWait("Plugin toggled.");
           if (activeCommandRun) await activeCommandRun.catch(() => {});
-          await mcpHost!.initialize(updated.enabledPlugins).catch((err) => {
+          await mcpHost!.initialize(updated.enabledPlugins, [app.getPath("documents"), app.getPath("desktop")]).catch((err) => {
             console.warn("MCP plugin toggle failed:", err instanceof Error ? err.message : err);
           });
           liveAgent?.handleSettingsChanged(current, updated);
