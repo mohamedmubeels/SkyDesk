@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ActionCancelledError, ActionExecutor, type ScreenAdapter } from "../../electron/core/action-executor";
-import { KeyVaultStore } from "../../electron/core/key-vault";
+import { KeyVaultStore, sanitizeBarPosition } from "../../electron/core/key-vault";
 import {
   LiveAgentController,
   formatAgentError,
@@ -749,5 +749,104 @@ test("Follow-up #3: formatAgentError strips raw JSON, KeyVaultStore migrates ret
     const liveModPath = require.resolve("../../electron/core/live-agent");
     delete require.cache[liveModPath];
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("sanitizeBarPosition and KeyVaultStore persist valid multi-monitor coordinates safely", () => {
+  assert.deepEqual(sanitizeBarPosition({ x: -420.4, y: 120.7 }), { x: -420, y: 121 });
+  assert.equal(sanitizeBarPosition(null), null);
+  assert.equal(sanitizeBarPosition(undefined), undefined);
+  assert.equal(sanitizeBarPosition({ x: Number.NaN, y: 10 }), undefined);
+  assert.equal(sanitizeBarPosition({ x: 99999, y: 10 }), undefined);
+  assert.equal(sanitizeBarPosition([10, 20]), undefined);
+
+  const dir = mkdtempSync(join(tmpdir(), "skydesk-barpos-"));
+  try {
+    const vault = new KeyVaultStore(dir, {
+      isEncryptionAvailable: () => false,
+      encryptString: () => Buffer.alloc(0),
+      decryptString: () => "",
+    });
+    assert.equal(vault.loadSettings().barPosition, null);
+    vault.saveSettings({ barPosition: { x: -250, y: 80 } });
+    assert.deepEqual(vault.loadSettings().barPosition, { x: -250, y: 80 });
+    vault.saveSettings({ barPosition: null });
+    assert.equal(vault.loadSettings().barPosition, null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("WindowManager supports smooth drag, clamping, resetBarPosition, and expand signal", () => {
+  const mock = createElectronMock();
+  let cursor = { x: 500, y: 100 };
+  mock.electronStub.screen.getCursorScreenPoint = () => cursor;
+  const moduleAny = Module as unknown as {
+    _load: (request: string, parent: unknown, isMain: boolean) => unknown;
+  };
+  const origLoad = moduleAny._load;
+  moduleAny._load = function (request: string, parent: unknown, isMain: boolean) {
+    if (request === "electron") return mock.electronStub;
+    return origLoad.call(this, request, parent, isMain);
+  };
+  try {
+    const wmPath = require.resolve("../../electron/windows/window-manager");
+    delete require.cache[wmPath];
+    const { WindowManager, BAR_DEFAULT_WIDTH } = require(wmPath) as typeof import("../../electron/windows/window-manager");
+    const wm = new WindowManager({
+      onShowBar: () => {},
+      onToggleListening: () => {},
+      onStopAction: () => {},
+      onEmergencyAbort: () => {},
+      onQuit: () => {},
+    });
+    wm.createWindows(null, "CommandOrControl+Space", false, { x: 100, y: 40 });
+    const barWin = mock.createdWindows[1];
+    assert.equal(barWin.bounds.x, 100);
+    assert.equal(barWin.bounds.y, 40);
+
+    // Drag right +150, down +200
+    wm.beginBarDrag();
+    cursor = { x: 650, y: 300 };
+    wm.updateBarDrag();
+    const saved = wm.endBarDrag();
+    assert.deepEqual(saved, { x: 250, y: 240 });
+    assert.equal(barWin.bounds.x, 250);
+    assert.equal(barWin.bounds.y, 240);
+
+    // Clamping near edge
+    wm.beginBarDrag();
+    cursor = { x: 5000, y: 5000 };
+    wm.updateBarDrag();
+    wm.endBarDrag();
+    assert.equal(barWin.bounds.x, 1920 - BAR_DEFAULT_WIDTH);
+    assert.equal(barWin.bounds.y, 1040 - barWin.bounds.height);
+
+    // Reset position returns to primary top center
+    wm.resetBarPosition();
+    assert.equal(barWin.bounds.x, Math.round((1920 - BAR_DEFAULT_WIDTH) / 2));
+    assert.equal(barWin.bounds.y, 0);
+
+    // Expand signal pushes BAR_EXPAND to bar webContents
+    wm.sendBarExpand();
+    assert.ok(barWin.sent.some((msg) => msg.channel === IPC_CHANNELS.BAR_EXPAND));
+    wm.dispose();
+  } finally {
+    moduleAny._load = origLoad;
+  }
+});
+
+test("Bar CSS avoids -webkit-app-region: drag on orb and new power/move IPCs are main-frame guarded", () => {
+  const barCss = readFileSync(join(process.cwd(), "src", "bar", "bar.css"), "utf8");
+  const orbBlock = barCss.match(/\.orb-handle\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.ok(orbBlock.length > 0);
+  assert.doesNotMatch(orbBlock, /-webkit-app-region:\s*drag/);
+
+  const mainSrc = readFileSync(join(process.cwd(), "electron", "main.ts"), "utf8");
+  for (const ch of ["BAR_MOVE", "BAR_RESET_POSITION", "BAR_HIDE", "BAR_QUIT"]) {
+    const idx = mainSrc.indexOf(`IPC_CHANNELS.${ch}`);
+    assert.ok(idx > 0, `main.ts missing handler for ${ch}`);
+    const slice = mainSrc.slice(idx, idx + 220);
+    assert.match(slice, /isFromBarMainFrame\(event\)/, `${ch} handler must guard sender`);
   }
 });

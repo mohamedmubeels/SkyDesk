@@ -37,7 +37,12 @@ const barApi = {
   onAudioOutput: (cb) => subscribe("skydesk:bar-audio-output", cb),
   onRequestFrame: (cb) => subscribe("skydesk:bar-request-frame", () => cb()),
   onHistoryUpdate: (cb) => subscribe("skydesk:history-update", cb),
+  onExpand: (cb) => subscribe("skydesk:bar-expand", () => cb()),
   resizeBar: (w, h) => ipcRenderer.send("skydesk:bar-resize", w, h),
+  moveBar: () => {},
+  resetBarPosition: async () => {},
+  hideToTray: async () => {},
+  quitApp: async () => {},
   sendTextCommand: async () => {},
   toggleMic: async () => {},
   stopExecution: async () => {},
@@ -77,7 +82,7 @@ const PREVIEW_SETTINGS = {
   providerModels: {
     "gemini-live": "gemini-3.8-live",
     "openai-realtime": "gpt-realtime-2.1",
-    "openrouter-live": "google/gemini-2.5-flash",
+    "openrouter-live": "google/gemini-3.5-flash-lite",
     ollama: "qwen2.5vl",
     offline: "offline",
   },
@@ -284,8 +289,35 @@ async function main() {
   // 1. Idle pill
   currentStatus = { ...BASE_STATUS, mode: "idle", statusText: "Ready" };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(368, 108);
+  barWin.setContentSize(400, 108);
+  await delay(140);
   results.push(await saveCapture(barWin, "01-bar-idle.png"));
+
+  // 1b. Turn Off popover (Hide to Tray / Quit SkyDesk)
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('button[aria-label="Turn off or hide SkyDesk"]')?.click();
+  `);
+  barWin.setContentSize(400, 196);
+  await delay(200);
+  results.push(await saveCapture(barWin, "08-bar-turnoff-popover.png"));
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('button[aria-label="Turn off or hide SkyDesk"]')?.click();
+  `);
+  barWin.setContentSize(400, 108);
+  await delay(120);
+
+  // 1c. Collapsed floating movable orb icon (via double-click on orb)
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.orb-handle')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  `);
+  barWin.setContentSize(112, 112);
+  await delay(220);
+  results.push(await saveCapture(barWin, "09-bar-collapsed-orb.png"));
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.orb-handle')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+  `);
+  barWin.setContentSize(400, 108);
+  await delay(180);
 
   // 2. Active listening state with live fluid wave canvas
   currentStatus = {
@@ -297,7 +329,7 @@ async function main() {
     statusText: "Gemini Live · Listening",
   };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(448, 112);
+  barWin.setContentSize(476, 112);
   await delay(260);
   results.push(await saveCapture(barWin, "02-bar-listening.png"));
 
@@ -310,7 +342,7 @@ async function main() {
     statusText: "Thinking · Analyzing UIA controls…",
   };
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  barWin.setContentSize(448, 112);
+  barWin.setContentSize(476, 112);
   results.push(await saveCapture(barWin, "03-bar-thinking-working.png"));
 
   // Reset to idle before opening Settings drawer
@@ -324,12 +356,16 @@ async function main() {
   `);
   await delay(180);
 
-  // 4. Settings -> General tab
+  // 4. Settings -> General tab (scroll to show Window & Power card too)
   await barWin.webContents.executeJavaScript(`
     document.querySelector('button[role="tab"][id$="-tab-general"]')?.click();
   `);
-  barWin.setContentSize(492, 640);
-  await delay(260);
+  barWin.setContentSize(492, 820);
+  await delay(300);
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('.window-power-card')?.scrollIntoView({ block: 'end' });
+  `);
+  await delay(120);
   results.push(await saveCapture(barWin, "04-settings-general.png"));
 
   // 5. Settings -> Models tab
@@ -337,7 +373,7 @@ async function main() {
     document.querySelector('button[role="tab"][id$="-tab-models"]')?.click();
   `);
   barWin.setContentSize(492, 540);
-  await delay(260);
+  await delay(320);
   results.push(await saveCapture(barWin, "05-settings-models.png"));
 
   // 6. Settings -> Plugins tab (with History badge visible in tab strip)
@@ -345,7 +381,7 @@ async function main() {
     document.querySelector('button[role="tab"][id$="-tab-plugins"]')?.click();
   `);
   barWin.setContentSize(492, 520);
-  await delay(260);
+  await delay(420);
   results.push(await saveCapture(barWin, "06-settings-plugins-history.png"));
 
   // 7. Capture transparent bar approval card and composite cleanly over the overlay scene

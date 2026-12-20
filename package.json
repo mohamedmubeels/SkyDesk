@@ -1,7 +1,7 @@
 {
   "name": "skydesk-win",
   "productName": "SkyDesk",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "Standalone Windows desktop voice-and-vision assistant with Skydive-grade overlay, virtual cursor, and MCP plugins.",
   "license": "MIT",

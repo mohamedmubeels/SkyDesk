@@ -776,6 +776,7 @@ if (!hasSingleInstanceLock) {
         if (bar && !bar.isDestroyed() && !bar.isVisible()) {
           windowManager.showBar(false);
         }
+        windowManager.sendBarExpand();
       }
       updateBarStatus({
         micActive: true,
@@ -869,6 +870,7 @@ if (!hasSingleInstanceLock) {
 
   app.on("second-instance", () => {
     windowManager?.showBar(true);
+    windowManager?.sendBarExpand();
   });
 
   app.on("before-quit", () => {
@@ -915,7 +917,10 @@ if (!hasSingleInstanceLock) {
     });
 
     windowManager = new WindowManager({
-      onShowBar: () => windowManager?.showBar(true),
+      onShowBar: () => {
+        windowManager?.showBar(true);
+        windowManager?.sendBarExpand();
+      },
       onToggleListening: () => toggleMicState(),
       onStopAction: () => emergencyStop("Stopped."),
       onEmergencyAbort: () => emergencyStop("Emergency stop (Esc Esc)"),
@@ -1064,6 +1069,7 @@ if (!hasSingleInstanceLock) {
       driver,
       initialSettings.hotkey,
       Boolean(initialSettings.hideFromCapture),
+      initialSettings.barPosition ?? null,
     );
     windowManager.updateTrayMenu(initialSettings.hotkey, initialSettings.assistantName);
     if (!hotkeyOk) {
@@ -1082,6 +1088,53 @@ if (!hasSingleInstanceLock) {
       if (!isFromBarMainFrame(event)) return;
       if (typeof width !== "number" || typeof height !== "number") return;
       windowManager?.resizeBar(width, height);
+    });
+
+    ipcMain.on(IPC_CHANNELS.BAR_MOVE, (event, phase: unknown) => {
+      if (!isFromBarMainFrame(event)) return;
+      if (phase === "start") {
+        windowManager?.beginBarDrag();
+        return;
+      }
+      if (phase === "move") {
+        windowManager?.updateBarDrag();
+        return;
+      }
+      if (phase === "end") {
+        const saved = windowManager?.endBarDrag();
+        if (saved && keyVault) {
+          keyVault.saveSettings({ barPosition: saved });
+        }
+      }
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_RESET_POSITION, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      windowManager?.resetBarPosition();
+      keyVault?.saveSettings({ barPosition: null });
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_HIDE, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      if (
+        barState.micActive ||
+        barState.mode === "listening" ||
+        barState.mode === "working" ||
+        barState.mode === "waiting_approval" ||
+        executor?.isRunning() ||
+        localCmdAbort ||
+        windowManager?.isOverlayVisible()
+      ) {
+        emergencyStop("Stopped.");
+      }
+      windowManager?.hideBar();
+    });
+
+    ipcMain.handle(IPC_CHANNELS.BAR_QUIT, async (event) => {
+      if (!isFromBarMainFrame(event)) throw new Error("Unauthorized IPC sender.");
+      emergencyStop("Stopped.");
+      isQuitting = true;
+      app.quit();
     });
 
     ipcMain.handle(IPC_CHANNELS.BAR_STATUS_GET, (event): BarStatusPayload => {

@@ -2,7 +2,7 @@
 
 **SkyDesk** (`skydesk-win`) is a standalone, open-source voice-and-vision desktop assistant for **Windows x64**. Speak naturally or type a command from a floating frosted-glass bar, watch a smooth sculpted virtual pointer guide and operate real Windows apps over a **change-driven live screen feed**, and keep full control with deterministic safety confirmations, Windows DPAPI key encryption, and modular Model Context Protocol (MCP) plugins.
 
-**[Download SkyDesk v0.1.2 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.2/SkyDesk-Setup-0.1.2-x64.exe)** · [View Release Notes](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.2)
+**[Download SkyDesk v0.1.3 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.3/SkyDesk-Setup-0.1.3-x64.exe)** · [View Release Notes](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.3)
 
 > **App Identity & Custom Wake Name:** The application remains **SkyDesk**, while **Settings → General → Call / Wake Name** lets you set any call name you like (default: `SkyDesk`, so you can say `"Hi SkyDesk, ..."` or rename it to `"Nova"`, `"Jarvis"`, etc.) — or leave always-on mic off and use your own custom global shortcut.
 
@@ -58,9 +58,9 @@ flowchart TD
 
 ## Download, Install & Run
 
-### Option 1 — One-Click Windows Installer (`SkyDesk-Setup-0.1.2-x64.exe`)
-1. Download **[SkyDesk-Setup-0.1.2-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.2/SkyDesk-Setup-0.1.2-x64.exe)** from the **[v0.1.2 GitHub Release](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.2)** *(Windows x64 — no separate Node.js or Python installation required; native `koffi`, `.NET UIAutomation`, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are bundled inside `resources\app.asar.unpacked`)*.
-2. Run **`SkyDesk-Setup-0.1.2-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts; close any older SkyDesk instance first — your DPAPI-saved keys are preserved).
+### Option 1 — One-Click Windows Installer (`SkyDesk-Setup-0.1.3-x64.exe`)
+1. Download **[SkyDesk-Setup-0.1.3-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.3/SkyDesk-Setup-0.1.3-x64.exe)** from the **[v0.1.3 GitHub Release](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.3)** *(Windows x64 — no separate Node.js or Python installation required; native `koffi`, `.NET UIAutomation`, offline `tesseract-wasm` + English OCR model, and `@modelcontextprotocol/server-filesystem` are bundled inside `resources\app.asar.unpacked`)*.
+2. Run **`SkyDesk-Setup-0.1.3-x64.exe`** (user-level per-user install, custom folder supported, optional Desktop & Start Menu shortcuts; close any older SkyDesk instance first — your DPAPI-saved keys are preserved).
 3. Launch **SkyDesk** — the compact frosted-glass command bar floats near the top center of your screen and a tray icon appears in the Windows notification area.
 4. Click the **Settings** gear icon (`Models` tab) to enter your API key (encrypted with Windows DPAPI) — or switch to **Ollama (Local)** / **Offline** for local use with zero cloud keys.
 
@@ -96,7 +96,7 @@ Click the **gear icon** on the command bar to open the frosted-glass drawer:
     - **Shortcut Only *(default, private)*:** Microphone stays completely off until you click the mic or press your global shortcut — zero background audio streaming.
     - **Always-On Wake:** Press mic once to arm standby and say `"Hi <your name>, ..."` hands-free. *(Transparency note: wake mode uses cloud transcript gating on Gemini Live / OpenAI Realtime, so room audio streams to your chosen provider while standby is armed. It does not run a local offline wake-word model.)*
   - **Global Toggle Shortcut:** Displayed as beveled keycaps (default **`Ctrl` + `Space`**). Click **Record** to bind any modifier combo (e.g., `Ctrl+Alt+S`) or `F1`–`F24`, or click reset to restore `Ctrl+Space`. Bare printable keys and `Escape` (reserved for emergency stop) are rejected safely, and conflicting shortcuts preserve your previous binding.
-  - **Teach Mode, Voice Responses & Hide from Screenshots:** Toggle visual callouts/halos, 24 kHz spoken audio replies, and opt-in capture protection (`Hide from Screenshots` defaults **off** so Windows Snipping Tool / `Win+Shift+S` can capture SkyDesk).
+  - **Teach Mode, Voice Responses, Hide from Screenshots & Window/Power Controls:** Toggle visual callouts/halos, 24 kHz spoken audio replies, and opt-in capture protection (`Hide from Screenshots` defaults **off** so Windows Snipping Tool / `Win+Shift+S` can capture SkyDesk). Use **Window & Power** to **Reset Position**, **Hide to Tray**, or **Quit** cleanly — or click the **Power** icon on the command bar when idle. Drag from the orb icon, empty command row, or drawer header anytime (position is saved across restarts), and **double-click the orb** to collapse/expand a movable **54×54 floating mini icon**.
 - **`Models` Tab**
   - Switch anytime between **Gemini Live** (`gemini-3.8-live` default, `gemini-3.8-live-extended-thinking`), **OpenAI Realtime** (`gpt-realtime-2.1`), **OpenRouter Live**, **Ollama (Local)** (custom loopback/HTTPS URL + vision model), and **Offline**.
   - **DPAPI API Key Vault & Test Key:** Save keys for Gemini, OpenAI, or OpenRouter encrypted locally via Windows DPAPI (`safeStorage`), and click **Test Key** to verify validity and live model access immediately. Error banners also include a one-click **Copy** button. Switching providers clears any unsaved key input to prevent accidentally saving a key under the wrong slot.
@@ -140,16 +140,16 @@ Type or speak these anytime (even with no API key configured):
 - `plugins/registry.json` — Declarative native & MCP plugin manifest.
 - `docs/AUDIT_REPORT.md` — 9-perspective A-to-Z engineering audit report.
 - `scripts/capture-ui-previews.mjs` — Headless Electron UI preview generator (`npm run screenshots:ui`).
-- `test/` — `70` automated tests (`npm test`), including 6 organized tracks under `test/tracks/` (`test:dsa`, `test:arch`, `test:security`, `test:smooth`, `test:optimizer`, `test:e2e`).
+- `test/` — `73` automated tests (`npm test`), including 6 organized tracks under `test/tracks/` (`test:dsa`, `test:arch`, `test:security`, `test:smooth`, `test:optimizer`, `test:e2e`).
 
 ---
 
 ## Verification & Roadmap Status
 
 - **Phase 1 — Windows Native Driver & Safety Policy:** Complete & audited.
-- **Phase 2 — Floating Light Frosted Liquid Glass Bar & Click-Through Overlay:** Complete & screenshot-verified.
+- **Phase 2 — Floating Light Frosted Liquid Glass Bar & Click-Through Overlay:** Complete & screenshot-verified (with smooth drag, saved position, double-click mini orb icon, and Power / Turn Off popover).
 - **Phase 3 — Live Voice & Vision AI Streaming (Gemini Live `v1beta`, OpenAI Realtime, OpenRouter, Ollama):** Complete, migrated to `gemini-3.5-flash-lite` fallbacks, & latency-tuned.
-- **Phase 4 — Windows Packaging & A-to-Z Hardening:** Complete (`70/70` unit, track & integration tests passing, `0` TypeScript errors, standalone `SkyDesk-Setup-0.1.2-x64.exe` packaging).
+- **Phase 4 — Windows Packaging & A-to-Z Hardening:** Complete (`73/73` unit, track & integration tests passing, `0` TypeScript errors, standalone `SkyDesk-Setup-0.1.3-x64.exe` packaging).
 
 ---
 

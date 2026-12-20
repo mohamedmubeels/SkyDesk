@@ -11,6 +11,11 @@ export const IPC_CHANNELS = {
   BAR_STATUS: "skydesk:bar-status",
   BAR_STATUS_GET: "skydesk:bar-status-get",
   BAR_RESIZE: "skydesk:bar-resize",
+  BAR_MOVE: "skydesk:bar-move",
+  BAR_EXPAND: "skydesk:bar-expand",
+  BAR_RESET_POSITION: "skydesk:bar-reset-position",
+  BAR_HIDE: "skydesk:bar-hide",
+  BAR_QUIT: "skydesk:bar-quit",
   BAR_COMMAND: "skydesk:bar-command",
   BAR_TOGGLE_MIC: "skydesk:bar-toggle-mic",
   BAR_STOP: "skydesk:bar-stop",
@@ -39,7 +44,12 @@ export interface SkyDeskBarApi {
   onAudioOutput(cb: (pcmBase64: string) => void): () => void;
   onRequestFrame(cb: () => void): () => void;
   onHistoryUpdate(cb: (entries: ConversationEntry[]) => void): () => void;
+  onExpand(cb: () => void): () => void;
   resizeBar(width: number, height: number): void;
+  moveBar(phase: "start" | "move" | "end"): void;
+  resetBarPosition(): Promise<void>;
+  hideToTray(): Promise<void>;
+  quitApp(): Promise<void>;
   sendTextCommand(text: string): Promise<void>;
   toggleMic(active?: boolean, errorReason?: string): Promise<void>;
   stopExecution(): Promise<void>;

@@ -95,6 +95,7 @@ export interface AppSettings {
   teachMode: boolean;
   voiceResponses: boolean;
   hideFromCapture?: boolean;
+  barPosition?: { x: number; y: number } | null;
   enabledPlugins: Record<string, boolean>;
   hasGeminiKey?: boolean;
   hasOpenaiKey?: boolean;

@@ -18,6 +18,7 @@ import {
   EyeOff,
   History,
   Mic,
+  Power,
   RotateCcw,
   Settings,
   Square,
@@ -42,9 +43,13 @@ type SettingsTab = "general" | "models" | "plugins" | "history";
 
 const SHELL_PAD_X = 52; // Matches 26px left + 26px right on .bar-shell
 const SHELL_PAD_Y = 50; // Matches 18px top + 32px bottom on .bar-shell
-const COMPACT_WIDTH = 316;
-const WIDE_WIDTH = 396;
+const COLLAPSED_SIZE = 54;
+const COLLAPSED_PAD_X = 40; // Matches 20px left + 20px right on .bar-shell.is-collapsed
+const COLLAPSED_PAD_Y = 40; // Matches 18px top + 22px bottom on .bar-shell.is-collapsed
+const COMPACT_WIDTH = 348;
+const WIDE_WIDTH = 424;
 const SHEET_WIDTH = 440;
+const DRAG_THRESHOLD_PX = 4;
 const SHRINK_DELAY_MS = 280;
 const LIVE_DIFF_TICK_MS = 260;
 const LIVE_DIFF_THRESHOLD = 2.4;
@@ -398,6 +403,9 @@ export function BarApp() {
   const [inputValue, setInputValue] = useState("");
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [turnOffOpen, setTurnOffOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [history, setHistory] = useState<ConversationEntry[]>([]);
@@ -432,6 +440,7 @@ export function BarApp() {
   const barRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const gearBtnRef = useRef<HTMLButtonElement | null>(null);
+  const powerBtnRef = useRef<HTMLButtonElement | null>(null);
   const settingsHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
   const allowBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -440,6 +449,9 @@ export function BarApp() {
   const focusTimerRef = useRef<number | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const waveRendererRef = useRef<WaveRenderer | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const isCollapsedRef = useRef(false);
+  const lastDragMovedRef = useRef(false);
 
   // Window resize bookkeeping
   const wantedWidthRef = useRef<number>(COMPACT_WIDTH);
@@ -503,10 +515,20 @@ export function BarApp() {
 
   const approval = status.approval;
   const showApproval = approval !== null;
-  const showSettings = settingsOpen && !showApproval;
+  const showCollapsed = isCollapsed && !showApproval;
+  const showSettings = settingsOpen && !showApproval && !showCollapsed;
+  const showTurnOff = turnOffOpen && !showApproval && !showSettings && !showCollapsed;
   const replyText = status.reply.trim();
-  const showReply = !showApproval && !showSettings && replyText.length > 0 && dismissedReply !== status.reply;
-  const hasSheet = showApproval || showSettings || showReply;
+  const showReply =
+    !showApproval &&
+    !showSettings &&
+    !showTurnOff &&
+    !showCollapsed &&
+    replyText.length > 0 &&
+    dismissedReply !== status.reply;
+  const hasFullSheet = showApproval || showSettings || showReply;
+  const hasSheet = hasFullSheet || showTurnOff;
+  isCollapsedRef.current = showCollapsed;
 
   const isActive =
     status.mode === "listening" ||
@@ -521,11 +543,13 @@ export function BarApp() {
 
   const showInlineBanner =
     !hasSheet &&
+    !showCollapsed &&
     (status.mode === "error" || status.mode === "paused") &&
     status.statusText.trim().length > 0;
 
   const isWide =
     !hasSheet &&
+    !showCollapsed &&
     (isHovered ||
       isFocused ||
       inputValue.trim().length > 0 ||
@@ -535,7 +559,15 @@ export function BarApp() {
       status.mode === "paused" ||
       status.mode === "error");
 
-  const targetBarWidth = hasSheet ? SHEET_WIDTH : isWide ? WIDE_WIDTH : COMPACT_WIDTH;
+  const targetBarWidth = showCollapsed
+    ? COLLAPSED_SIZE
+    : hasFullSheet
+      ? SHEET_WIDTH
+      : showTurnOff
+        ? COMPACT_WIDTH
+        : isWide
+          ? WIDE_WIDTH
+          : COMPACT_WIDTH;
   wantedWidthRef.current = targetBarWidth;
 
   const liveStatusText = useMemo(() => modeAnnouncement(status), [status]);
@@ -1119,6 +1151,11 @@ export function BarApp() {
     const unsubHistory = api.onHistoryUpdate((entries) => {
       setHistory(entries);
     });
+    const unsubExpand = api.onExpand(() => {
+      setIsCollapsed(false);
+      setTurnOffOpen(false);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    });
 
     void api
       .getStatus()
@@ -1156,6 +1193,7 @@ export function BarApp() {
       unsubAudio();
       unsubFrame();
       unsubHistory();
+      unsubExpand();
     };
   }, [playPcm24kChunk, sendActiveMediaFrame, stopAudioPlayback]);
 
@@ -1215,9 +1253,39 @@ export function BarApp() {
     };
   }, [status.mode]);
 
-  // Clean up audio/screen resources on unmount
+  // Auto-expand if an approval request arrives while collapsed
+  useEffect(() => {
+    if (showApproval) {
+      setIsCollapsed(false);
+      setTurnOffOpen(false);
+    }
+  }, [showApproval]);
+
+  useEffect(() => {
+    if (isActive && turnOffOpen) {
+      setTurnOffOpen(false);
+    }
+  }, [isActive, turnOffOpen]);
+
+  // Close Turn Off popover on outside click
+  useEffect(() => {
+    if (!showTurnOff) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      const target = ev.target as Node | null;
+      if (!target) return;
+      if (barRef.current?.contains(target)) {
+        if ((target as HTMLElement).closest?.(".turnoff-popover, .power-btn")) return;
+      }
+      setTurnOffOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [showTurnOff]);
+
+  // Clean up audio/screen/drag resources on unmount
   useEffect(() => {
     return () => {
+      dragCleanupRef.current?.();
       stopMicCapture();
       stopAudioPlayback();
       stopScreenShare();
@@ -1351,10 +1419,12 @@ export function BarApp() {
     const barEl = barRef.current;
     if (!barEl) return;
 
+    const padX = isCollapsedRef.current ? COLLAPSED_PAD_X : SHELL_PAD_X;
+    const padY = isCollapsedRef.current ? COLLAPSED_PAD_Y : SHELL_PAD_Y;
     const rect = barEl.getBoundingClientRect();
-    const measuredW = Math.ceil(rect.width) + SHELL_PAD_X;
-    const measuredH = Math.ceil(rect.height) + SHELL_PAD_Y;
-    const targetW = Math.max(measuredW, wantedWidthRef.current + SHELL_PAD_X);
+    const measuredW = Math.ceil(rect.width) + padX;
+    const measuredH = Math.ceil(rect.height) + padY;
+    const targetW = Math.max(measuredW, wantedWidthRef.current + padX);
     const last = lastSentSizeRef.current;
 
     const sendResize = (w: number, h: number) => {
@@ -1378,23 +1448,24 @@ export function BarApp() {
     }
 
     if (targetW < last.w || measuredH < last.h) {
-      // Schedule shrink once per target change instead of resetting on intermediate frames.
       if (shrinkTimerRef.current !== null) return;
       if (reducedMotionRef.current === null && typeof window.matchMedia === "function") {
         reducedMotionRef.current = window.matchMedia("(prefers-reduced-motion: reduce)");
       }
-      const delay = reducedMotionRef.current?.matches ? 0 : SHRINK_DELAY_MS;
+      const delay = isCollapsedRef.current || reducedMotionRef.current?.matches ? 0 : SHRINK_DELAY_MS;
 
       shrinkTimerRef.current = window.setTimeout(() => {
         shrinkTimerRef.current = null;
         const currentEl = barRef.current;
         if (!currentEl) return;
+        const curPadX = isCollapsedRef.current ? COLLAPSED_PAD_X : SHELL_PAD_X;
+        const curPadY = isCollapsedRef.current ? COLLAPSED_PAD_Y : SHELL_PAD_Y;
         const settled = currentEl.getBoundingClientRect();
         const settledW = Math.max(
-          Math.ceil(settled.width) + SHELL_PAD_X,
-          wantedWidthRef.current + SHELL_PAD_X,
+          Math.ceil(settled.width) + curPadX,
+          wantedWidthRef.current + curPadX,
         );
-        const settledH = Math.ceil(settled.height) + SHELL_PAD_Y;
+        const settledH = Math.ceil(settled.height) + curPadY;
         sendResize(settledW, settledH);
       }, delay);
     }
@@ -1422,7 +1493,7 @@ export function BarApp() {
   // Also trigger resize check immediately when target width tier changes
   useEffect(() => {
     syncWindowSize();
-  }, [targetBarWidth, showReply, showSettings, showApproval, showInlineBanner, syncWindowSize]);
+  }, [targetBarWidth, showCollapsed, showTurnOff, showReply, showSettings, showApproval, showInlineBanner, syncWindowSize]);
 
   const ollamaDraftRef = useRef({
     provider: settings.provider,
@@ -1507,6 +1578,12 @@ export function BarApp() {
         handleCloseSettings();
         return;
       }
+      if (showTurnOff) {
+        event.preventDefault();
+        setTurnOffOpen(false);
+        powerBtnRef.current?.focus();
+        return;
+      }
       if (showReply) {
         event.preventDefault();
         setDismissedReply(status.reply);
@@ -1519,7 +1596,7 @@ export function BarApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [approval, handleApprovalReply, handleCloseSettings, recordingHotkey, showApproval, showReply, showSettings, status.reply]);
+  }, [approval, handleApprovalReply, handleCloseSettings, recordingHotkey, showApproval, showReply, showSettings, showTurnOff, status.reply]);
 
   const handleToggleMic = async () => {
     const currentlyActive =
@@ -1578,6 +1655,7 @@ export function BarApp() {
   };
 
   const handleStop = async () => {
+    setTurnOffOpen(false);
     stopMicCapture();
     stopAudioPlayback();
     stopScreenShare();
@@ -1654,7 +1732,152 @@ export function BarApp() {
     }
   };
 
+  const handleHideToTray = async () => {
+    setTurnOffOpen(false);
+    setSettingsOpen(false);
+    stopMicCapture();
+    stopAudioPlayback();
+    stopScreenShare();
+    if (window.skydeskBar) {
+      try {
+        await window.skydeskBar.hideToTray();
+      } catch (err) {
+        setFeedback({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Could not hide SkyDesk.",
+        });
+      }
+    } else {
+      setStatus((prev) => ({ ...prev, mode: "idle", micActive: false, statusText: "Hidden to tray" }));
+    }
+  };
+
+  const handleQuitApp = async () => {
+    setTurnOffOpen(false);
+    stopMicCapture();
+    stopAudioPlayback();
+    stopScreenShare();
+    if (window.skydeskBar) {
+      try {
+        await window.skydeskBar.quitApp();
+      } catch (err) {
+        setFeedback({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Could not quit SkyDesk.",
+        });
+      }
+    } else {
+      setStatus((prev) => ({ ...prev, mode: "idle", micActive: false, statusText: "Quit requested" }));
+    }
+  };
+
+  const handleResetPosition = async () => {
+    setFeedback(null);
+    if (window.skydeskBar) {
+      try {
+        await window.skydeskBar.resetBarPosition();
+        setSettings((prev) => ({ ...prev, barPosition: null }));
+        setFeedback({ kind: "ok", text: "Position reset to top center." });
+      } catch (err) {
+        setFeedback({
+          kind: "error",
+          text: err instanceof Error ? err.message : "Could not reset position.",
+        });
+      }
+    } else {
+      setSettings((prev) => ({ ...prev, barPosition: null }));
+      setFeedback({ kind: "ok", text: "Position reset to top center." });
+    }
+  };
+
+  const startWindowDrag = useCallback((event: React.PointerEvent<HTMLElement>, allowInteractiveSelf = false) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (!allowInteractiveSelf && target) {
+      if (target.closest("button, input, select, textarea, a, label, [role='tab']")) {
+        return;
+      }
+    }
+    dragCleanupRef.current?.();
+    const startX = event.screenX;
+    const startY = event.screenY;
+    const pointerId = event.pointerId;
+    const captureEl = event.currentTarget;
+    let moved = false;
+    let rafId: number | null = null;
+    lastDragMovedRef.current = false;
+
+    try {
+      captureEl.setPointerCapture(pointerId);
+    } catch {
+      // Ignore if pointer capture isn't supported on synthetic events
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!moved) {
+        if (Math.hypot(ev.screenX - startX, ev.screenY - startY) < DRAG_THRESHOLD_PX) return;
+        moved = true;
+        lastDragMovedRef.current = true;
+        setIsDragging(true);
+        window.skydeskBar?.moveBar("start");
+      }
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        window.skydeskBar?.moveBar("move");
+      });
+    };
+
+    const finish = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      try {
+        if (captureEl.hasPointerCapture(pointerId)) {
+          captureEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+      if (moved) {
+        moved = false;
+        setIsDragging(false);
+        window.skydeskBar?.moveBar("end");
+      }
+      if (dragCleanupRef.current === finish) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      finish();
+    };
+
+    dragCleanupRef.current = finish;
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+  }, []);
+
+  const handleOrbDoubleClick = useCallback(() => {
+    setTurnOffOpen(false);
+    if (!isCollapsedRef.current) {
+      setSettingsOpen(false);
+      setIsCollapsed(true);
+    } else {
+      setIsCollapsed(false);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    }
+  }, []);
+
   const handleToggleSettings = () => {
+    setTurnOffOpen(false);
     if (showSettings) {
       handleCloseSettings();
     } else {
@@ -1948,12 +2171,20 @@ export function BarApp() {
   const hasCurrentSecret = hasStoredSecret(settings, secretProvider);
   const mappedCloudSecret = secretProviderForModel(settings.provider);
 
-  const barClasses = [isWide ? "is-wide" : "", hasSheet ? "is-sheet" : ""]
+  const barClasses = [
+    showCollapsed ? "is-collapsed" : "",
+    !showCollapsed && isWide ? "is-wide" : "",
+    hasFullSheet ? "is-sheet" : "",
+    showTurnOff ? "is-turnoff" : "",
+    isDragging ? "is-dragging" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 
   const orbClasses = [
     "orb-handle",
+    showCollapsed ? "is-collapsed-orb" : "",
+    isDragging ? "is-dragging" : "",
     isActive ? "is-active" : "",
     status.mode === "waiting_approval" ? "is-waiting" : "",
     status.mode === "error" ? "is-error" : "",
@@ -1986,7 +2217,7 @@ export function BarApp() {
   };
 
   return (
-    <div className="bar-shell">
+    <div className={`bar-shell${showCollapsed ? " is-collapsed" : ""}`}>
       <main
         id="bar"
         ref={barRef}
@@ -2016,16 +2247,58 @@ export function BarApp() {
       >
         <h1 className="sr-only">{assistantDisplayName} Assistant</h1>
         <video ref={screenVideoRef} className="sr-only" muted playsInline aria-hidden="true" />
-        <form
-          className="command-row"
-          inert={showApproval || undefined}
-          onSubmit={(e) => void handleCommandSubmit(e)}
-        >
-          <div className={orbClasses} title={`Drag ${assistantDisplayName}`} aria-hidden="true">
+        {showCollapsed ? (
+          <button
+            type="button"
+            className={orbClasses}
+            title={`Drag to move · Double-click to open ${assistantDisplayName}`}
+            aria-label={`Drag to move ${assistantDisplayName} or double-click to expand`}
+            onPointerDown={(e) => startWindowDrag(e, true)}
+            onDoubleClick={handleOrbDoubleClick}
+            onClick={(e) => {
+              if (lastDragMovedRef.current) {
+                e.preventDefault();
+                lastDragMovedRef.current = false;
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setIsCollapsed(false);
+                window.setTimeout(() => inputRef.current?.focus(), 0);
+              }
+            }}
+          >
             <span className="orb-opal" />
             <span className="orb-core" />
             {status.wakeListening && <span className="wake-dot" />}
-          </div>
+          </button>
+        ) : (
+        <>
+        <form
+          className="command-row"
+          inert={showApproval || undefined}
+          onPointerDown={(e) => startWindowDrag(e, false)}
+          onSubmit={(e) => void handleCommandSubmit(e)}
+        >
+          <button
+            type="button"
+            className={orbClasses}
+            title={`Drag to move · Double-click for mini icon`}
+            aria-label={`Drag to move ${assistantDisplayName} or double-click to collapse to mini icon`}
+            onPointerDown={(e) => startWindowDrag(e, true)}
+            onDoubleClick={handleOrbDoubleClick}
+            onClick={(e) => {
+              if (lastDragMovedRef.current) {
+                e.preventDefault();
+                lastDragMovedRef.current = false;
+              }
+            }}
+          >
+            <span className="orb-opal" />
+            <span className="orb-core" />
+            {status.wakeListening && <span className="wake-dot" />}
+          </button>
 
           <div className="command-center">
             {showInput && (
@@ -2139,7 +2412,7 @@ export function BarApp() {
               </button>
             )}
 
-            {isActive && (
+            {isActive ? (
               <button
                 type="button"
                 className="icon-btn stop-btn"
@@ -2149,9 +2422,53 @@ export function BarApp() {
               >
                 <Square size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
               </button>
+            ) : (
+              <button
+                ref={powerBtnRef}
+                type="button"
+                className={`icon-btn icon-btn-gear power-btn${showTurnOff ? " is-open" : ""}`}
+                title="Turn off or hide SkyDesk"
+                aria-label="Turn off or hide SkyDesk"
+                aria-expanded={showTurnOff}
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setTurnOffOpen((prev) => !prev);
+                }}
+              >
+                <Power size={14} strokeWidth={2} aria-hidden="true" />
+              </button>
             )}
           </div>
         </form>
+
+        {showTurnOff && (
+          <section className="sheet-drawer turnoff-popover" aria-label="Turn off SkyDesk">
+            <div className="turnoff-actions">
+              <button
+                type="button"
+                className="turnoff-btn"
+                onClick={() => void handleHideToTray()}
+              >
+                <EyeOff size={14} strokeWidth={2} aria-hidden="true" />
+                <span className="turnoff-copy">
+                  <span className="turnoff-title">Hide to Tray</span>
+                  <span className="turnoff-sub">Keeps shortcut active</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="turnoff-btn is-danger"
+                onClick={() => void handleQuitApp()}
+              >
+                <Power size={14} strokeWidth={2} aria-hidden="true" />
+                <span className="turnoff-copy">
+                  <span className="turnoff-title">Quit SkyDesk</span>
+                  <span className="turnoff-sub">Exit completely</span>
+                </span>
+              </button>
+            </div>
+          </section>
+        )}
 
         {showInlineBanner && (
           <div
@@ -2252,7 +2569,10 @@ export function BarApp() {
 
         {showReply && (
           <section className="sheet-drawer" aria-label="AI reply">
-            <div className="sheet-header">
+            <div
+              className="sheet-header is-draggable"
+              onPointerDown={(e) => startWindowDrag(e, false)}
+            >
               <h2 className="sheet-title">{assistantDisplayName}</h2>
               <div className="drawer-header-actions">
                 <button
@@ -2294,7 +2614,10 @@ export function BarApp() {
             className="sheet-drawer"
             aria-labelledby={settingsHeadingId}
           >
-            <div className="sheet-header">
+            <div
+              className="sheet-header is-draggable"
+              onPointerDown={(e) => startWindowDrag(e, false)}
+            >
               <h2
                 id={settingsHeadingId}
                 ref={settingsHeadingRef}
@@ -2526,6 +2849,39 @@ export function BarApp() {
                       </span>
                     </span>
                   </label>
+                </div>
+
+                <div className="field-group window-power-card">
+                  <span className="field-label">Window &amp; Power</span>
+                  <span className="field-hint">
+                    Drag the orb or header to move · Double-click orb to collapse to a mini icon.
+                  </span>
+                  <div className="power-row">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => void handleResetPosition()}
+                    >
+                      <RotateCcw size={12} strokeWidth={2} aria-hidden="true" />
+                      <span>Reset Position</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-xs"
+                      onClick={() => void handleHideToTray()}
+                    >
+                      <EyeOff size={12} strokeWidth={2} aria-hidden="true" />
+                      <span>Hide to Tray</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger-ghost btn-xs"
+                      onClick={() => void handleQuitApp()}
+                    >
+                      <Power size={12} strokeWidth={2} aria-hidden="true" />
+                      <span>Quit</span>
+                    </button>
+                  </div>
                 </div>
 
                 {feedback && (
@@ -2822,6 +3178,7 @@ export function BarApp() {
                     );
                   })}
                 </ul>
+
                 {feedback && (
                   <p
                     className={`feedback-msg is-${feedback.kind}`}
@@ -2923,6 +3280,8 @@ export function BarApp() {
               </div>
             )}
           </section>
+        )}
+        </>
         )}
       </main>
 
