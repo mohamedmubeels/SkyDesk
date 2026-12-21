@@ -35,9 +35,17 @@ npm run test:app -- --packaged
 
 The app test loads the production main process, its sandboxed renderers and the real filesystem server. It uses a temporary user profile, isolated Documents and Desktop folders, a synthetic image and a loopback HTTP fixture. The preview script uses simulated states and writes PNGs to `artifacts/screenshots`. The installer is created under `release`. Packaging does not publish an installer or create a GitHub release.
 
+## Windows x64 verification
+
+- The combined tree includes main commit `33f1e3b`. TypeScript passed and all 77 automated tests passed with zero skipped.
+- Both the source build and packaged archive passed the Electron smoke checks. These included offline OCR on a synthetic “Save Changes” label, reading native cursor position, cancelling and allowing real MCP writes in an isolated directory, typed redirection and Stop. A disposable marker verified Windows encryption, decryption and removal without a cloud key.
+- Eleven preview images covered the bar, compact voice view, power menu, mini icon, settings, approvals and overlay. The packaged review app launched separately with a responsive window.
+- The x64 installer was extracted and all 2,613 files matched the tested unpacked distribution byte for byte. The installer wrapper adds trailing data outside the embedded 7z archive. No installed copy was overwritten. The interactive setup and uninstall flow remains untested.
+
 ## Limits and follow-up checks
 
-- Wall-clock startup varied with system load. Two development smoke runs on this machine took about 8 and 14 seconds to reach the renderer, while the first local help round trip took about 36 ms. These numbers are observations, not controlled before-and-after comparisons. Cold startup remains worth profiling on a clean machine.
+- Startup varied with system load. Packaged smoke runs took 6.1 to 21.9 seconds to reach the bar. The first local help round trip took about 44 ms. Cold startup remains worth profiling on a clean machine. These measurements do not establish a percentage speedup.
+- Electron 45 emitted deprecation warnings for synchronous safeStorage methods. The vault passed the Windows round trip. Migrate to the asynchronous methods before upgrading to a version that removes the synchronous ones.
 - The smoke test never supplies a real cloud key. Voice quality, network latency, key permissions, model availability and billed usage require an account. Use Settings → Models → Test Key before trying a live session. A provider's token count does not determine its remaining account balance.
 - Treat wake standby as a live cloud session. Microphone input and screen context may be sent to the selected provider. For private testing, select Offline and use typed commands. Custom instructions are local preferences shared with the model.
 - Automated Windows checks read native bounds and inspect UI Automation. They do not exercise every third-party app, mixed-DPI monitor arrangement, physical microphone or driver. To check real input, use a blank unsaved document, try pointer guidance, then use Stop or double Escape and confirm no further input is produced.

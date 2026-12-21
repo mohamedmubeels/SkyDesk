@@ -7,7 +7,11 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { createServer } = require("node:http");
 const { once } = require("node:events");
-const { app, BrowserWindow, desktopCapturer, nativeImage } = require("electron");
+const { app, BrowserWindow, desktopCapturer, nativeImage, safeStorage } = require("electron");
+// The missing-key test must stay offline even on a configured developer machine.
+for (const name of ["GEMINI_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GOOGLE_API_KEY"]) {
+  delete process.env[name];
+}
 const started = performance.now();
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), "skydesk-smoke-"));
 app.setPath("userData", profile);
@@ -93,6 +97,32 @@ async function smoke() {
   await api("stopExecution()");
   assert.equal((await api("getStatus()")).mode, "idle");
   await until(async () => (await api("getPlugins()")).some(p => p.id === "mcp-filesystem" && p.connected), "MCP connection failed");
+  if (process.platform === "win32") {
+    const { createWin32Driver } = require(path.join(appRoot, "dist-electron/core/win32-driver.js"));
+    const driver = createWin32Driver();
+    assert.ok(driver.virtualScreenBounds().width > 1 && Number.isFinite(driver.cursorPos().x));
+  }
+  const { LocalOcrEngine } = require(path.join(appRoot, "dist-electron/core/ocr.js"));
+  const ocr = new LocalOcrEngine();
+  try {
+    const sample = nativeImage.createFromDataURL(await run(`(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 520;
+      canvas.height = 140;
+      const context = canvas.getContext("2d");
+      context.fillStyle = "white";
+      context.fillRect(0, 0, 520, 140);
+      context.fillStyle = "black";
+      context.font = "54px Arial";
+      context.fillText("Save Changes", 65, 85);
+      return canvas.toDataURL();
+    })()`));
+    const label = await ocr.findLabelNormalized(sample.toBitmap(), 520, 140, "Save Changes", { isBgra: true });
+    assert.ok(label && label.x > 250 && label.x < 750, "OCR label not found at expected location");
+    console.log("PASS native bounds, cursor position and offline English OCR");
+  } finally {
+    await ocr.destroy();
+  }
   // Start, stop and replace a request through the real renderer and IPC.
   // Use only a synthetic image and a server bound to the loopback interface.
   const fixture = nativeImage.createFromPath(path.join(appRoot, "build/icon.png"));
@@ -178,6 +208,15 @@ async function smoke() {
     await until(async () => (await api("getStatus()")).mode === "error", "Missing key was not handled", 3000);
     assert.equal((await api("getStatus()")).micActive, false);
     await api("stopExecution()");
+    if (process.platform === "win32") {
+      const marker = "local-test-" + require("node:crypto").randomUUID();
+      assert.equal((await api("setApiKey('gemini'," + JSON.stringify(marker) + ")")).hasGeminiKey, true);
+      const stored = fs.readFileSync(path.join(profile, "skydesk-secrets.json"), "utf8");
+      assert.ok(!stored.includes(marker));
+      assert.equal(safeStorage.decryptString(Buffer.from(JSON.parse(stored).gemini, "base64")), marker);
+      assert.equal((await api("setApiKey('gemini', '')")).hasGeminiKey, false);
+      console.log("PASS Windows DPAPI save, decrypt and remove in disposable profile");
+    }
     await run("document.querySelector('.orb-handle').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
     await until(() => run("!!document.querySelector('.is-collapsed-orb')"), "Collapse failed", 3000);
     await run("document.querySelector('.orb-handle').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}))");
