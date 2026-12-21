@@ -25,54 +25,49 @@ function pngChunk(type, data) {
 
 function makeSkyOrbPng(size) {
   const raw = Buffer.alloc(size * (1 + size * 4));
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const radius = size * 0.44;
-
-  for (let y = 0; y < size; y += 1) {
-    const rowOff = y * (1 + size * 4);
-    raw[rowOff] = 0;
-    for (let x = 0; x < size; x += 1) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const px = rowOff + 1 + x * 4;
-      const u = dx / radius, v = dy / radius;
-      const theta = Math.atan2(v, u);
-      const contour = 0.984 + 0.041 * Math.cos(7 * theta + 0.85);
-      const d = Math.hypot(u, v) / contour;
-      if (d > 1 + 1 / radius) continue;
-      const sat = n => Math.min(1, Math.max(0, n));
-      const mix = (a,b,t) => a.map((n,i) => n + (b[i] - n) * sat(t));
-      const light = (x,y,w,h) => Math.exp(-(((u - x) / w) ** 2 + ((v - y) / h) ** 2));
-      const rim = Math.exp(-(((d - 0.96) / 0.037) ** 2));
-      let rgb = mix([63, 129, 245], [188, 232, 255], 0.44 - v * 0.52 + u * 0.20);
-      rgb = mix(rgb, [57, 105, 233], light(-0.12, 0.42, 0.46, 0.44));
-      rgb = mix(rgb, [157, 234, 255], light(0.57, 0.15, 0.47, 0.5));
-      rgb = mix(rgb, [226, 232, 255], Math.pow(d, 4) * 0.81);
-      rgb = mix(rgb, [255, 255, 255], 0.6 * rim + 0.7 * light(-0.3, -0.76, 0.25, 0.105));
-      rgb = mix(rgb, [127, 160, 212], sat((d - 0.97) * 21));
-
-      // A rounded, inset pointer. Signed distance to each edge keeps the
-      // silhouette crisp at both notification-area and installer sizes.
-      const pointer = (x,y) => {
-        const points = [[-0.29,-0.32],[0.34,-0.09],[0.02,0.03],[-0.12,0.34]];
-        let min = Infinity, inside = false;
-        for (let i = 0; i < points.length; i++) {
-          const [ax,ay] = points[i], [bx,by] = points[(i + 1) % points.length];
-          const ex = bx - ax, ey = by - ay;
-          const t = sat(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey));
-          min = Math.min(min, Math.hypot(x - ax - t * ex, y - ay - t * ey));
-          if ((ay > y) !== (by > y) && x < ax + ex * (y - ay) / ey) inside = !inside;
-        }
-        return (inside ? -min : min) - 0.09;
-      };
-      const edge = pointer(u, v);
-      rgb = mix(rgb, [25, 61, 137], 0.45 * sat(0.5 - pointer(u, v - 0.05) * 5));
-      const ink = mix([20, 35, 64], [57, 82, 116], 0.4 - v - u * 0.4);
-      rgb = mix(rgb, ink, sat(0.5 - edge * radius));
-      for (let i = 0; i < 3; i++) raw[px + i] = Math.round(rgb[i]);
-      raw[px + 3] = Math.round(255 * sat(0.5 + (1 - d) * radius));
+  // A folded white pointer in a blue glass tile. Supersample small shell sizes.
+  const samples = size < 64 ? 5 : 2;
+  const sat = x => Math.max(0, Math.min(1, x));
+  const mix = (a,b,t) => a.map((v,i) => v + (b[i]-v)*sat(t));
+  const vertices = [[-.56,-.62],[.63,-.04],[.15,.10],[-.07,.61]];
+  function pointer(x,y) {
+    let inside=false, distance=2;
+    for(let i=0;i<4;i++){
+      const [a,b]=vertices[i], [c,d]=vertices[(i+1)%4], dx=c-a,dy=d-b;
+      const t=sat(((x-a)*dx+(y-b)*dy)/(dx*dx+dy*dy));
+      distance=Math.min(distance,Math.hypot(x-a-dx*t,y-b-dy*t));
+      if ((b>y)!==(d>y) && x<a+dx*(y-b)/dy) inside=!inside;
     }
+    return (inside?-distance:distance)-.044;
+  }
+  for(let y=0;y<size;y++) for(let x=0;x<size;x++){
+    const px=y*(1+size*4)+1+4*x;
+    const rgb=[0,0,0];
+    let count=0;
+    for(let sy=0;sy<samples;sy++) for(let sx=0;sx<samples;sx++){
+      const u=((x+(sx+.5)/samples)/size-.5)*2.09;
+      const v=((y+(sy+.5)/samples)/size-.5)*2.09;
+      const r=(u**4+v**4)**.25;
+      if(r>1) continue;
+      const glow=(a,b,w)=>Math.exp(-((u-a)**2+(v-b)**2)/w);
+      let col=mix([55,155,255],[25,32,172],.48+.54*v-.16*u);
+      col=mix(col,[89,248,255],.95*glow(.62,-.76,.45));
+      col=mix(col,[133,95,255],.95*glow(-.65,.75,.42));
+      col=mix(col,[0,13,91],.58*sat((r-.83)*6));
+      col=mix(col,[209,248,255],(.42-.32*v)*Math.exp(-(((r-.966)/.023)**2)));
+      col=mix(col,[255,255,255],.24*glow(-.3,-.92,.43));
+      const edge=pointer(u,v);
+      col=mix(col,[7,18,95],.6*sat(.5-pointer(u,v-.07)*6));
+      if(edge<0){
+        const fold=sat((v-u+.05)*28);
+        col=mix([255,255,255],mix([213,239,255],[122,187,255],v+.47),fold);
+        col=mix(col,[255,255,255],sat(1+edge*28));
+      }
+      count++;
+      for(let k=0;k<3;k++)rgb[k]+=col[k];
+    }
+    if(count) for(let k=0;k<3;k++)raw[px+k]=Math.round(rgb[k]/count);
+    raw[px+3]=Math.round(255*count/(samples*samples));
   }
 
   const ihdr = Buffer.alloc(13);
@@ -90,30 +85,24 @@ function makeSkyOrbPng(size) {
   ]);
 }
 
-function makeIcoFromPng(pngBuf, size) {
-  const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // ICO
-  header.writeUInt16LE(1, 4); // 1 image
-
-  const entry = Buffer.alloc(16);
-  entry[0] = size >= 256 ? 0 : size;
-  entry[1] = size >= 256 ? 0 : size;
-  entry[2] = 0;
-  entry[3] = 0;
-  entry.writeUInt16LE(1, 4);
-  entry.writeUInt16LE(32, 6);
-  entry.writeUInt32LE(pngBuf.length, 8);
-  entry.writeUInt32LE(6 + 16, 12);
-  return Buffer.concat([header, entry, pngBuf]);
-}
-
+const sizes = [16, 20, 24, 32, 40, 48, 64, 256];
+const images = sizes.map(makeSkyOrbPng);
+const directory = Buffer.alloc(6 + sizes.length * 16);
+directory.writeUInt16LE(1, 2);
+directory.writeUInt16LE(sizes.length, 4);
+let offset = directory.length;
+sizes.forEach((size,i) => {
+  const pos = 6 + 16*i;
+  directory[pos] = directory[pos+1] = size % 256;
+  directory.writeUInt16LE(1,pos+4);
+  directory.writeUInt16LE(32,pos+6);
+  directory.writeUInt32LE(images[i].length,pos+8);
+  directory.writeUInt32LE(offset,pos+12);
+  offset += images[i].length;
+});
 const outDir = resolve(process.cwd(), "build");
 mkdirSync(outDir, { recursive: true });
-const png256 = makeSkyOrbPng(256);
-const pngTray = makeSkyOrbPng(32);
-writeFileSync(resolve(process.cwd(), "public", "sky-orb.png"), png256);
-writeFileSync(resolve(outDir, "icon.png"), png256);
-writeFileSync(resolve(outDir, "tray.png"), pngTray);
-writeFileSync(resolve(outDir, "icon.ico"), makeIcoFromPng(png256, 256));
-console.log("Generated build/icon.png, build/tray.png, and build/icon.ico");
+writeFileSync(resolve("public", "sky-orb.png"), images.at(-1));
+writeFileSync(resolve(outDir, "icon.png"), images.at(-1));
+writeFileSync(resolve(outDir, "tray.png"), images[sizes.indexOf(32)]);
+writeFileSync(resolve(outDir, "icon.ico"), Buffer.concat([directory, ...images]));

@@ -230,7 +230,7 @@ export function describeDesktopAction(action: DesktopAction): string {
     case "key":
       return `Press ${normalizeChord(action.keys)}`;
     case "launch":
-      return `Launch ${action.app}`;
+      return `Launch ${action.app}${action.browser === "chrome" ? " in Chrome" : ""}`;
     case "annotate":
       return `Show ${action.kind}${action.text ? `: "${action.text.slice(0, 40)}"` : ""}`;
     case "numbers":

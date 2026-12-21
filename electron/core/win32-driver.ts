@@ -105,7 +105,7 @@ export interface Win32Driver {
 }
 
 export function glideDuration(distance: number, speed: ActionSpeed = "balanced"): number {
-  const base = Math.min(210, Math.max(55, distance * 0.16));
+  const base = Math.min(210, Math.max(90, distance * 0.16));
   return Math.round(base * (speed === "fast" ? 0.45 : speed === "deliberate" ? 2 : 1));
 }
 

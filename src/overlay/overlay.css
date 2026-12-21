@@ -39,6 +39,23 @@ body,
      used to delay the visible pointer behind the actual click. */
 }
 
+/* Windows already draws the physical pointer. Follow it with a single
+   high-contrast ring instead of drawing a second arrow over it. */
+.agent-cursor.is-native .agent-cursor-arrow {
+  display: none;
+}
+
+.agent-cursor.is-native.is-active .agent-cursor-reticle {
+  animation: none;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  border: 2px solid #246cff;
+  box-shadow: 0 0 0 1.5px white, 0 0 12px #358aff99;
+  background: #569fff1c;
+  opacity: 1;
+}
+
 .agent-cursor[hidden] {
   display: none;
 }

@@ -21,7 +21,7 @@ for (const name of ["documents", "desktop"]) {
   fs.mkdirSync(dir);
   app.setPath(name, dir);
 }
-fs.writeFileSync(path.join(profile, "skydesk-settings.json"), JSON.stringify({
+if (!process.argv.includes("--first-run")) fs.writeFileSync(path.join(profile, "skydesk-settings.json"), JSON.stringify({
   provider: "offline", hotkey: "CommandOrControl+Alt+F12",
 }));
 delete process.env.VITE_DEV_SERVER_URL;
@@ -67,6 +67,14 @@ nativeDriver.createWin32Driver = () => ({
     throw new Error("Paused · You moved the mouse");
   },
 });
+const { Menu, clipboard } = require("electron");
+const buildMenu = Menu.buildFromTemplate;
+let screenshotItem;
+Menu.buildFromTemplate = function(template) {
+  const item = template.find(candidate => candidate.label === "Copy screen in 3 seconds");
+  if (item) screenshotItem = item;
+  return buildMenu.call(Menu, template);
+};
 require(path.join(appRoot, "dist-electron", "main.js"));
 
 async function until(fn, message, timeout = 75000) {
@@ -88,7 +96,51 @@ async function smoke() {
   const run = (code) => bar.webContents.executeJavaScript(code);
   const api = (expr) => run("window.skydeskBar." + expr);
   await until(() => run("!!document.querySelector('.command-input') && !!window.skydeskBar"), "Missing command field or preload");
+  if (process.argv.includes("--first-run")) {
+    await until(() => run("Boolean(document.querySelector('.setup-intro'))"), "Missing first-run setup", 9000);
+    const initial = await api("getSettings()");
+    assert.equal(initial.hasGeminiKey || initial.hasOpenaiKey || initial.hasOpenrouterKey, false);
+    assert.equal(await run("document.querySelector('[name=apiKey]').type"), "password");
+    for (const provider of ["openai-realtime", "openrouter-live", "gemini-live", "ollama", "offline"]) {
+      await run("(()=>{const e=document.querySelector('[name=provider]');e.value=" + JSON.stringify(provider) + ";e.dispatchEvent(new Event('change',{bubbles:true}))})()");
+      await until(async () => (await api("getSettings()")).provider === provider &&
+        await run("!document.querySelector('[name=provider]').disabled"), "Provider not saved", 5000);
+      const local = ["ollama", "offline"].includes(provider);
+      assert.equal(await run("!!document.querySelector('[name=apiKey]')"), !local);
+      assert.equal(await run("!!document.querySelector('.setup-done')"), local);
+    }
+    await run("document.querySelector('.setup-done').click()");
+    await until(() => run("!document.querySelector('.setup-intro')"), "Cannot finish setup");
+    assert.equal((await api("getSettings()")).provider, "offline");
+    assert.equal(fs.existsSync(path.join(profile,"skydesk-secrets.json")), false);
+    console.log("PASS clean first launch, three cloud providers, masked key input, Ollama and offline completion");
+    return;
+  }
+  // Opt-in only. These commands open real tabs in the user's Chrome profile.
+  if (process.argv.includes("--real-chrome")) {
+    const { snapshotActiveWindow } = require(path.join(appRoot, "dist-electron/core/win32-uia.js"));
+    for (const [site, url] of [["Gemini", "https://gemini.google.com/"], ["YouTube", "https://www.youtube.com/"], ["Google Sheets", "https://sheets.google.com/"]]) {
+      const command = "Open " + site + " in Chrome";
+      const pending = api("sendTextCommand(" + JSON.stringify(command) + ")");
+      await until(() => run("!!document.querySelector('.approval-actions .btn-primary')"), "Missing Chrome approval", 8000);
+      assert.equal((await api("getStatus()")).approval.summary, "Launch " + url + " in Chrome");
+      await run("document.querySelector('.approval-actions .btn-primary').click()");
+      await pending;
+      const status = await api("getStatus()");
+      assert.equal(status.mode, "done", status.statusText);
+      const before = performance.now();
+      const window = await until(async () => {
+        await delay(500);
+        const snap = await snapshotActiveWindow(process.pid, 5000);
+        return snap?.title.includes(site) && /Google Chrome/i.test(snap.title) && snap.controls.length && snap;
+      }, "Chrome did not display " + site, 30000);
+      console.log("PASS real Chrome", site, "active page title and", window.controls.length, "Windows controls in", Math.round(performance.now()-before), "ms including polling");
+      await delay(5000);
+    }
+    return;
+  }
   const first = performance.now();
+  assert.equal(await run("!!document.querySelector('.setup-intro')"), false);
   await api("sendTextCommand('help')");
   const helpMs = performance.now() - first;
   console.log("Startup to renderer ready", Math.round(first - started), "ms. First help IPC", helpMs.toFixed(1), "ms");
@@ -101,6 +153,23 @@ async function smoke() {
   await until(() => overlay.webContents.executeJavaScript("document.body.innerText.includes('Smoke test')"), "Overlay failed");
   await api("sendTextCommand('clear')");
   await until(() => overlay.webContents.executeJavaScript("!document.body.innerText.includes('Smoke test')"), "Overlay not cleared");
+  const sendOverlay = event => overlay.webContents.send("skydesk:overlay-event", event);
+  for (const x of [200, 450, 600]) {
+    sendOverlay({ type: "cursor", x, y: 200, px: x, py: 200, screenWidth: 1000, screenHeight: 1000 });
+    sendOverlay({ type: "halo", x, y: 200 });
+    sendOverlay({ type: "mark", action: "label", ephemeral: true, text: "target " + x, x, y: 200 });
+  }
+  await until(() => overlay.webContents.executeJavaScript("document.body.innerText.includes('target 600')"), "Missing latest label", 3000);
+  assert.equal(await overlay.webContents.executeJavaScript(`(() => {
+    const css = selector => getComputedStyle(document.querySelector(selector));
+    return document.querySelectorAll(".halo").length === 1 &&
+      !document.body.innerText.includes("target 200") &&
+      css(".agent-cursor-arrow").display === "none" &&
+      css(".agent-cursor-reticle").opacity === "1" &&
+      document.querySelector(".numbers-layer").children.length === 0;
+  })()`), true);
+  sendOverlay({ type: "clear" });
+  console.log("PASS one native pointer ring, one halo, no leftover labels or automatic numbers");
   const history = await api("getHistory()");
   assert.deepEqual(history.map(h => h.role), ["user", "assistant", "user", "assistant", "user", "assistant"]);
   await api("clearHistory()");
@@ -161,6 +230,22 @@ async function smoke() {
   assert.ok(!fixture.isEmpty());
   const originalSources = desktopCapturer.getSources;
   desktopCapturer.getSources = async () => [{ thumbnail: fixture, display_id: "", id: "fixture" }];
+  const originalWrite = clipboard.write;
+  let copied = false;
+  try {
+    clipboard.write = async items => {
+      const image = await items[0].getType("image/png");
+      copied = Buffer.from(await image.arrayBuffer()).equals(fixture.toPNG());
+    };
+    assert.equal(screenshotItem.enabled, true);
+    await screenshotItem.click();
+    assert.equal(copied, true);
+    await api("saveSettings({hideFromCapture:true})");
+    assert.equal(screenshotItem.enabled, false);
+    await api("saveSettings({hideFromCapture:false})");
+    assert.equal(screenshotItem.enabled, true);
+    console.log("PASS delayed tray screenshot with synthetic PNG and clipboard stub, including protection toggle");
+  } finally { clipboard.write = originalWrite; }
   const received = [];
   const fixtureFile = path.join(profile, "documents", "test.txt");
   const server = createServer(async (req, res) => {

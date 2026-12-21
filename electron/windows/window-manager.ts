@@ -31,6 +31,7 @@ export interface WindowManagerCallbacks {
   onToggleListening: () => void;
   onStopAction: () => void;
   onEmergencyAbort: () => void;
+  onCopyScreen?: () => void;
   onQuit: () => void;
   canEmergencyAbort?: () => boolean;
   onBarReady?: () => void;
@@ -439,6 +440,11 @@ export class WindowManager {
         },
       },
       {
+        label: "Copy screen in 3 seconds",
+        enabled: !this.contentProtected,
+        click: () => this.callbacks.onCopyScreen?.(),
+      },
+      {
         label: "Stop Action (Esc Esc)",
         click: () => this.callbacks.onStopAction(),
       },
@@ -526,6 +532,7 @@ export class WindowManager {
 
   setContentProtection(enabled: boolean): void {
     this.contentProtected = Boolean(enabled);
+    this.updateTrayMenu();
     if (process.platform !== "win32") return;
     for (const win of [this.overlayWindow, this.barWindow]) {
       if (!win || win.isDestroyed()) continue;

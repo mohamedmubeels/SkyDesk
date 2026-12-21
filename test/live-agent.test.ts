@@ -155,6 +155,7 @@ function makeHarness(
       displayBounds: { x: 1920, y: 0, width: 1920, height: 1080 },
       controls: [{ n: 1, name: "Save Button", controlType: "Button", x: 420, y: 260 }],
     }),
+    readSharedFrame: async () => "Screen Word: ORCHID",
     captureScreenFrame: async () => "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
   };
 
@@ -357,6 +358,31 @@ test("Standalone site requests use approved URLs, while explicit browser control
   agent.dispose();
 });
 
+test("Provider fallback inspects silently unless the user requests numbered controls", async () => {
+  const { agent } = makeHarness(makeSettings());
+  try {
+    for (const task of ["Click Home", "Open Google Sheets", "", "Do not show numbers"]) {
+      Object.assign(agent, { currentUserTask: task });
+      const view = await agent.dispatchToolCall("desktop_show_numbers", {}, new Map(), new AbortController().signal);
+      assert.match(String(view.title), /Notepad/);
+      assert.equal(view.summary, undefined);
+    }
+  } finally { agent.dispose(); }
+});
+
+test("Chrome site requests preserve the browser and require URL approval", async () => {
+  const { agent, executedBatches } = makeHarness(makeSettings());
+  try {
+    for (const [task, url] of [["Open Gemini in Chrome.", "https://gemini.google.com/"], ["Open YouTube in Google Chrome", "https://www.youtube.com/"], ["Open Google Sheets in Chrome", "https://sheets.google.com/"]]) {
+      Object.assign(agent, { currentUserTask: task });
+      await agent.dispatchToolCall("desktop_find_target", { query: "Chrome" }, new Map(), new AbortController().signal);
+      const action = executedBatches.at(-1)!.actions[0];
+      assert.deepEqual(action, { type: "launch", app: url, browser: "chrome" });
+      assert.equal(assessActionRisk(action, { task, history: [] }).requiresApproval, true);
+    }
+  } finally { agent.dispose(); }
+});
+
 test("Gemini waits for a post-action screen before replying, and resumes after later healthy turns", async () => {
   const h = makeHarness(makeSettings(), { gemini: "test-key" });
   const events: string[] = [];
@@ -365,7 +391,7 @@ test("Gemini waits for a post-action screen before replying, and resumes after l
   let tools: any;
   const session = {
     sendRealtimeInput(input: any) { if (input.video) events.push("screen"); },
-    sendToolResponse(input: any) { events.push(input.functionResponses[0].response.verification); },
+    sendToolResponse(input: any) { events.push(input.functionResponses[0].response.verification, input.functionResponses[0].response.visibleText); },
     close() {},
   };
   Object.assign(h.agent, { getGeminiClient: () => ({ live: { connect: async (opts: any) => {
@@ -377,7 +403,9 @@ test("Gemini waits for a post-action screen before replying, and resumes after l
   try {
     await h.agent.startVoiceSession();
     assert.ok(tools.every((tool: any) => tool.behavior !== Behavior.NON_BLOCKING));
+    callbacks.onmessage({ serverContent: { inputTranscription: { text: "Click and read the result" } } });
     callbacks.onmessage({ toolCall: { functionCalls: [{ name: "desktop_click", args: { x: 10, y: 20 } }] } });
+    callbacks.onmessage({ serverContent: { turnComplete: true } });
     for (let i = 0; i < 100 && !h.getFrameRequests(); i++) await new Promise(r => setTimeout(r, 10));
     assert.equal(h.getFrameRequests(), 1);
     events.length = 0;
@@ -385,6 +413,7 @@ test("Gemini waits for a post-action screen before replying, and resumes after l
     await new Promise(r => setImmediate(r));
     assert.equal(events[0], "screen");
     assert.match(events[1], /Check the latest screen/);
+    assert.equal(events[2], "Screen Word: ORCHID", "reading intent survives turnComplete");
     for (let i = 0; i < 2; i++) {
       callbacks.onmessage({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-" + i },
         serverContent: { inputTranscription: { text: "Hello" }, turnComplete: true } });

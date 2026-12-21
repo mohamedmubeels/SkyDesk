@@ -411,6 +411,7 @@ export function BarApp() {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [turnOffOpen, setTurnOffOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [history, setHistory] = useState<ConversationEntry[]>([]);
@@ -1227,6 +1228,14 @@ export function BarApp() {
         setSettings(loaded);
         setNameDraft(loaded.assistantName);
         setWakeDraft(loaded.wakeWord);
+        const slot = secretProviderForModel(loaded.provider);
+        if (slot && !hasStoredSecret(loaded, slot)) {
+          setSecretProvider(slot);
+          setIsCollapsed(false);
+          setSetupOpen(true);
+          setSettingsTab("models");
+          setSettingsOpen(true);
+        }
         if (loaded.hotkeyError) setHotkeyError(loaded.hotkeyError);
       })
       .catch(() => {});
@@ -1570,6 +1579,9 @@ export function BarApp() {
   });
 
   const handleCloseSettings = useCallback(() => {
+    setSetupOpen(false);
+    setApiKeyInput("");
+    setShowApiKey(false);
     setRecordingHotkey(false);
     if (window.skydeskBar && ollamaDraftRef.current.provider === "ollama") {
       const url = ollamaDraftRef.current.url.trim();
@@ -1943,6 +1955,8 @@ export function BarApp() {
 
   const handleProviderChange = async (event: ChangeEvent<HTMLSelectElement>) => {
     const nextProvider = event.target.value as ProviderId;
+    setApiKeyInput("");
+    setShowApiKey(false);
     setFeedback(null);
     setSettings((prev) => ({ ...prev, provider: nextProvider }));
     if (window.skydeskBar) {
@@ -2003,7 +2017,7 @@ export function BarApp() {
   const handleSaveApiKey = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = apiKeyInput.trim();
-    if (!trimmed || savingKey) return;
+    if (!trimmed || savingKey || savingSettings) return;
 
     setSavingKey(true);
     setFeedback(null);
@@ -2674,7 +2688,7 @@ export function BarApp() {
                 tabIndex={-1}
                 className="sheet-title"
               >
-                Settings
+                {setupOpen && settingsTab === "models" ? "Welcome to SkyDesk" : "Settings"}
               </h2>
               <button
                 type="button"
@@ -2985,6 +2999,22 @@ export function BarApp() {
                 aria-labelledby={`${settingsPanelId}-tab-models`}
                 className="settings-form"
               >
+                {setupOpen && (
+                  <section className="usage-panel setup-intro" aria-label="Set up SkyDesk">
+                    <strong>{mappedCloudSecret ? "Connect your own account" : "Use SkyDesk locally"}</strong>
+                    <span className="field-hint">
+                      {mappedCloudSecret
+                        ? "Choose a provider and save your own API key. Usage is billed to your account. Choose Offline to use local commands without a key."
+                        : settings.provider === "ollama"
+                          ? "Connect to your local Ollama server below. No cloud API key is needed."
+                          : "Use typed commands and Windows screen controls without a key. Live voice needs Gemini or OpenAI."}
+                    </span>
+                    {(!mappedCloudSecret || hasStoredSecret(settings, mappedCloudSecret)) && (
+                      <button type="button" className="btn btn-primary setup-done" disabled={savingSettings}
+                        onClick={handleCloseSettings}>Continue to SkyDesk</button>
+                    )}
+                  </section>
+                )}
                 <div className="field-group">
                   <label htmlFor={providerId} className="field-label">
                     AI Backend
@@ -2994,7 +3024,7 @@ export function BarApp() {
                     name="provider"
                     className="ui-select"
                     value={settings.provider}
-                    disabled={savingSettings}
+                    disabled={savingSettings || savingKey || testingKey}
                     onChange={(e) => void handleProviderChange(e)}
                   >
                     {PROVIDER_OPTIONS.map((opt) => (
@@ -3005,7 +3035,7 @@ export function BarApp() {
                   </select>
                 </div>
 
-                {modelPresets.length > 0 && (
+                {!setupOpen && modelPresets.length > 0 && (
                   <div className="field-group">
                     <label htmlFor={`${settingsPanelId}-model`} className="field-label">
                       Model
@@ -3031,7 +3061,7 @@ export function BarApp() {
                   </div>
                 )}
 
-                {mappedCloudSecret && (
+                {!setupOpen && mappedCloudSecret && (
                   <section className="usage-panel" aria-label="Provider usage and credit">
                     <div className="preference-row">
                       <strong>Usage &amp; credit</strong>
@@ -3106,7 +3136,7 @@ export function BarApp() {
                   </form>
                 )}
 
-                <form
+                {(!setupOpen || mappedCloudSecret) && <form
                   className="settings-form"
                   noValidate
                   onSubmit={(e) => void handleSaveApiKey(e)}
@@ -3171,7 +3201,7 @@ export function BarApp() {
                       <button
                         type="submit"
                         className="btn btn-primary"
-                        disabled={savingKey || apiKeyInput.trim().length === 0}
+                        disabled={savingSettings || savingKey || apiKeyInput.trim().length === 0}
                       >
                         {savingKey ? "Saving…" : "Save"}
                       </button>
@@ -3190,7 +3220,7 @@ export function BarApp() {
                       </span>
                     </div>
                   </div>
-                </form>
+                </form>}
 
                 {feedback && (
                   <div className={`feedback-msg is-${feedback.kind} feedback-with-copy`} role={feedback.kind === "error" ? "alert" : "status"}>

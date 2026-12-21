@@ -6,5 +6,8 @@ artifacts/
 references/
 .env
 .env.*
+skydesk-secrets.json
+skydesk-settings.json
+skydesk-history.json
 *.log
 *.tmp

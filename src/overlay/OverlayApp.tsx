@@ -5,7 +5,6 @@ const HALO_TTL_MS = 820;
 const MARK_TTL_MS = 6500;
 const CLICK_LABEL_TTL_MS = 1800;
 const CURSOR_ACTIVE_TTL_MS = 1600;
-const MAX_HALOS = 32;
 const MAX_MARKS = 24;
 
 interface ViewportSize {
@@ -387,7 +386,7 @@ export function OverlayApp() {
           }
           cursorActiveTimerRef.current = window.setTimeout(() => {
             cursorActiveTimerRef.current = null;
-            setCursor((prev) => (prev.active ? { ...prev, active: false, label: "" } : prev));
+            setCursor((prev) => (prev.active ? { ...prev, visible: false, active: false, label: "" } : prev));
           }, CURSOR_ACTIVE_TTL_MS);
           break;
         }
@@ -410,7 +409,7 @@ export function OverlayApp() {
             y: ev.y,
             ok: ev.ok !== false,
           };
-          setHalos((prev) => [...prev.slice(-(MAX_HALOS - 1)), halo]);
+          setHalos([halo]);
 
           const timerId = window.setTimeout(() => {
             haloTimersRef.current.delete(timerId);
@@ -569,7 +568,7 @@ export function OverlayApp() {
       </div>
 
       <div
-        className={`agent-cursor${cursor.active ? " is-active" : ""}`}
+        className={`agent-cursor${cursor.active ? " is-active" : ""}${cursor.px !== undefined ? " is-native" : ""}`}
         hidden={!cursor.visible}
         style={{ transform: `translate3d(${cursorPt.x}px, ${cursorPt.y}px, 0)` }}
       >

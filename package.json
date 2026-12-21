@@ -1,7 +1,7 @@
 {
   "name": "skydesk-win",
   "productName": "SkyDesk",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "private": true,
   "description": "Windows desktop assistant with voice, screen guidance, a virtual cursor, and MCP plugins.",
   "license": "MIT",
@@ -93,9 +93,8 @@
       "artifactName": "SkyDesk-Setup-${version}-${arch}.${ext}"
     },
     "nsis": {
-      "oneClick": false,
+      "oneClick": true,
       "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "SkyDesk"

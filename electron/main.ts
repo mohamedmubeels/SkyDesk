@@ -1,13 +1,16 @@
-import { resolveLaunchName } from "./core/windows-apps";
+import { launchAction } from "./core/windows-apps";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   app,
+  clipboard,
+  ClipboardItem,
   desktopCapturer,
   globalShortcut,
   ipcMain,
+  nativeImage,
   safeStorage,
   shell,
   screen,
@@ -227,6 +230,7 @@ async function inspectExternalWindowControls(deps: {
 }): Promise<{
   title: string;
   controls: AgentNumberedControl[];
+  visibleText?: string[];
   chosen: UiaControl[];
   displayBounds: Electron.Rectangle;
 } | null> {
@@ -240,6 +244,7 @@ async function inspectExternalWindowControls(deps: {
   if (!snap || snap.controls.length === 0) {
     return {
       title: snap?.title ?? "",
+      visibleText: snap?.visibleText,
       controls: [],
       chosen: [],
       displayBounds: screen.getPrimaryDisplay().bounds,
@@ -270,7 +275,7 @@ async function inspectExternalWindowControls(deps: {
       y: norm.y,
     };
   });
-  return { title: snap.title, controls, chosen: visible, displayBounds };
+  return { title: snap.title, visibleText: snap.visibleText, controls, chosen: visible, displayBounds };
 }
 
 async function capturePrimaryScreenDataUrl(
@@ -424,8 +429,7 @@ async function dispatchLocalCommand(
 
   const openMatch = input.match(/^(?:open|launch|start)\s+(.+)$/i);
   if (openMatch && !/\s+(?:and|then)\s+/i.test(openMatch[1])) {
-    const appName = resolveLaunchName(openMatch[1]);
-    await deps.executor.executeBatch([{ type: "launch", app: appName }], input, deps.signal);
+    await deps.executor.executeBatch([launchAction(openMatch[1])], input, deps.signal);
     return true;
   }
 
@@ -927,7 +931,35 @@ if (!hasSingleInstanceLock) {
       console.warn("MCP plugin initialization failed:", err instanceof Error ? err.message : err);
     });
 
+    let copyingScreen = false;
     windowManager = new WindowManager({
+      onCopyScreen: async () => {
+        if (copyingScreen || !windowManager || windowManager.isContentProtected()) return;
+        copyingScreen = true;
+        try {
+          const display = windowManager.getActiveCaptureDisplay();
+          await delay(3000);
+          if (isQuitting || windowManager.isContentProtected()) return;
+          const sources = await desktopCapturer.getSources({
+            types: ["screen"],
+            thumbnailSize: {
+              width: Math.round(display.size.width * display.scaleFactor),
+              height: Math.round(display.size.height * display.scaleFactor),
+            },
+          });
+          const source = sources.find(s => s.display_id === String(display.id))
+            ?? (sources.length === 1 && !sources[0].display_id ? sources[0] : undefined);
+          if (isQuitting || windowManager.isContentProtected()) return;
+          if (!source || source.thumbnail.isEmpty()) throw new Error("Display unavailable");
+          const png = new Blob([new Uint8Array(source.thumbnail.toPNG())], { type: "image/png" });
+          await clipboard.write([new ClipboardItem({ "image/png": png })]);
+          updateBarStatus({ statusText: "Screenshot copied · Paste with Ctrl+V" });
+        } catch {
+          updateBarStatus({ statusText: "Could not copy screen · Try Windows Snipping Tool" });
+        } finally {
+          copyingScreen = false;
+        }
+      },
       onShowBar: () => {
         windowManager?.showBar(true);
         windowManager?.sendBarExpand();
@@ -1031,6 +1063,14 @@ if (!hasSingleInstanceLock) {
       onHistoryEntry: recordHistory,
       isPauseBlocked: () => barState.mode === "waiting_approval" || Boolean(executor?.isRunning()),
       captureScreenFrame: captureScreenFrameForAgent,
+      readSharedFrame: async (frame) => {
+        if (!ocrEngine || keyVault!.loadSettings().enabledPlugins["local-ocr"] === false) return "";
+        const image = nativeImage.createFromDataURL(frame);
+        const { width, height } = image.getSize();
+        if (!width || !height || width * height > 4_000_000) return "";
+        const words = await ocrEngine.readWords(image.toBitmap(), width, height, { isBgra: true });
+        return words.filter(w => w.confidence >= 0.65).map(w => w.text).join(" ");
+      },
       resolveTarget: (query, signal) =>
         resolveUiaOrOcrTarget(query, {
           windowManager: windowManager!,
@@ -1048,6 +1088,7 @@ if (!hasSingleInstanceLock) {
         });
         return {
           title: inspected?.title ?? "",
+          visibleText: inspected?.visibleText,
           controls: inspected?.controls ?? [],
           displayBounds: inspected?.displayBounds,
         };

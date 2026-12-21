@@ -260,6 +260,7 @@ test("E2E flow (a): show numbers -> click numbered target -> clear_annotations",
     });
 
     const ac = new AbortController();
+    Object.assign(agent, { currentUserTask: "Show numbers" });
     const numRes = await agent.dispatchToolCall("desktop_show_numbers", {}, new Map(), ac.signal);
     assert.equal(numRes.ok, true);
     assert.ok(overlayEvents.some((e) => e.type === "numbers"));

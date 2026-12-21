@@ -133,23 +133,37 @@ export function resolveLaunchName(name: string): string {
   const clean = name.trim();
   if (/^(?:google )?gemini(?: website)?[.!]?$/i.test(clean)) return "https://gemini.google.com/";
   if (/^you\s?tube(?: website)?[.!]?$/i.test(clean)) return "https://www.youtube.com/";
+  if (/^(?:google )?sheets[.!]?$/i.test(clean)) return "https://sheets.google.com/";
   return clean;
+}
+
+export function launchAction(name: string) {
+  const match = /^(.+?)\s+in\s+(?:google\s+)?chrome[.!]?$/i.exec(name.trim());
+  if (match) {
+    const site = resolveLaunchName(match[1]);
+    if (site !== match[1].trim()) return { type: "launch", app: site, browser: "chrome" } as const;
+  }
+  return { type: "launch", app: resolveLaunchName(name) } as const;
 }
 
 export async function launchWindowsApp(
   rawName: string,
-  options: { openExternal?: (uri: string) => Promise<void> } = {},
+  options: { browser?: "chrome"; openExternal?: (uri: string) => Promise<void> } = {},
 ): Promise<string> {
   const openExternal = options.openExternal ?? defaultOpenExternal;
   const trimmed = rawName.trim();
 
+  let chromeUrl: string | undefined;
   if (/^https:\/\//i.test(trimmed)) {
     const safeUrl = validateExternalHttpsUrl(trimmed);
-    await openExternal(safeUrl);
-    return "Sent URL to the default browser. Page load not verified.";
+    if (options.browser === "chrome") chromeUrl = safeUrl;
+    else {
+      await openExternal(safeUrl);
+      return "Sent URL to the default browser. Page load not verified.";
+    }
   }
 
-  const key = trimmed.toLowerCase().replace(/\s+/g, " ");
+  const key = chromeUrl ? "chrome" : trimmed.toLowerCase().replace(/\s+/g, " ");
   const canonical = ALIASES[key] ?? key;
 
   const spec = KNOWN_APPS[canonical];
@@ -183,7 +197,7 @@ export async function launchWindowsApp(
     throw new Error(`${spec.label} was not found on this Windows PC.`);
   }
 
-  const child = spawn(target, [], {
+  const child = spawn(target, chromeUrl ? [chromeUrl] : [], {
     detached: true,
     stdio: "ignore",
     shell: false,
@@ -191,5 +205,6 @@ export async function launchWindowsApp(
   });
   await once(child, "spawn");
   child.unref();
+  if (chromeUrl) return "Sent URL to Chrome. Page load not verified.";
   return `Launched ${spec.label}`;
 }

@@ -39,7 +39,7 @@ export type DesktopAction =
   | { type: "scroll"; dy: number; x?: number; y?: number }
   | { type: "type"; text: string; submit?: boolean; effect?: string }
   | { type: "key"; keys: string; effect?: string }
-  | { type: "launch"; app: string }
+  | { type: "launch"; app: string; browser?: "chrome" }
   | {
       type: "annotate";
       kind: "box" | "label" | "line";

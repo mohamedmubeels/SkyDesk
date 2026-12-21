@@ -16,6 +16,7 @@ export interface UiaSnapshot {
   window: string;
   title: string;
   controls: UiaControl[];
+  visibleText?: string[];
 }
 
 export interface UiaProbeResult {
@@ -58,6 +59,7 @@ public sealed class SkyUiaResult {
   public string window;
   public string title;
   public string error;
+  public List<string> visibleText = new List<string>();
   public List<SkyControl> controls = new List<SkyControl>();
 }
 
@@ -76,6 +78,7 @@ public sealed class SkyActiveWindow {
   public string window;
   public string title;
   public List<SkyControl> controls = new List<SkyControl>();
+  public List<string> visibleText = new List<string>();
   readonly IntPtr handle;
   readonly int owner, self;
   readonly AutomationElement root;
@@ -168,6 +171,11 @@ public sealed class SkyActiveWindow {
           if (info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsOffscreen) {
             var role = Role(info.ControlType);
             var box = info.BoundingRectangle;
+            if (info.ControlType == ControlType.Text && !info.IsPassword && visibleText.Count < 32 &&
+                ValidRect(box) && box.Width >= 2 && box.Height >= 2 &&
+                !String.IsNullOrWhiteSpace(info.Name) && info.Name.Length <= 160) {
+              visibleText.Add(info.Name);
+            }
             if (role != null && ValidRect(box) && box.Width >= 2 && box.Height >= 2) {
               string name = "";
               try { name = info.Name ?? ""; } catch {}
@@ -303,6 +311,7 @@ while (($line = [Console]::ReadLine()) -ne $null) {
       $res.title = $view.title
       $view.Walk()
       $res.controls = $view.controls
+      if ($view.Active()) { $res.visibleText = $view.visibleText }
       $writer.WriteLine((ConvertTo-Json -InputObject $res -Depth 4 -Compress))
     }
   } catch {
@@ -535,12 +544,14 @@ export async function snapshotActiveWindow(selfPid = process.pid, timeoutMs = 50
     window?: string;
     title?: string;
     controls?: UiaControl[];
+    visibleText?: string[];
   }>({ op: "snapshot", self: selfPid }, timeoutMs);
   if (!res?.ok || !Array.isArray(res.controls) || !res.window) return null;
   return {
     window: res.window,
     title: res.title ?? "",
     controls: res.controls,
+    visibleText: res.visibleText ?? [],
   };
 }
 

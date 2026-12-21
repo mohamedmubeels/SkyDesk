@@ -850,7 +850,7 @@ export class ActionExecutor {
 
       case "launch": {
         this.assertPluginEnabled("win-apps-launcher", "Windows Apps & Shell Bridge", settings);
-        return await launchWindowsApp(action.app);
+        return await launchWindowsApp(action.app, { browser: action.browser });
       }
 
       case "annotate": {
