@@ -47,10 +47,10 @@ body,
 
 .agent-cursor.is-native.is-active .agent-cursor-reticle {
   animation: none;
-  width: 26px;
-  height: 26px;
+  width: 36px;
+  height: 36px;
   transform: translate(-50%, -50%);
-  border: 2px solid #246cff;
+  border: 3px solid #246cff;
   box-shadow: 0 0 0 1.5px white, 0 0 12px #358aff99;
   background: #569fff1c;
   opacity: 1;

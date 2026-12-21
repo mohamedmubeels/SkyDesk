@@ -16,7 +16,7 @@ test("speed preferences bound pointer motion and preserve per-key yielding optio
     const normal = glideDuration(dist);
     assert.ok(glideDuration(dist, "fast") < normal);
     assert.ok(normal < glideDuration(dist, "deliberate"));
-    assert.ok(normal > 0 && normal <= 210);
+    assert.ok(normal >= 170 && normal <= 210);
   }
   assert.equal(typingCadence("deliberate").group, 1);
   assert.ok(typingCadence("fast").group > typingCadence().group);

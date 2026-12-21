@@ -106,7 +106,9 @@ export interface Win32Driver {
 
 export function glideDuration(distance: number, speed: ActionSpeed = "balanced"): number {
   const base = Math.min(210, Math.max(90, distance * 0.16));
-  return Math.round(base * (speed === "fast" ? 0.45 : speed === "deliberate" ? 2 : 1));
+  if (speed === "fast") return Math.round(base * 0.45);
+  // Give the native pointer ring enough frames to follow short moves.
+  return Math.round(speed === "deliberate" ? Math.max(300, base * 2) : Math.max(170, base));
 }
 
 // Keep per-character focus and takeover checks. Yield between small groups of plain

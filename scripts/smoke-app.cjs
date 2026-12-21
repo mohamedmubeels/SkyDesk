@@ -139,6 +139,30 @@ async function smoke() {
     }
     return;
   }
+  if (process.argv.includes("--paint")) {
+    await api("sendTextCommand('open Microsoft Paint')");
+    console.log("Paint launch", (await api("getStatus()")).reply);
+    const { snapshotActiveWindow } = require(path.join(appRoot, "dist-electron/core/win32-uia.js"));
+    await until(async () => (await snapshotActiveWindow(process.pid, 5000))?.title.includes("Paint"), "Paint did not open", 12000);
+    console.log("PASS real Paint foreground");
+    return;
+  }
+  if (process.argv.includes("--compact")) {
+    const initial = await api("getStatus()");
+    bar.blur();
+    await run("document.activeElement.blur()");
+    await until(() => run("!!document.querySelector('.is-collapsed-orb')"), "Idle icon missing", 9000);
+    await run("document.querySelector('.is-collapsed-orb').click()");
+    await until(() => run("!!document.querySelector('.command-input')"), "Single click failed");
+    const update = patch => bar.webContents.send("skydesk:bar-status", {...initial, ...patch});
+    update({mode:"working", micActive:true, reply:"Here is the Paint canvas."});
+    await until(() => run("document.querySelector('.spoken-note')?.textContent === 'Here is the Paint canvas.' && !!document.querySelector('.task-progress')"), "Missing spoken note");
+    update({mode:"listening", micActive:true, reply:""});
+    await until(() => run("document.querySelector('.voice-orb')?.offsetWidth === 24 && !document.querySelector('.spoken-note')"), "Missing listening badge");
+    update(initial);
+    console.log("PASS idle icon, single click, working progress, voice note and listening badge");
+    return;
+  }
   const first = performance.now();
   assert.equal(await run("!!document.querySelector('.setup-intro')"), false);
   await api("sendTextCommand('help')");

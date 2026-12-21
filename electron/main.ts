@@ -185,7 +185,7 @@ async function resolveUiaOrOcrTarget(
       height: Math.max(1, Math.floor(rawH * capScale)),
     };
     const needPark = !windowManager.isContentProtected();
-    const parked = needPark ? windowManager.parkBarForCapture() : false;
+    let parked = needPark ? windowManager.parkBarForCapture() : false;
     try {
       if (parked) await delay(50, undefined, { signal });
       const sources = await desktopCapturer.getSources({
@@ -193,6 +193,11 @@ async function resolveUiaOrOcrTarget(
         thumbnailSize: captureSize,
       });
       signal?.throwIfAborted();
+      // Restore before potentially slow OCR on the captured bitmap.
+      if (parked) {
+        windowManager.restoreBar();
+        parked = false;
+      }
       const source = selectPrimaryScreenSource(sources, targetDisplay.id, driver);
       if (!source || source.thumbnail.isEmpty()) return null;
       const { width, height } = source.thumbnail.getSize();

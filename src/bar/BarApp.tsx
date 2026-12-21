@@ -44,7 +44,7 @@ type SettingsTab = "general" | "models" | "plugins" | "history";
 
 const SHELL_PAD_X = 52; // Matches 26px left + 26px right on .bar-shell
 const SHELL_PAD_Y = 50; // Matches 18px top + 32px bottom on .bar-shell
-const COLLAPSED_SIZE = 54;
+const COLLAPSED_SIZE = 36;
 const COLLAPSED_PAD_X = 40; // Matches 20px left + 20px right on .bar-shell.is-collapsed
 const COLLAPSED_PAD_Y = 40; // Matches 18px top + 22px bottom on .bar-shell.is-collapsed
 const COMPACT_WIDTH = 348;
@@ -521,11 +521,22 @@ export function BarApp() {
 
   const approval = status.approval;
   const showApproval = approval !== null;
-  const showCollapsed = isCollapsed && !showApproval && !status.micActive && status.mode !== "working";
+  const showCollapsed = isCollapsed && !showApproval && !status.micActive && status.mode !== "working" && status.mode !== "error" && status.mode !== "paused";
   const showSettings = settingsOpen && !showApproval && !showCollapsed;
   const showTurnOff = turnOffOpen && !showApproval && !showSettings && !showCollapsed;
   const replyText = status.reply.trim();
+  const voiceReply = status.micActive && !!replyText && status.mode !== "error" && status.mode !== "paused";
+  const [expiredCaption, setExpiredCaption] = useState("");
+  useEffect(() => {
+    setExpiredCaption("");
+    if (!voiceReply) return;
+    const timer = window.setTimeout(() => setExpiredCaption(replyText), 8000);
+    return () => window.clearTimeout(timer);
+  }, [voiceReply, replyText]);
+  const showCaption = voiceReply && expiredCaption !== replyText && !showSettings && !showApproval && !showTurnOff;
+  const caption = replyText.length > 110 ? "… " + replyText.slice(-110).replace(/^\S*\s/, "") : replyText;
   const showReply =
+    !voiceReply &&
     !showApproval &&
     !showSettings &&
     !showTurnOff &&
@@ -542,7 +553,7 @@ export function BarApp() {
     status.mode === "waiting_approval";
 
   const showInput = !showApproval;
-  const mayCollapse = status.micActive && !hasSheet && !isHovered && !isFocused &&
+  const mayCollapse = status.micActive && status.mode !== "working" && !showCaption && !hasSheet && !isHovered && !isFocused &&
     !inputValue && status.mode !== "error" && status.mode !== "paused";
   const collapsed = mayCollapse && compact;
   useEffect(() => {
@@ -554,6 +565,14 @@ export function BarApp() {
     return () => window.clearTimeout(timer);
   }, [mayCollapse]);
 
+  const idle = !isActive && !status.micActive && !hasSheet && !inputValue && !isHovered &&
+    !isFocused && !showCollapsed && (status.mode === "idle" || status.mode === "done");
+  useEffect(() => {
+    if (!idle) return;
+    const timer = window.setTimeout(() => setIsCollapsed(true), 6000);
+    return () => window.clearTimeout(timer);
+  }, [idle]);
+
   const showInlineBanner =
     !hasSheet &&
     !showCollapsed &&
@@ -563,7 +582,7 @@ export function BarApp() {
   const isWide =
     !hasSheet &&
     !showCollapsed &&
-    (isFocused ||
+    (showCaption || isFocused ||
       inputValue.trim().length > 0 ||
       status.mode === "listening" ||
       status.mode === "working" ||
@@ -1491,7 +1510,7 @@ export function BarApp() {
     const padY = isCollapsedRef.current ? COLLAPSED_PAD_Y : SHELL_PAD_Y;
     const rect = barEl.getBoundingClientRect();
     const measuredW = Math.ceil(rect.width) + padX;
-    const measuredH = Math.ceil(rect.height) + padY + (barEl.classList.contains("is-compact") ? 67 : 0);
+    const measuredH = Math.ceil(rect.height) + padY;
     const targetW = Math.max(measuredW, wantedWidthRef.current + padX);
     const last = lastSentSizeRef.current;
 
@@ -1533,7 +1552,7 @@ export function BarApp() {
           Math.ceil(settled.width) + curPadX,
           wantedWidthRef.current + curPadX,
         );
-        const settledH = Math.ceil(settled.height) + curPadY + (currentEl.classList.contains("is-compact") ? 67 : 0);
+        const settledH = Math.ceil(settled.height) + curPadY;
         sendResize(settledW, settledH);
       }, delay);
     }
@@ -2322,11 +2341,12 @@ export function BarApp() {
           <button
             type="button"
             className={orbClasses}
-            title={`Drag to move · Double-click to open ${assistantDisplayName}`}
-            aria-label={`Drag to move ${assistantDisplayName} or double-click to expand`}
+            title={`Drag to move · Click to open ${assistantDisplayName}`}
+            aria-label={`Drag to move ${assistantDisplayName} or click to expand`}
             onPointerDown={(e) => startWindowDrag(e, true)}
             onDoubleClick={handleOrbDoubleClick}
             onClick={(e) => {
+              if (!lastDragMovedRef.current) setIsCollapsed(false);
               if (lastDragMovedRef.current) {
                 e.preventDefault();
                 lastDragMovedRef.current = false;
@@ -2504,6 +2524,8 @@ export function BarApp() {
             <progress className="task-progress" aria-label={status.statusText || "Working"} />
           )}
         </form>
+
+        {showCaption && <div className="spoken-note" role="status" dir="auto">{caption}</div>}
 
         {showTurnOff && (
           <section className="sheet-drawer turnoff-popover" aria-label="Turn off SkyDesk">

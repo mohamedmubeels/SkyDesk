@@ -56,6 +56,8 @@ const ALIASES: Record<string, string> = {
   "system settings": "settings",
   "system preferences": "settings",
   "ms paint": "paint",
+  "microsoft paint": "paint",
+  mspaint: "paint",
   "microsoft word": "word",
   "microsoft excel": "excel",
 };
@@ -192,12 +194,21 @@ export async function launchWindowsApp(
     for (const rel of spec.userPaths ?? []) candidates.push(path.join(process.env.LOCALAPPDATA, rel));
   }
 
-  const target = candidates.find(isSafeRegularExecutable);
+  let target = candidates.find(isSafeRegularExecutable);
+  const args = chromeUrl ? [chromeUrl] : [];
+  // Windows 11 Paint has a zero-byte packaged app alias.
+  if (!target && canonical === "paint") {
+    const explorer = path.join(sysRoot, "explorer.exe");
+    if (isSafeRegularExecutable(explorer)) {
+      target = explorer;
+      args.push("shell:AppsFolder\\Microsoft.Paint_8wekyb3d8bbwe!App");
+    }
+  }
   if (!target) {
     throw new Error(`${spec.label} was not found on this Windows PC.`);
   }
 
-  const child = spawn(target, chromeUrl ? [chromeUrl] : [], {
+  const child = spawn(target, args, {
     detached: true,
     stdio: "ignore",
     shell: false,
@@ -205,6 +216,7 @@ export async function launchWindowsApp(
   });
   await once(child, "spawn");
   child.unref();
+  if (canonical === "paint" && args.length) return "Requested Paint. Verify the Paint window before drawing.";
   if (chromeUrl) return "Sent URL to Chrome. Page load not verified.";
   return `Launched ${spec.label}`;
 }
