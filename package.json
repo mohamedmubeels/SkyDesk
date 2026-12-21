@@ -1,7 +1,7 @@
 {
   "name": "skydesk-win",
   "productName": "SkyDesk",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "description": "Windows desktop assistant with voice, screen guidance, a virtual cursor, and MCP plugins.",
   "license": "MIT",
