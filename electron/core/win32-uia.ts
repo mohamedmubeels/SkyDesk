@@ -82,7 +82,7 @@ public sealed class SkyActiveWindow {
   readonly CacheRequest cache = new CacheRequest();
   readonly TreeWalker walker = TreeWalker.ControlViewWalker;
   readonly Stopwatch timer = Stopwatch.StartNew();
-  int remaining = 384;
+  int remaining = 1800;
 
   public static void InitDpi() {
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch {}
@@ -149,7 +149,45 @@ public sealed class SkyActiveWindow {
     return null;
   }
 
-  public void Walk() { Visit(root, 0); }
+  public void Walk() {
+    // Breadth-first scan ensures browser titlebars/toolbars (tabs, Ask Gemini, address bar)
+    // are captured before exhausting budget deep inside a web page DOM.
+    var queue = new Queue<KeyValuePair<AutomationElement, int>>();
+    queue.Enqueue(new KeyValuePair<AutomationElement, int>(root, 0));
+    while (queue.Count > 0 && remaining > 0 && timer.ElapsedMilliseconds < 900 && controls.Count < 240) {
+      var item = queue.Dequeue();
+      var parent = item.Key;
+      var depth = item.Value;
+      if (depth >= 24) continue;
+      AutomationElement node = null;
+      try { node = walker.GetFirstChild(parent, cache); } catch { continue; }
+      while (node != null && remaining > 0 && timer.ElapsedMilliseconds < 900 && controls.Count < 240) {
+        remaining--;
+        try {
+          var info = node.Cached;
+          if (info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsOffscreen) {
+            var role = Role(info.ControlType);
+            var box = info.BoundingRectangle;
+            if (role != null && ValidRect(box) && box.Width >= 2 && box.Height >= 2) {
+              string name = "";
+              try { name = info.Name ?? ""; } catch {}
+              if (name.Length > 0 && name.Length <= 128) {
+                controls.Add(new SkyControl {
+                  id = Identity(node, info.ProcessId.ToString()),
+                  role = role,
+                  name = name,
+                  isPassword = info.IsPassword,
+                  x = box.X, y = box.Y, width = box.Width, height = box.Height
+                });
+              }
+            }
+            if (depth + 1 < 24) queue.Enqueue(new KeyValuePair<AutomationElement, int>(node, depth + 1));
+          }
+        } catch {}
+        try { node = walker.GetNextSibling(node, cache); } catch { node = null; }
+      }
+    }
+  }
 
   public static SkyControl ProbePoint(int x, int y, int selfPid, out string outWindow, out string outTitle) {
     outWindow = "";
@@ -228,34 +266,6 @@ public sealed class SkyActiveWindow {
       width = hasBox ? box.Width : 0,
       height = hasBox ? box.Height : 0
     };
-  }
-
-  void Visit(AutomationElement parent, int depth) {
-    if (depth >= 24 || remaining <= 0 || timer.ElapsedMilliseconds >= 650 || controls.Count >= 96) return;
-    var node = walker.GetFirstChild(parent, cache);
-    while (node != null && remaining > 0 && timer.ElapsedMilliseconds < 650 && controls.Count < 96) {
-      remaining--;
-      var info = node.Cached;
-      if (info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsOffscreen) {
-        var role = Role(info.ControlType);
-        var box = info.BoundingRectangle;
-        if (role != null && ValidRect(box) && box.Width >= 2 && box.Height >= 2) {
-          string name = "";
-          try { name = info.Name ?? ""; } catch {}
-          if (name.Length > 0 && name.Length <= 96) {
-            controls.Add(new SkyControl {
-              id = Identity(node, info.ProcessId.ToString()),
-              role = role,
-              name = name,
-              isPassword = info.IsPassword,
-              x = box.X, y = box.Y, width = box.Width, height = box.Height
-            });
-          }
-        }
-        Visit(node, depth + 1);
-      }
-      node = walker.GetNextSibling(node, cache);
-    }
   }
 }
 '@
@@ -579,9 +589,30 @@ export async function probeFocusedControl(
 export function findControlByName(snapshot: UiaSnapshot | null, query: string): UiaControl | null {
   if (!snapshot || !query.trim()) return null;
   const q = query.trim().toLowerCase();
-  const exact = snapshot.controls.find((c) => c.name.trim().toLowerCase() === q);
-  if (exact) return exact;
-  return snapshot.controls.find((c) => c.name.toLowerCase().includes(q)) ?? null;
+  const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wordRe = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "u");
+  const interactive = new Set(["button", "tab", "link", "menuitem", "checkbox", "radio", "edit", "combobox"]);
+  let best: UiaControl | null = null;
+  let bestScore = -1;
+  for (const c of snapshot.controls) {
+    const name = c.name.trim().toLowerCase();
+    if (!name) continue;
+    let score = 0;
+    if (name === q) score = 100;
+    else if (name.startsWith(q)) score = 70;
+    else if (wordRe.test(name)) score = 50;
+    else if (name.includes(q)) score = 30;
+    else continue;
+    if (interactive.has(c.role)) score += 8;
+    const area = Math.max(1, c.width * c.height);
+    if (area < 50_000) score += 2;
+    score -= Math.min(10, name.length / 25);
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return best;
 }
 
 export function findControlAtPoint(

@@ -2,7 +2,7 @@
 
 **SkyDesk** is a Windows x64 desktop assistant. Use the floating bar to type a command or start a voice session. It can point out controls, label the screen, run local commands, and perform actions after any required approvals.
 
-This branch builds **0.1.5**. For published installers, see [GitHub Releases](https://github.com/mohamedmubeels/SkyDesk/releases). See the [integration and verification notes](docs/PERFORMANCE_UX_AUDIT.md) for what changed and what needs a live account.
+This branch builds **0.1.6** — **[Download SkyDesk v0.1.6 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.6/SkyDesk-Setup-0.1.6-x64.exe)** · [All Releases](https://github.com/mohamedmubeels/SkyDesk/releases). See the [integration and verification notes](docs/PERFORMANCE_UX_AUDIT.md) for what changed and what needs a live account.
 
 ## Using the bar
 
@@ -47,7 +47,7 @@ flowchart TD
 
 ### Windows installer
 
-1. Use the matching setup executable from a published release or build this branch to produce `release\SkyDesk-Setup-0.1.5-x64.exe`.
+1. Download **[SkyDesk-Setup-0.1.6-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.6/SkyDesk-Setup-0.1.6-x64.exe)** from [v0.1.6](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.6), or build this branch to produce `release\SkyDesk-Setup-0.1.6-x64.exe`.
 2. Quit any running SkyDesk instance from its tray menu. Run the installer, choose a per-user destination and follow the prompts.
 3. Launch SkyDesk. Try `help`, `highlight center` and `clear`. To use cloud voice, open **Settings → Models**, save your own key and select **Test Key**.
 

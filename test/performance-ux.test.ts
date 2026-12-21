@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,6 +8,7 @@ import { KeyVaultStore } from "../electron/core/key-vault";
 import { buildSystemPrompt } from "../electron/core/live-agent";
 import { openRouterCredit } from "../electron/core/usage";
 import { glideDuration, typingCadence } from "../electron/core/win32-driver";
+import { findControlByName } from "../electron/core/win32-uia";
 import type { AppSettings } from "../electron/shared/types";
 
 test("speed preferences bound pointer motion and preserve per-key yielding options", () => {
@@ -84,4 +85,31 @@ test("OCR-only coordinates on a secondary screen retain their display without ex
   const result = await executor.executeBatch([move], "point to an OCR match");
   assert.ok(result.ok, result.summary);
   assert.deepEqual(seen, [{ x: -700, y: 450 }]);
+});
+
+test("findControlByName ranks exact interactive Chrome buttons over long container matches", () => {
+  const best = findControlByName(
+    {
+      window: "chrome",
+      title: "Google",
+      controls: [
+        { id: "1", role: "link", name: "Learn more about Ask Gemini features in Chrome browser", x: 100, y: 400, width: 600, height: 120 },
+        { id: "2", role: "button", name: "Ask Gemini", x: 1620, y: 12, width: 110, height: 32 },
+        { id: "3", role: "button", name: "Ask Gemini side panel options", x: 1730, y: 12, width: 32, height: 32 },
+      ],
+    },
+    "ask gemini",
+  );
+  assert.equal(best?.id, "2");
+});
+
+test("overlay uses redesigned obsidian-pearl cursor and replaces ephemeral click labels without piling arrows", () => {
+  const overlayTsx = readFileSync(join(process.cwd(), "src", "overlay", "OverlayApp.tsx"), "utf8");
+  const overlayCss = readFileSync(join(process.cwd(), "src", "overlay", "overlay.css"), "utf8");
+  const executorTs = readFileSync(join(process.cwd(), "electron", "core", "action-executor.ts"), "utf8");
+  assert.doesNotMatch(overlayTsx, /#5878a1|#243958|#0d1831/);
+  assert.doesNotMatch(overlayTsx, /mark-label-pointer/);
+  assert.doesNotMatch(overlayCss, /\.mark-label-pointer/);
+  assert.match(overlayTsx, /!item\.ephemeral/);
+  assert.match(executorTs, /ephemeral:\s*true/);
 });

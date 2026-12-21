@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { OverlayEvent } from "../../electron/shared/types";
 
-const HALO_TTL_MS = 950;
-const MARK_TTL_MS = 8000;
+const HALO_TTL_MS = 820;
+const MARK_TTL_MS = 6500;
+const CLICK_LABEL_TTL_MS = 1800;
 const CURSOR_ACTIVE_TTL_MS = 1600;
 const MAX_HALOS = 32;
 const MAX_MARKS = 24;
@@ -39,6 +40,7 @@ interface MarkItem {
   w?: number;
   h?: number;
   text?: string;
+  ephemeral?: boolean;
 }
 
 interface NumberBadgeItem {
@@ -169,30 +171,27 @@ function LabelMarkView({ mark, vw, vh }: { mark: MarkItem; vw: number; vh: numbe
   const px = clamp(raw.x, 8, Math.max(8, vw - 8));
   const py = clamp(raw.y, 8, Math.max(8, vh - 8));
   const text = mark.text?.trim() ?? "";
+  const isClickPill = Boolean(mark.ephemeral);
 
   const [placement, setPlacement] = useState<{ relX: number; relY: number; below: boolean }>(() => {
-    const nearTop = py < 84 && py < vh * 0.55;
+    const nearTop = py < 72 && py < vh * 0.55;
     return {
-      relX: -60,
-      relY: nearTop ? 36 : -72,
+      relX: -54,
+      relY: nearTop ? (isClickPill ? 20 : 24) : isClickPill ? -48 : -56,
       below: nearTop,
     };
   });
 
   useLayoutEffect(() => {
-    if (!pillRef.current) {
-      const nearTop = py < 84 && py < vh * 0.55;
-      setPlacement({ relX: 0, relY: nearTop ? 36 : -72, below: nearTop });
-      return;
-    }
+    if (!pillRef.current) return;
     const w = pillRef.current.offsetWidth;
     const h = pillRef.current.offsetHeight;
-    const pointerOffset = 36;
+    const offset = isClickPill ? 20 : 24;
     const margin = 8;
-    const below = py < h + pointerOffset + margin && py < vh * 0.55;
+    const below = py < h + offset + margin && py < vh * 0.55;
     const absX = clamp(px - w / 2, margin, Math.max(margin, vw - w - margin));
     const absY = clamp(
-      below ? py + pointerOffset : py - pointerOffset - h,
+      below ? py + offset : py - offset - h,
       margin,
       Math.max(margin, vh - h - margin),
     );
@@ -201,31 +200,27 @@ function LabelMarkView({ mark, vw, vh }: { mark: MarkItem; vw: number; vh: numbe
       relY: absY - py,
       below,
     });
-  }, [px, py, text, vh, vw]);
+  }, [isClickPill, px, py, text, vh, vw]);
 
   return (
     <div
-      className={`mark-label${placement.below ? " is-below" : ""}`}
+      className={`mark-label${placement.below ? " is-below" : ""}${isClickPill ? " is-click-pill" : ""}`}
       style={{ transform: `translate3d(${px}px, ${py}px, 0)` }}
     >
-      <div className="mark-label-pointer-wrap">
-        <svg
-          className="mark-label-pointer"
-          viewBox="0 0 40 32"
-          width="40"
-          height="32"
-          aria-hidden="true"
-        >
-          <path d="M4 28 L18.2 4.2 Q20 1.4 21.8 4.2 L36 28 L20 21 Z" />
-        </svg>
-      </div>
+      {!isClickPill && (
+        <div className="mark-label-anchor" aria-hidden="true">
+          <span className="mark-label-stem" />
+          <span className="mark-label-dot" />
+        </div>
+      )}
       {text ? (
         <span
           ref={pillRef}
-          className="mark-pill"
+          className={`mark-pill${isClickPill ? " is-click-pill" : ""}`}
           dir="auto"
           style={{ transform: `translate3d(${placement.relX}px, ${placement.relY}px, 0)` }}
         >
+          {isClickPill && <span className="mark-pill-dot" aria-hidden="true" />}
           {text}
         </span>
       ) : null}
@@ -428,6 +423,7 @@ export function OverlayApp() {
         case "mark": {
           if (!Number.isFinite(ev.x) || !Number.isFinite(ev.y)) return;
           const id = nextIdRef.current++;
+          const isEphemeral = Boolean(ev.ephemeral);
           const mark: MarkItem = {
             id,
             action: ev.action,
@@ -436,13 +432,20 @@ export function OverlayApp() {
             w: ev.w,
             h: ev.h,
             text: ev.text,
+            ephemeral: isEphemeral,
           };
-          setMarks((prev) => [...prev.slice(-(MAX_MARKS - 1)), mark]);
+          // Replace previous ephemeral click labels immediately so arrows/pills never pile up.
+          setMarks((prev) =>
+            isEphemeral
+              ? [...prev.filter((item) => !item.ephemeral).slice(-(MAX_MARKS - 1)), mark]
+              : [...prev.slice(-(MAX_MARKS - 1)), mark],
+          );
 
+          const ttl = isEphemeral ? CLICK_LABEL_TTL_MS : MARK_TTL_MS;
           const timerId = window.setTimeout(() => {
             markTimersRef.current.delete(timerId);
             setMarks((prev) => prev.filter((item) => item.id !== id));
-          }, MARK_TTL_MS);
+          }, ttl);
           markTimersRef.current.add(timerId);
           break;
         }
@@ -519,6 +522,9 @@ export function OverlayApp() {
     <main className="overlay-root" aria-hidden="true">
       <div className="overlay-layer mark-layer">
         {marks.map((mark) => {
+          if (mark.ephemeral && cursor.visible && mark.text && cursor.label === mark.text) {
+            return null;
+          }
           if (mark.action === "label") {
             return <LabelMarkView key={mark.id} mark={mark} vw={viewport.width} vh={viewport.height} />;
           }
@@ -570,34 +576,39 @@ export function OverlayApp() {
         <span className="agent-cursor-reticle" aria-hidden="true" />
         <svg
           className="agent-cursor-arrow"
-          viewBox="0 0 30 38"
-          width="30"
-          height="38"
+          viewBox="0 0 26 30"
+          width="26"
+          height="30"
           aria-hidden="true"
         >
           <defs>
-            <linearGradient id={cursorGradId} x1="0%" y1="0%" x2="88%" y2="100%">
-              <stop offset="0%" stopColor="#5878a1" />
-              <stop offset="52%" stopColor="#243958" />
-              <stop offset="100%" stopColor="#0d1831" />
+            <linearGradient id={cursorGradId} x1="8%" y1="4%" x2="90%" y2="96%">
+              <stop offset="0%" stopColor="#313644" />
+              <stop offset="48%" stopColor="#1b1e26" />
+              <stop offset="100%" stopColor="#0f1116" />
+            </linearGradient>
+            <linearGradient id={`${cursorGradId}-rim`} x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="55%" stopColor="#ece8fb" />
+              <stop offset="100%" stopColor="#f6e3dc" />
             </linearGradient>
           </defs>
           <path
-            d="M1 1 Q2 0 5 1 L26 10 Q30 12 26 15 L17 18 Q15 19 14 21 L11 30 Q9 34 6.8 30 L1 5 Q0 2 1 1 Z"
+            d="M2.2 2.2 Q2.2 1.1 3.4 1.6 L23.2 11.4 Q24.8 12.2 23.0 13.6 L14.4 15.8 Q12.9 16.2 12.2 17.6 L8.8 26.2 Q7.9 28.0 6.5 26.1 L2.3 3.4 Q2.2 2.8 2.2 2.2 Z"
             fill={`url(#${cursorGradId})`}
-            stroke="#f9fcff"
-            strokeWidth="2.0"
+            stroke={`url(#${cursorGradId}-rim)`}
+            strokeWidth="1.9"
             strokeLinejoin="round"
             strokeLinecap="round"
             style={{ paintOrder: "stroke fill" }}
           />
           <path
-            d="M4.7 4.5 L20 10.6"
+            d="M5.0 5.4 L17.6 11.6"
             fill="none"
             stroke="#ffffff"
-            strokeWidth="1.3"
+            strokeWidth="1.15"
             strokeLinecap="round"
-            opacity="0.52"
+            opacity="0.62"
           />
         </svg>
         <span

@@ -59,6 +59,7 @@ export function buildSystemPrompt(assistantName = "SkyDesk", customInstructions 
     "Prefer desktop_find_target (UIAutomation + offline OCR grounding) or desktop_show_numbers + desktop_click_number when targeting labeled buttons, tabs, or menu items so clicks land with exact precision.",
     "Use desktop_highlight when pointing something out visually or in Teach Mode.",
     "Safety gates run automatically before password fields, risky hotkeys, destructive commands, or sensitive MCP file writes: never attempt to bypass safety prompts.",
+    "After clicking a link, tab, or button that changes the screen, wait for the updated screen frame before claiming the page/panel opened or clicking another element — never claim success unless the tool returned ok: true AND the updated screen confirms it.",
     ...(customInstructions.trim() ? [`User preferences (subject to safety rules): ${scrubSecrets(customInstructions).slice(0, 1500)}`] : []),
     "Keep spoken and written responses short, direct, and natural; only claim actions succeeded after the tool call returns ok: true.",
   ].join(" ");
@@ -1523,6 +1524,8 @@ export class LiveAgentController {
         callbacks: {
           onopen: () => {
             if (myGen !== this.sessionGen || this.disposed) return;
+            // Allow future goAway renewals on long-running sessions after a healthy reconnect.
+            this.autoResumedOnce = false;
             this.deps.onUpdateStatus({
               mode: isWakeMode && Date.now() > this.wakeAwakeUntil ? "idle" : "listening",
               micActive: true,
@@ -1708,6 +1711,19 @@ export class LiveAgentController {
                 ) {
                   try {
                     sessionRef.sendToolResponse({ functionResponses });
+                    // Immediately pull a fresh post-action screen frame so the next reply reflects real UI state.
+                    const mutatedScreen = calls.some((c) =>
+                      /^(desktop_click|desktop_click_number|desktop_find_target|desktop_drag|desktop_scroll|desktop_type|desktop_press_keys|desktop_launch)$/.test(
+                        c.name || "",
+                      ),
+                    );
+                    if (mutatedScreen) {
+                      setTimeout(() => {
+                        if (myGen === this.sessionGen && !this.disposed && this.activeMicDesired) {
+                          this.deps.windowManager.sendBarRequestFrame();
+                        }
+                      }, 140).unref?.();
+                    }
                   } catch {
                     // Ignore closed session response
                   }

@@ -155,6 +155,7 @@ export type OverlayEvent =
       w?: number;
       h?: number;
       text?: string;
+      ephemeral?: boolean;
     }
   | { type: "numbers"; points: Array<{ x: number; y: number }> }
   | { type: "clear" };

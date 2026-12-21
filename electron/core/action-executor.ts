@@ -725,8 +725,9 @@ export class ActionExecutor {
               x: action.x,
               y: action.y,
               text: action.target,
+              ephemeral: true,
             },
-            { autoClearMs: 4500, displayBounds },
+            { autoClearMs: 2200, displayBounds },
           );
         }
 
