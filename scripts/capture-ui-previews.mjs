@@ -328,16 +328,30 @@ async function main() {
     transcript: "Highlight the Save button",
     statusText: "Gemini Live · Listening",
   };
+  // A hidden window cannot reliably focus an input. Keep the pointer over
+  // the bar while media starts, even if startup outlasts the compact timer.
+  await barWin.webContents.executeJavaScript(`
+    document.querySelector('#bar').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  `);
   barWin.webContents.send("skydesk:bar-status", currentStatus);
-  await barWin.webContents.executeJavaScript("document.querySelector('.command-input')?.focus()");
   barWin.setContentSize(476, 112);
   await delay(260);
   results.push(await saveCapture(barWin, "02-bar-listening.png"));
+  if (!await barWin.webContents.executeJavaScript(`
+    !!document.querySelector('#bar[data-mode="listening"]:not(.is-compact) .wave-canvas') &&
+      !!document.querySelector('.command-input')
+  `)) throw new Error("Expanded listening controls missing during capture.");
 
-  await barWin.webContents.executeJavaScript("document.activeElement?.blur()");
+  await barWin.webContents.executeJavaScript(`
+    document.activeElement?.blur();
+    document.querySelector('#bar').dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+  `);
   await delay(1950);
-  if (!await barWin.webContents.executeJavaScript(`!!document.querySelector('.voice-orb img')?.naturalWidth`)) {
-    throw new Error("Missing compact voice icon.");
+  if (!await barWin.webContents.executeJavaScript(`
+    !!document.querySelector('#bar.is-compact .voice-orb img')?.naturalWidth &&
+      document.querySelector('.compact-title')?.getBoundingClientRect().bottom <= window.innerHeight
+  `)) {
+    throw new Error("Compact voice controls missing or clipped.");
   }
   results.push(await saveCapture(barWin, "02b-voice-compact.png"));
   // 3. Extended thinking / working pill state
