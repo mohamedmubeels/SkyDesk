@@ -105,6 +105,27 @@ async function smoke() {
   assert.deepEqual(history.map(h => h.role), ["user", "assistant", "user", "assistant", "user", "assistant"]);
   await api("clearHistory()");
   assert.equal((await api("getHistory()")).length, 0);
+  // Exercise real routing and approval without navigating the user's browser.
+  const { shell } = require("electron");
+  const originalOpen = shell.openExternal;
+  const opened = [];
+  shell.openExternal = async url => { opened.push(url); };
+  try {
+    for (const [command, url] of [["Open Gemini.", "https://gemini.google.com/"], ["open YouTube", "https://www.youtube.com/"]]) {
+      const pending = api("sendTextCommand(" + JSON.stringify(command) + ")");
+      await until(() => run("!!document.querySelector('.approval-actions .btn-primary')"), "Missing URL approval");
+      assert.equal((await api("getStatus()")).approval.summary, "Launch " + url);
+      assert.deepEqual(opened, []);
+      await run("document.querySelector('.approval-actions .btn-primary').click()");
+      await pending;
+      assert.deepEqual(opened.splice(0), [url]);
+      await api("stopExecution()");
+    }
+    console.log("PASS Gemini and YouTube approval and exact URL dispatch with browser launch stubbed");
+  } finally {
+    shell.openExternal = originalOpen;
+    await api("clearHistory()");
+  }
   await api("stopExecution()");
   assert.equal((await api("getStatus()")).mode, "idle");
   await until(async () => (await api("getPlugins()")).some(p => p.id === "mcp-filesystem" && p.connected), "MCP connection failed");
