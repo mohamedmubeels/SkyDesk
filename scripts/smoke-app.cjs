@@ -56,6 +56,17 @@ if (packaged) {
   }
   console.log("PASS packaged main, preload and UI match this build. Runtime files present.");
 }
+// Simulate a hardware takeover at the driver boundary without moving the user's cursor.
+const nativeDriver = require(path.join(appRoot, "dist-electron/core/win32-driver.js"));
+const createDriver = nativeDriver.createWin32Driver;
+let takeoverCount = 0;
+nativeDriver.createWin32Driver = () => ({
+  ...createDriver(),
+  async glideTo() {
+    takeoverCount++;
+    throw new Error("Paused · You moved the mouse");
+  },
+});
 require(path.join(appRoot, "dist-electron", "main.js"));
 
 async function until(fn, message, timeout = 75000) {
@@ -145,6 +156,8 @@ async function smoke() {
       tool = { name: "desktop_clear_overlay", arguments: {} };
     } else if (task === "multi step test" && steps === 2) {
       return; // Keep step 3 pending until Stop.
+    } else if (task === "takeover test" && steps < 2) {
+      tool = { name: "desktop_move", arguments: { x: 500, y: 500 } };
     } else if (task === "file approval test" && steps === 0) {
       tool = {
         name: parsed.tools.find(t => t.function.name.endsWith("__write_file"))?.function.name,
@@ -203,6 +216,13 @@ async function smoke() {
     assert.equal(fs.readFileSync(fixtureFile, "utf8"), "fixture");
     assert.equal(received.length, 9);
     console.log("PASS multi-step progress, frame pruning and real MCP write approval + denial in disposable profile");
+    if (process.platform === "win32") {
+      await api("sendTextCommand('takeover test')");
+      assert.equal((await api("getStatus()")).mode, "paused");
+      assert.equal(takeoverCount, 1);
+      assert.equal(received.length, 10, "Provider must not get another turn after user takeover");
+      console.log("PASS user takeover ends the entire task without retry");
+    }
     await api("saveSettings({provider: 'gemini-live'})");
     await api("toggleMic(true)");
     await until(async () => (await api("getStatus()")).mode === "error", "Missing key was not handled", 3000);

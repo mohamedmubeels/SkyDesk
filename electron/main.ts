@@ -974,7 +974,15 @@ if (!hasSingleInstanceLock) {
       driver,
       keyVault,
       mcpHost,
-      onUpdateStatus: updateBarStatus,
+      onUpdateStatus: (patch) => {
+        // A takeover must also cancel the model turn. Otherwise the failed
+        // tool result can cause a retry after the user has taken control.
+        if (patch.mode === "paused") {
+          emergencyStop(patch.statusText || "Paused · Input interrupted");
+          return;
+        }
+        updateBarStatus(patch);
+      },
       isMicActive: () => barState.micActive,
       onApprovalDeclined: () => emergencyStop("Action cancelled."),
     });
