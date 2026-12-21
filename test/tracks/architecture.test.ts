@@ -778,6 +778,44 @@ test("sanitizeBarPosition and KeyVaultStore persist valid multi-monitor coordina
   }
 });
 
+test("A stale focused bar cannot redirect a live action to the previous window", () => {
+  const mock = createElectronMock();
+  const loader = Module as unknown as { _load: (id: string, ...args: unknown[]) => unknown };
+  const original = loader._load;
+  const wmPath = require.resolve("../../electron/windows/window-manager");
+  const cached = require.cache[wmPath];
+  try {
+    loader._load = (id, ...args) => id === "electron" ? mock.electronStub : original.call(Module, id, ...args);
+    delete require.cache[wmPath];
+    const { WindowManager } = require(wmPath) as typeof import("../../electron/windows/window-manager");
+    const wm = new WindowManager({
+      onShowBar() {}, onToggleListening() {}, onStopAction() {}, onEmergencyAbort() {}, onQuit() {},
+    });
+    let current = { hwnd: 11n, pid: process.pid + 1, title: "Previous", bounds: null };
+    const driver = {
+      activeWindow: () => current.hwnd,
+      activeWindowInfo: () => current,
+      focusWindow: () => assert.fail("Should not switch windows"),
+    } as unknown as import("../../electron/core/win32-driver").Win32Driver;
+    try {
+      wm.createWindows(driver);
+      const bar = mock.createdWindows.find(w => w.id === "bar")!;
+      assert.equal(wm.getLastExternalWindow()?.hwnd, 11n);
+      bar.isFocused = () => true;
+      bar.blur = () => assert.fail("Should not blur the current window");
+      current = { ...current, hwnd: 22n, title: "Actual target" };
+      assert.deepEqual(wm.releaseFocusWithDetails(driver), { hasExternalFocus: true, changedFocus: false });
+      assert.equal(wm.getLastExternalWindow()?.hwnd, 22n);
+    } finally {
+      wm.dispose();
+    }
+  } finally {
+    loader._load = original;
+    if (cached) require.cache[wmPath] = cached;
+    else delete require.cache[wmPath];
+  }
+});
+
 test("WindowManager supports smooth drag, clamping, resetBarPosition, and expand signal", () => {
   const mock = createElectronMock();
   let cursor = { x: 500, y: 100 };

@@ -751,6 +751,13 @@ export class WindowManager {
     };
 
     if (bar.isFocused()) {
+      // Electron can still report the bar as focused after Windows has
+      // activated another app. Blurring here would restore an older target.
+      const foreground = driver?.activeWindowInfo();
+      if (foreground && foreground.hwnd !== 0n && foreground.pid > 0 && foreground.pid !== process.pid) {
+        this.lastExternalWindow = foreground;
+        return { hasExternalFocus: true, changedFocus: false };
+      }
       changedFocus = true;
       bar.blur();
       focusLastExternal();
