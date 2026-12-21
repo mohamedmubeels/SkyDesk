@@ -1131,14 +1131,19 @@ export function BarApp() {
       const curr = currThumbRef.current ?? (currThumbRef.current = new Uint8Array(48 * 27));
       const hasPrev = hasPrevThumbRef.current;
       let sumDiff = 0;
+      let changedPixels = 0;
       for (let i = 0, p = 0; i < curr.length; i += 1, p += 4) {
         const lum = (rgba[p] * 77 + rgba[p + 1] * 150 + rgba[p + 2] * 29) >> 8;
         curr[i] = lum;
-        if (hasPrev) sumDiff += Math.abs(lum - prev[i]);
+        if (hasPrev) {
+          const diff = Math.abs(lum - prev[i]);
+          sumDiff += diff;
+          if (diff >= 32) changedPixels++;
+        }
       }
       const avgDiff = hasPrev ? sumDiff / curr.length : 999;
       const heartbeatDue = now - lastFrameSentAtRef.current >= LIVE_HEARTBEAT_MS;
-      if (onlyIfChanged && hasPrev && avgDiff < LIVE_DIFF_THRESHOLD && !heartbeatDue) {
+      if (onlyIfChanged && hasPrev && avgDiff < LIVE_DIFF_THRESHOLD && changedPixels < 5 && !heartbeatDue) {
         return;
       }
       prevThumbRef.current = curr;
@@ -1152,7 +1157,7 @@ export function BarApp() {
       screenCanvasRef.current = canvas;
     }
 
-    const scale = Math.min(1, 1024 / Math.max(video.videoWidth, video.videoHeight));
+    const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
     const width = Math.max(1, Math.round(video.videoWidth * scale));
     const height = Math.max(1, Math.round(video.videoHeight * scale));
     if (canvas.width !== width) canvas.width = width;

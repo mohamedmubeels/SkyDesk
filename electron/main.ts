@@ -1,3 +1,4 @@
+import { resolveLaunchName } from "./core/windows-apps";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -423,7 +424,7 @@ async function dispatchLocalCommand(
 
   const openMatch = input.match(/^(?:open|launch|start)\s+(.+)$/i);
   if (openMatch && !/\s+(?:and|then)\s+/i.test(openMatch[1])) {
-    const appName = openMatch[1].trim();
+    const appName = resolveLaunchName(openMatch[1]);
     await deps.executor.executeBatch([{ type: "launch", app: appName }], input, deps.signal);
     return true;
   }

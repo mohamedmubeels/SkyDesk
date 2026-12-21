@@ -128,6 +128,14 @@ export function listSupportedApps(): Array<{ id: string; label: string }> {
     .map(([id, spec]) => ({ id, label: spec.label }));
 }
 
+// Resolve names before risk assessment so website shortcuts retain HTTPS approval.
+export function resolveLaunchName(name: string): string {
+  const clean = name.trim();
+  if (/^(?:google )?gemini(?: website)?[.!]?$/i.test(clean)) return "https://gemini.google.com/";
+  if (/^you\s?tube(?: website)?[.!]?$/i.test(clean)) return "https://www.youtube.com/";
+  return clean;
+}
+
 export async function launchWindowsApp(
   rawName: string,
   options: { openExternal?: (uri: string) => Promise<void> } = {},
@@ -138,7 +146,7 @@ export async function launchWindowsApp(
   if (/^https:\/\//i.test(trimmed)) {
     const safeUrl = validateExternalHttpsUrl(trimmed);
     await openExternal(safeUrl);
-    return "Opened URL in default browser";
+    return "Sent URL to the default browser. Page load not verified.";
   }
 
   const key = trimmed.toLowerCase().replace(/\s+/g, " ");

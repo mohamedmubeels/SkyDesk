@@ -696,6 +696,8 @@ export class ActionExecutor {
       case "click":
       case "double_click":
       case "right_click": {
+        // A click can navigate within the same HWND. Drop the previous page's marks.
+        windowManager.clearOverlay();
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
         const { dip, phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
@@ -727,7 +729,7 @@ export class ActionExecutor {
               text: action.target,
               ephemeral: true,
             },
-            { autoClearMs: 2200, displayBounds },
+            { autoClearMs: 650, displayBounds },
           );
         }
 

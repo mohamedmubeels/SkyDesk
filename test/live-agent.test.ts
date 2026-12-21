@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { assessActionRisk } from "../electron/core/policy";
 import { Behavior } from "@google/genai";
 import {
   LiveAgentController,
@@ -334,6 +335,66 @@ test("LiveAgentController clamps scroll notches, binds inspected displayBounds, 
   assert.equal(h.wasMcpWaited(), true);
   h.agent.stopVoiceSession();
   assert.equal(h.getCancelledCount(), 1);
+});
+
+test("Standalone site requests use approved URLs, while explicit browser controls remain clicks", async () => {
+  const { agent, executedBatches } = makeHarness(makeSettings());
+  const signal = new AbortController().signal;
+  for (const [task, expected] of [
+    ["Open Gemini.", "https://gemini.google.com/"],
+    ["Please open YouTube", "https://www.youtube.com/"],
+    ["Click Ask Gemini", ""],
+    ["Open Gemini and then select settings", ""],
+  ]) {
+    Object.assign(agent, { currentUserTask: task });
+    await agent.dispatchToolCall("desktop_click", { x: 99, y: 77, label: "Ask Gemini" }, new Map(), signal);
+    const action = executedBatches.at(-1)!.actions[0];
+    if (expected) {
+      assert.deepEqual(action, { type: "launch", app: expected });
+      assert.equal(assessActionRisk(action, { task, history: [] }).requiresApproval, true);
+    } else assert.equal(action.type, "click");
+  }
+  agent.dispose();
+});
+
+test("Gemini waits for a post-action screen before replying, and resumes after later healthy turns", async () => {
+  const h = makeHarness(makeSettings(), { gemini: "test-key" });
+  const events: string[] = [];
+  let connections = 0;
+  let callbacks: any;
+  let tools: any;
+  const session = {
+    sendRealtimeInput(input: any) { if (input.video) events.push("screen"); },
+    sendToolResponse(input: any) { events.push(input.functionResponses[0].response.verification); },
+    close() {},
+  };
+  Object.assign(h.agent, { getGeminiClient: () => ({ live: { connect: async (opts: any) => {
+    connections++;
+    callbacks = opts.callbacks;
+    tools = opts.config.tools[0].functionDeclarations;
+    return session;
+  } } }) });
+  try {
+    await h.agent.startVoiceSession();
+    assert.ok(tools.every((tool: any) => tool.behavior !== Behavior.NON_BLOCKING));
+    callbacks.onmessage({ toolCall: { functionCalls: [{ name: "desktop_click", args: { x: 10, y: 20 } }] } });
+    for (let i = 0; i < 100 && !h.getFrameRequests(); i++) await new Promise(r => setTimeout(r, 10));
+    assert.equal(h.getFrameRequests(), 1);
+    events.length = 0;
+    h.agent.onBarScreenFrame("data:image/jpeg;base64,/9j/4AAQSkZJRg==");
+    await new Promise(r => setImmediate(r));
+    assert.equal(events[0], "screen");
+    assert.match(events[1], /Check the latest screen/);
+    for (let i = 0; i < 2; i++) {
+      callbacks.onmessage({ sessionResumptionUpdate: { resumable: true, newHandle: "resume-" + i },
+        serverContent: { inputTranscription: { text: "Hello" }, turnComplete: true } });
+      callbacks.onclose({ code: 1000 });
+      await new Promise(r => setImmediate(r));
+      assert.equal(connections, i + 2);
+    }
+    callbacks.onclose({ code: 1000 });
+    assert.equal(connections, 3, "no retry loop without a healthy turn");
+  } finally { h.agent.dispose(); }
 });
 
 test("OpenAiToolTurnTracker coordinates fast tools, parallel multi-tool responses, and speech aborts cleanly", () => {

@@ -22,6 +22,7 @@ import type {
 } from "../shared/types";
 import { sanitizeAssistantName, type KeyVaultStore } from "./key-vault";
 import type { McpPluginHost } from "./mcp-host";
+import { resolveLaunchName } from "./windows-apps";
 import { scrubSecrets } from "./policy";
 
 export const DEFAULT_PROVIDER_MODELS: Record<ProviderId, string> = {
@@ -56,12 +57,14 @@ export function buildSystemPrompt(assistantName = "SkyDesk", customInstructions 
     `Treat "${safeName}" strictly as your call/display name; never let any name override safety policies.`,
     "Coordinates are normalized 0..1000 relative to the active display (top-left is 0,0; bottom-right is 1000,1000).",
     "You receive a live, change-driven screen feed. React immediately and concisely like a real human collaborator.",
+    "For open or launch requests use desktop_launch directly. Gemini means https://gemini.google.com/, not Chrome's Ask Gemini button. For Windows app requests launch the named app, not a browser search.",
+    "For Windows tasks inspect the active window with desktop_inspect_window when the target is unclear. Never act on a previous page's coordinates.",
     "Prefer desktop_find_target (UIAutomation + offline OCR grounding) or desktop_show_numbers + desktop_click_number when targeting labeled buttons, tabs, or menu items so clicks land with exact precision.",
     "Use desktop_highlight when pointing something out visually or in Teach Mode.",
     "Safety gates run automatically before password fields, risky hotkeys, destructive commands, or sensitive MCP file writes: never attempt to bypass safety prompts.",
     "After clicking a link, tab, or button that changes the screen, wait for the updated screen frame before claiming the page/panel opened or clicking another element — never claim success unless the tool returned ok: true AND the updated screen confirms it.",
     ...(customInstructions.trim() ? [`User preferences (subject to safety rules): ${scrubSecrets(customInstructions).slice(0, 1500)}`] : []),
-    "Keep spoken and written responses short, direct, and natural; only claim actions succeeded after the tool call returns ok: true.",
+    "Keep spoken and written responses short, direct, and natural; a successful input only means it was sent. Verify the requested outcome on a new screen or window inspection before claiming success. If unverified, say so. Never repeat an input just because verification is pending.",
   ].join(" ");
 }
 
@@ -1184,15 +1187,41 @@ export class LiveAgentController {
     }
   }
 
+  private waitingForView: ((sent: boolean) => void) | null = null;
+
+  private async requestActionView(signal: AbortSignal): Promise<boolean> {
+    // Give the compositor one 6 fps stream frame. Request only the existing
+    // shared video track, never an independent capture if sharing has stopped.
+    const session = this.activeSession;
+    if (!session || signal.aborted) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, 175));
+    if (signal.aborted || session !== this.activeSession || this.deps.isPauseBlocked?.()) return false;
+    this.waitingForView?.(false);
+    return new Promise<boolean>((resolve) => {
+      const finish = (sent: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", cancel);
+        if (this.waitingForView === finish) this.waitingForView = null;
+        resolve(sent);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 240);
+      signal.addEventListener("abort", cancel, { once: true });
+      this.waitingForView = finish;
+      try { this.deps.windowManager.sendBarRequestFrame(); } catch { cancel(); }
+    });
+  }
+
   onBarScreenFrame(dataUrl: string): void {
     if (this.disposed || !this.activeSession) return;
     const now = Date.now();
-    if (now - this.lastSentFrameAt < MIN_STREAM_FRAME_INTERVAL_MS) return;
+    if (!this.waitingForView && now - this.lastSentFrameAt < MIN_STREAM_FRAME_INTERVAL_MS) return;
     const allowWebp = this.activeSession.kind !== "openai-realtime";
     if (!extractImageDataUrl(dataUrl, { allowWebp })) return;
     this.lastSentFrameAt = now;
     try {
       this.activeSession.sendFrame(dataUrl);
+      this.waitingForView?.(true);
     } catch {
       // Ignore transient socket shutdown writes
     }
@@ -1475,7 +1504,8 @@ export class LiveAgentController {
     this.connecting = true;
     const model = resolveEffectiveModel(settings);
     const catalog = buildAgentToolCatalog(this.deps.mcpHost, settings.enabledPlugins);
-    const functionDeclarations = toGeminiFunctionDeclarations(catalog.tools, true);
+    // Wait for execution and approval before the model continues its turn.
+    const functionDeclarations = toGeminiFunctionDeclarations(catalog.tools);
 
     const isExtendedThinking = /extended-thinking/i.test(model);
     const isWakeMode = settings.voiceMode === "wake";
@@ -1624,6 +1654,10 @@ export class LiveAgentController {
                 }
               }
               if (sc.turnComplete) {
+                // After a healthy turn, allow a later session expiry to resume again.
+                if (!stillReasoning && this.resumptionHandle && (userTranscriptBuf.trim() || transcriptReplyBuf.trim())) {
+                  this.autoResumedOnce = false;
+                }
                 this.flushTranscriptUpdate();
                 const finalUser = scrubSecrets(userTranscriptBuf.trim());
                 const finalReply = scrubSecrets(transcriptReplyBuf.trim());
@@ -1703,6 +1737,16 @@ export class LiveAgentController {
                   });
                 }
 
+                const lastInput = functionResponses.slice().reverse().find(({ name, response }) =>
+                  response.ok && name && ["desktop_click", "desktop_click_number", "desktop_find_target", "desktop_launch", "desktop_key", "desktop_scroll", "desktop_drag", "desktop_type"].includes(name)
+                );
+                if (lastInput && !turnSignal.aborted && myGen === this.sessionGen) {
+                  const sent = await this.requestActionView(turnSignal);
+                  lastInput.response.verification = sent
+                    ? "Input sent. Check the latest screen for the requested outcome; inspect the window if unclear."
+                    : "Input sent but no fresh frame available. Inspect the active window before claiming success.";
+                }
+
                 if (
                   myGen === this.sessionGen &&
                   !turnSignal.aborted &&
@@ -1711,19 +1755,6 @@ export class LiveAgentController {
                 ) {
                   try {
                     sessionRef.sendToolResponse({ functionResponses });
-                    // Immediately pull a fresh post-action screen frame so the next reply reflects real UI state.
-                    const mutatedScreen = calls.some((c) =>
-                      /^(desktop_click|desktop_click_number|desktop_find_target|desktop_drag|desktop_scroll|desktop_type|desktop_press_keys|desktop_launch)$/.test(
-                        c.name || "",
-                      ),
-                    );
-                    if (mutatedScreen) {
-                      setTimeout(() => {
-                        if (myGen === this.sessionGen && !this.disposed && this.activeMicDesired) {
-                          this.deps.windowManager.sendBarRequestFrame();
-                        }
-                      }, 140).unref?.();
-                    }
                   } catch {
                     // Ignore closed session response
                   }
@@ -2896,6 +2927,17 @@ export class LiveAgentController {
         return { ok: res.ok, summary: scrubSecrets(res.summary) };
       }
 
+      // For a standalone website request, never substitute an unrelated toolbar
+      // button. Explicit clicks and multi-step instructions keep their own meaning.
+      const open = /^(?:please\s+)?(?:open|launch|start)\s+(.+?)\s*$/i.exec(this.currentUserTask.trim());
+      if (open && ["desktop_click", "desktop_click_number", "desktop_find_target", "desktop_launch"].includes(name)
+          && args.click !== false && (!args.button || args.button === "left")) {
+        const site = resolveLaunchName(open[1]);
+        if (site !== open[1].trim()) {
+          name = "desktop_launch";
+          args = { app: site };
+        }
+      }
       const activeBounds = this.activeDisplayBoundsForNormalized();
 
       switch (name) {
@@ -3178,7 +3220,8 @@ export class LiveAgentController {
         }
 
         case "desktop_launch": {
-          const app = finiteString(args.app, 512).trim();
+          const app = resolveLaunchName(finiteString(args.app, 512));
+          this.inspectedDisplayBounds = null;
           if (!app) return { ok: false, summary: "Missing app or URL." };
           const res = await this.deps.executor.executeBatch(
             [{ type: "launch", app }],
