@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { ActionExecutor } from "../electron/core/action-executor";
 import { KeyVaultStore } from "../electron/core/key-vault";
-import { buildSystemPrompt } from "../electron/core/live-agent";
+import { buildSystemPrompt, orderedMenuLabels } from "../electron/core/live-agent";
 import { openRouterCredit } from "../electron/core/usage";
 import { glideDuration, typingCadence } from "../electron/core/win32-driver";
 import { findControlByName } from "../electron/core/win32-uia";
@@ -112,4 +112,13 @@ test("overlay uses redesigned obsidian-pearl cursor and replaces ephemeral click
   assert.doesNotMatch(overlayCss, /\.mark-label-pointer/);
   assert.match(overlayTsx, /!item\.ephemeral/);
   assert.match(executorTs, /ephemeral:\s*true/);
+});
+
+test("menu reading follows screen order and excludes menu bars and unrelated controls", () => {
+  const item = (x: number, y: number, name: string) => ({ n: 1, x, y, name, controlType: "menuitem" });
+  const bar = [item(30, 40, "File"), item(60, 40, "Edit")];
+  const menu = [item(180, 110, "Rows"), item(180, 80, "Cells")];
+  assert.deepEqual(orderedMenuLabels(bar), []);
+  assert.deepEqual(orderedMenuLabels([...bar, ...menu, { ...item(180, 50, "Other"), controlType: "edit" }]), ["Cells", "Rows"]);
+  assert.deepEqual(orderedMenuLabels([...menu, item(340, 80, "A"), item(340, 110, "B")]), []);
 });
