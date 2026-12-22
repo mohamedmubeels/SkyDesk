@@ -314,7 +314,7 @@ test("ActionExecutor click skips double glideTo via skipGlide: true and WindowMa
     const res = await executor.executeBatch([{ type: "click", x: 500, y: 500, target: "Center" }], "Click center");
     assert.equal(res.ok, true, res.summary);
     assert.equal(glideCount, 1);
-    assert.deepEqual(clickOptions, [{ skipGlide: true }]);
+    assert.deepEqual(clickOptions, [{ skipGlide: true, origin: { x: 500, y: 500 } }]);
   } finally {
     moduleAny._load = origLoad;
     const execPath = require.resolve("../../electron/core/action-executor");

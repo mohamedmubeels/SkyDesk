@@ -438,7 +438,7 @@ export class ActionExecutor {
         if (stepMsg) finalSummary = stepMsg;
       }
 
-      this.deps.windowManager.sendOverlayEvent({ type: "cursor-hide" });
+      // Let the single overlay cursor linger briefly at the destination.
       if (!placedPersistentOverlay) {
         this.deps.windowManager.scheduleOverlayHide(900);
       }
@@ -679,6 +679,7 @@ export class ActionExecutor {
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
         const { phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
         await driver.glideTo(phys, {
+          virtual: true,
           speed: settings.actionSpeed,
           signal,
           onFrame: (pt) => {
@@ -690,7 +691,7 @@ export class ActionExecutor {
           { type: "halo", x: action.x, y: action.y, ok: true },
           { displayBounds },
         );
-        return action.label ? `Moved pointer to ${action.label}` : "Moved pointer";
+        return action.label ? `Pointed to ${action.label}` : "Moved assistant pointer";
       }
 
       case "click":
@@ -701,12 +702,14 @@ export class ActionExecutor {
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
 
         const { dip, phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
+        const origin = driver.cursorPos();
         windowManager.releaseFocusToExternalWindow(driver);
         if (windowManager.parkBarForCapture(dip)) {
           await delay(35, undefined, { signal });
         }
 
         await driver.glideTo(phys, {
+          virtual: true,
           speed: settings.actionSpeed,
           signal,
           onFrame: (pt) => {
@@ -735,7 +738,7 @@ export class ActionExecutor {
 
         const button = action.type === "right_click" ? "right" : "left";
         const count = action.type === "double_click" ? 2 : 1;
-        await driver.click(phys, button, count, signal, { skipGlide: true });
+        await driver.click(phys, button, count, signal, { skipGlide: true, origin });
 
         const active = driver.activeWindowInfo();
         this.lastClickedHwnd = active?.hwnd ?? null;

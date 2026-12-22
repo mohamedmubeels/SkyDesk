@@ -60,7 +60,7 @@ if (packaged) {
 const nativeDriver = require(path.join(appRoot, "dist-electron/core/win32-driver.js"));
 const createDriver = nativeDriver.createWin32Driver;
 let takeoverCount = 0;
-nativeDriver.createWin32Driver = () => ({
+if (!process.argv.includes("--demo")) nativeDriver.createWin32Driver = () => ({
   ...createDriver(),
   async glideTo() {
     takeoverCount++;
@@ -139,6 +139,59 @@ async function smoke() {
     }
     return;
   }
+  if (process.argv.includes("--demo")) {
+    const overlay = await page("overlay");
+    const sample = () => overlay.webContents.executeJavaScript("document.querySelector('.agent-cursor:not([hidden])')?.style.transform");
+    const positions = new Set();
+    const pending = api("sendTextCommand('demo cursor')");
+    for (let i = 0; i < 60; i++) {
+      const position = await sample();
+      if (position) positions.add(position);
+      await delay(24);
+    }
+    await pending;
+    assert.ok(positions.size > 4, "Too few rendered cursor positions: " + positions.size);
+    console.log("PASS distinct visible cursor positions", positions.size);
+    return;
+  }
+  if (process.argv.includes("--pointer")) {
+    const driver = createDriver();
+    const fixture = new BrowserWindow({title: "SkyDesk pointer test", width: 480, height: 320, frame: false, alwaysOnTop: true});
+    try {
+      await fixture.loadURL("data:text/html," + encodeURIComponent('<title>SkyDesk pointer test</title><body style="background:#e6f2ff"><button style="position:fixed;inset:0" onclick="this.textContent=\'Clicked\'">SkyDesk pointer test</button></body>'));
+      fixture.show();
+      fixture.focus();
+      const hwnd = fixture.getNativeWindowHandle().readBigUInt64LE();
+      driver.focusWindow(hwnd);
+      await until(() => driver.activeWindowInfo()?.hwnd === hwnd, "Pointer fixture needs focus", 45000);
+      await delay(500);
+      const screen = require("electron").screen;
+      const bounds = fixture.getBounds();
+      const target = screen.dipToScreenPoint({x:bounds.x+120,y:bounds.y+160});
+      let stationary = driver.cursorPos();
+      await until(async () => {
+        await delay(800);
+        const current = driver.cursorPos();
+        const ready = current.x === stationary.x && current.y === stationary.y && driver.activeWindowInfo()?.hwnd === hwnd;
+        stationary = current;
+        return ready;
+      }, "Waiting for stationary mouse in test window", 12000);
+      const origin = driver.cursorPos();
+      const frames = [];
+      await driver.glideTo(target, { virtual:true, onFrame: p => {
+        frames.push(p);
+        assert.deepEqual(driver.cursorPos(),origin);
+      }});
+      assert.ok(frames.length > 3);
+      assert.deepEqual(frames.at(-1),target);
+      assert.equal(driver.activeWindowInfo()?.hwnd, hwnd);
+      await driver.click(target, "left", 1, undefined, {skipGlide:true, origin});
+      assert.deepEqual(driver.cursorPos(),origin);
+      await until(() => fixture.webContents.executeJavaScript("document.body.innerText === 'Clicked'"), "Native click missed fixture");
+      console.log("PASS independent pointer frames",frames.length,"and native click with pointer restored");
+    } finally { fixture.destroy(); }
+    return;
+  }
   if (process.argv.includes("--paint")) {
     await api("sendTextCommand('open Microsoft Paint')");
     console.log("Paint launch", (await api("getStatus()")).reply);
@@ -188,12 +241,13 @@ async function smoke() {
     const css = selector => getComputedStyle(document.querySelector(selector));
     return document.querySelectorAll(".halo").length === 1 &&
       !document.body.innerText.includes("target 200") &&
-      css(".agent-cursor-arrow").display === "none" &&
-      css(".agent-cursor-reticle").opacity === "1" &&
+      document.querySelectorAll(".agent-cursor-arrow").length === 1 &&
+      css(".agent-cursor-arrow").display !== "none" &&
+      css(".agent-cursor-arrow").width === "39px" &&
       document.querySelector(".numbers-layer").children.length === 0;
   })()`), true);
   sendOverlay({ type: "clear" });
-  console.log("PASS one native pointer ring, one halo, no leftover labels or automatic numbers");
+  console.log("PASS one visible assistant arrow, one halo, no leftover labels or automatic numbers");
   const history = await api("getHistory()");
   assert.deepEqual(history.map(h => h.role), ["user", "assistant", "user", "assistant", "user", "assistant"]);
   await api("clearHistory()");

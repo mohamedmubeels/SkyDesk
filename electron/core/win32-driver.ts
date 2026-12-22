@@ -84,6 +84,7 @@ export interface Win32Driver {
     target: Point,
     options?: {
       from?: Point;
+      virtual?: boolean;
       durationMs?: number;
       speed?: ActionSpeed;
       signal?: AbortSignal;
@@ -96,7 +97,7 @@ export interface Win32Driver {
     button?: "left" | "right" | "middle",
     count?: number,
     signal?: AbortSignal,
-    options?: { skipGlide?: boolean },
+    options?: { skipGlide?: boolean; origin?: Point },
   ): Promise<void>;
   drag(from: Point, to: Point, signal?: AbortSignal, onFrame?: (pt: Point) => void, speed?: ActionSpeed): Promise<void>;
   scroll(dy: number, dx?: number): void;
@@ -265,10 +266,21 @@ export function createWin32Driver(): Win32Driver {
     if (reason) throw new Error(reason);
   }
 
+  let lastPointer: { point: Point; time: number } | undefined;
+
+  function restorePointer(origin: Point, target: Point): void {
+    // A user's movement, even a small one, takes precedence over restoration.
+    const actual = cursorPos();
+    if (actual.x === target.x && actual.y === target.y && !checkUserTakeover(getAsyncKeyState)) {
+      move(origin);
+    }
+  }
+
   async function glideTo(
     target: Point,
     options: {
       from?: Point;
+      virtual?: boolean;
       durationMs?: number;
       speed?: ActionSpeed;
       signal?: AbortSignal;
@@ -282,21 +294,31 @@ export function createWin32Driver(): Win32Driver {
     const rx = Math.round(target.x);
     const ry = Math.round(target.y);
     assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
-    const start = options.from ?? cursorPos();
+    const physical = cursorPos();
+    const previous = options.virtual && lastPointer && performance.now() - lastPointer.time < 900
+      ? lastPointer.point : physical;
+    const start = options.from ?? previous;
+    const sample = (pt: Point) => {
+      if (!options.virtual) return move(pt, bounds);
+      lastPointer = { point: pt, time: performance.now() };
+      return pt;
+    };
     const dist = Math.hypot(rx - start.x, ry - start.y);
     const bounds = virtualScreenBounds();
     if (dist < 2) {
-      const landed = move({ x: rx, y: ry }, bounds);
+      const landed = sample({ x: rx, y: ry });
       options.onFrame?.(landed);
       return landed;
     }
-    const duration = options.durationMs ?? glideDuration(dist, options.speed);
+    const duration = options.durationMs ?? (options.virtual && options.speed !== "fast"
+      ? Math.min(560, (230 + dist * 0.12) * (options.speed === "deliberate" ? 1.45 : 1))
+      : glideDuration(dist, options.speed));
     const steps = Math.max(3, Math.min(36, Math.round(duration / 12)));
     const started = performance.now();
     let expected = start;
 
     for (let i = 1; i <= steps; i += 1) {
-      assertNoTakeover(i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
+      assertNoTakeover(options.virtual ? physical : i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
       // Skip overdue samples when Windows timers or a busy renderer run late.
       if (duration > 0) i = Math.min(steps, Math.max(i, Math.floor((performance.now() - started) * steps / duration) + 1));
       const t = minimumJerk(i / steps);
@@ -304,7 +326,7 @@ export function createWin32Driver(): Win32Driver {
         x: Math.round(start.x + (rx - start.x) * t),
         y: Math.round(start.y + (ry - start.y) * t),
       };
-      expected = move(next, bounds);
+      expected = sample(next);
       options.onFrame?.(expected);
       if (i < steps) {
         await delay(Math.max(1, Math.round(started + i * duration / steps - performance.now())), undefined, {
@@ -366,7 +388,9 @@ export function createWin32Driver(): Win32Driver {
     move,
     glideTo,
     async click(pt, button = "left", count = 1, signal, options) {
-      const landed = options?.skipGlide ? pt : await glideTo(pt, { signal });
+      const origin = options?.origin;
+      if (origin) assertNoTakeover(origin, signal);
+      const landed = origin ? move(pt) : options?.skipGlide ? pt : await glideTo(pt, { signal });
       const downFlag =
         button === "right"
           ? MOUSEEVENTF_RIGHTDOWN
@@ -379,27 +403,35 @@ export function createWin32Driver(): Win32Driver {
           : button === "middle"
             ? MOUSEEVENTF_MIDDLEUP
             : MOUSEEVENTF_LEFTUP;
-      for (let i = 0; i < count; i += 1) {
-        assertNoTakeover(landed, signal);
-        let isDown = false;
-        try {
-          sendMouseInput(downFlag);
-          isDown = true;
-          await delay(20, undefined, { signal });
-        } finally {
-          if (isDown) sendMouseInput(upFlag);
+      try {
+        for (let i = 0; i < count; i += 1) {
+          assertNoTakeover(landed, signal);
+          let isDown = false;
+          try {
+            sendMouseInput(downFlag);
+            isDown = true;
+            await delay(20, undefined, { signal });
+          } finally {
+            if (isDown) sendMouseInput(upFlag);
+          }
+          if (i < count - 1) await delay(60, undefined, { signal });
         }
-        if (i < count - 1) await delay(60, undefined, { signal });
+      } finally {
+        if (origin) restorePointer(origin, landed);
       }
     },
     async drag(from, to, signal, onFrame, speed) {
-      const landed = await glideTo(from, { signal, onFrame, speed });
+      const origin = cursorPos();
+      await glideTo(from, { signal, onFrame, speed, virtual: true });
+      assertNoTakeover(origin, signal);
+      const landed = move(from);
       assertNoTakeover(landed, signal);
       let isDown = false;
       try {
         sendMouseInput(MOUSEEVENTF_LEFTDOWN);
         isDown = true;
         await delay(35, undefined, { signal });
+        lastPointer = undefined;
         await glideTo(to, {
           from: landed,
           durationMs: speed === "fast" ? 150 : speed === "deliberate" ? 520 : 300,
@@ -409,6 +441,7 @@ export function createWin32Driver(): Win32Driver {
         });
       } finally {
         if (isDown) sendMouseInput(MOUSEEVENTF_LEFTUP);
+        restorePointer(origin, to);
       }
     },
     scroll(dy: number, dx = 0) {

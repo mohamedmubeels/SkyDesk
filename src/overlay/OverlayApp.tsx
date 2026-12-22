@@ -4,7 +4,7 @@ import type { OverlayEvent } from "../../electron/shared/types";
 const HALO_TTL_MS = 820;
 const MARK_TTL_MS = 6500;
 const CLICK_LABEL_TTL_MS = 1800;
-const CURSOR_ACTIVE_TTL_MS = 1600;
+const CURSOR_ACTIVE_TTL_MS = 900;
 const MAX_MARKS = 24;
 
 interface ViewportSize {
@@ -568,7 +568,7 @@ export function OverlayApp() {
       </div>
 
       <div
-        className={`agent-cursor${cursor.active ? " is-active" : ""}${cursor.px !== undefined ? " is-native" : ""}`}
+        className={`agent-cursor${cursor.active ? " is-active" : ""}`}
         hidden={!cursor.visible}
         style={{ transform: `translate3d(${cursorPt.x}px, ${cursorPt.y}px, 0)` }}
       >
@@ -582,9 +582,9 @@ export function OverlayApp() {
         >
           <defs>
             <linearGradient id={cursorGradId} x1="8%" y1="4%" x2="90%" y2="96%">
-              <stop offset="0%" stopColor="#313644" />
-              <stop offset="48%" stopColor="#1b1e26" />
-              <stop offset="100%" stopColor="#0f1116" />
+              <stop offset="0%" stopColor="#18191c" />
+              <stop offset="48%" stopColor="#080809" />
+              <stop offset="100%" stopColor="#000000" />
             </linearGradient>
             <linearGradient id={`${cursorGradId}-rim`} x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#ffffff" />
