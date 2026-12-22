@@ -398,7 +398,7 @@ async function dispatchLocalCommand(
 
   if (/^(help|commands|\?)$/i.test(lower)) {
     const helpReply =
-      'Local commands: "open calculator", "open notepad", "open chrome", "open settings", "highlight center", "scroll down", "scroll up", "show numbers", "find <label>", "type <text>", "press <keys>", "clear".';
+      'Local commands: "demo cursor", "open calculator", "open notepad", "open chrome", "open settings", "highlight center", "scroll down", "scroll up", "show numbers", "find <label>", "type <text>", "press <keys>", "clear".';
     deps.onUpdateStatus({
       mode: "done",
       transcript: scrubSecrets(input),
@@ -412,7 +412,7 @@ async function dispatchLocalCommand(
   if (/^(demo|demo cursor|test cursor)$/i.test(lower)) {
     await deps.executor.executeBatch(
       [
-        { type: "move", x: 300, y: 350, label: "Step 1" },
+        { type: "move", x: 300, y: 350, label: "SkyDesk" },
         { type: "wait", ms: 160 },
         { type: "move", x: 500, y: 500, label: "Center" },
         {

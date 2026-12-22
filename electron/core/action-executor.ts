@@ -679,7 +679,7 @@ export class ActionExecutor {
         if (!driver) throw new Error("Win32 input driver is only available on Windows x64.");
         const { phys, displayBounds } = this.resolveActionCoords(action, action.x, action.y);
         await driver.glideTo(phys, {
-          virtual: true,
+          virtual: "preview",
           speed: settings.actionSpeed,
           signal,
           onFrame: (pt) => {

@@ -84,7 +84,7 @@ export interface Win32Driver {
     target: Point,
     options?: {
       from?: Point;
-      virtual?: boolean;
+      virtual?: boolean | "preview";
       durationMs?: number;
       speed?: ActionSpeed;
       signal?: AbortSignal;
@@ -280,7 +280,7 @@ export function createWin32Driver(): Win32Driver {
     target: Point,
     options: {
       from?: Point;
-      virtual?: boolean;
+      virtual?: boolean | "preview";
       durationMs?: number;
       speed?: ActionSpeed;
       signal?: AbortSignal;
@@ -293,7 +293,9 @@ export function createWin32Driver(): Win32Driver {
     }
     const rx = Math.round(target.x);
     const ry = Math.round(target.y);
-    assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
+    // Pure previews never inject input. Stop still cancels every frame.
+    if (options.virtual === "preview") options.signal?.throwIfAborted();
+    else assertNoTakeover(undefined, options.signal, options.allowedMouseButtons);
     const physical = cursorPos();
     const previous = options.virtual && lastPointer && performance.now() - lastPointer.time < 900
       ? lastPointer.point : physical;
@@ -318,7 +320,8 @@ export function createWin32Driver(): Win32Driver {
     let expected = start;
 
     for (let i = 1; i <= steps; i += 1) {
-      assertNoTakeover(options.virtual ? physical : i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
+      if (options.virtual === "preview") options.signal?.throwIfAborted();
+      else assertNoTakeover(options.virtual ? physical : i > 1 ? expected : undefined, options.signal, options.allowedMouseButtons);
       // Skip overdue samples when Windows timers or a busy renderer run late.
       if (duration > 0) i = Math.min(steps, Math.max(i, Math.floor((performance.now() - started) * steps / duration) + 1));
       const t = minimumJerk(i / steps);
