@@ -2,9 +2,9 @@
 
 **SkyDesk** is a Windows x64 desktop assistant. Use the floating bar to type a command or start a voice session. It can point out controls, label the screen, run local commands, and perform actions after any required approvals.
 
-Current published release **0.1.8** — **[Download SkyDesk v0.1.8 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.8/SkyDesk-Setup-0.1.8-x64.exe)** · [All Releases](https://github.com/mohamedmubeels/SkyDesk/releases). See the [integration and verification notes](docs/PERFORMANCE_UX_AUDIT.md) for what changed and what needs a live account.
+Current published release **0.1.9** — **[Download SkyDesk v0.1.9 for Windows x64 (.exe)](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.9/SkyDesk-Setup-0.1.9-x64.exe)** · [All Releases](https://github.com/mohamedmubeels/SkyDesk/releases). See the [integration and verification notes](docs/PERFORMANCE_UX_AUDIT.md) for what changed and what needs a live account.
 
-[Windows guide](website/index.html) · [Development test report](website/SkyDesk-report.pdf)
+[Windows guide](https://mohamedmubeels.github.io/SkyDesk/) · [Development test report](website/SkyDesk-report.pdf)
 
 ## Using the bar
 
@@ -53,7 +53,7 @@ For a spreadsheet, try `Open Google Sheets in Chrome`. To capture a problem, rig
 
 ### Windows installer
 
-1. Download **[SkyDesk-Setup-0.1.8-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.8/SkyDesk-Setup-0.1.8-x64.exe)** from [v0.1.8](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.8), or build this branch to produce `release\SkyDesk-Setup-0.1.8-x64.exe`.
+1. Download **[SkyDesk-Setup-0.1.9-x64.exe](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.9/SkyDesk-Setup-0.1.9-x64.exe)** from [v0.1.9](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.9), or build this branch to produce `release\SkyDesk-Setup-0.1.9-x64.exe`.
 2. Quit any running SkyDesk instance from its tray menu. Run the installer, which installs for your Windows account automatically.
 3. On first launch, choose Gemini, OpenAI or OpenRouter and save your own API key. Select **Test Key** to check access. Gemini and OpenAI support live voice. Provider charges apply to your account.
 4. To use SkyDesk without a cloud key, choose **Offline** for local commands or **Ollama** for a local model. You can change providers later in **Settings → Models**. Try `help`, `highlight center` and `clear`.
