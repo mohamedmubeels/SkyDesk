@@ -7,7 +7,9 @@
     "test": "node --test",
     "start": "electron .",
     "check": "electron . --isolated-check",
-    "installer": "electron-builder --win nsis --x64 --publish never"
+    "installer": "electron-builder --win nsis --x64 --publish never",
+    "verify:live": "node scripts/verify-live.cjs",
+    "verify:signing": "node scripts/check-signing.cjs"
   },
   "keywords": [],
   "author": "",
@@ -15,7 +17,7 @@
   "type": "commonjs",
   "private": true,
   "devDependencies": {
-    "electron": "^39.8.10",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "playwright-core": "^1.66.1"
   },
@@ -33,10 +35,12 @@
       "main.cjs",
       "bridge.cjs",
       "agent.cjs",
+      "live.cjs",
       "control.cjs",
       "screen.cjs",
       "logic.cjs",
       "ui.js",
+      "audio-worklet.js",
       "ui.css",
       "bar.html",
       "pointer.html",
@@ -50,8 +54,7 @@
     ],
     "win": {
       "icon": "build/icon.png",
-      "target": "nsis",
-      "signAndEditExecutable": false
+      "target": "nsis"
     },
     "nsis": {
       "oneClick": true,

@@ -3,6 +3,7 @@ const form=document.querySelector('form'), note=document.querySelector('output')
 const log=[]
 let source='',reviewTimer,lastTrigger=null,conversation=false,speaking=false
 let idle,version=0,busy=false,rec,limit
+let liveActive=false,liveState=null,userTranscript='',modelTranscript='',liveSources=[],liveWarning=''
 
 function speakText(raw){
  return raw.split('\n\nSources\n')[0].replace(/[*`#]+/g,'').trim()
@@ -53,7 +54,7 @@ function compact(value){
 function resetIdle(){
  clearTimeout(idle)
  idle=setTimeout(()=>{
-  if(!$('pin').checked&&!speaking&&!busy&&!rec&&!source&&$('picker').hidden&&$('settings').hidden&&$('past').hidden&&$('review').hidden&&!$('prompt').value&&!form.matches(':hover,:focus-within'))compact(true)
+  if(!liveActive&&!$('pin').checked&&!speaking&&!busy&&!rec&&!source&&$('picker').hidden&&$('settings').hidden&&$('past').hidden&&$('review').hidden&&!$('prompt').value&&!form.matches(':hover,:focus-within'))compact(true)
  },6000)
 }
 form.onmouseleave=resetIdle
@@ -119,6 +120,8 @@ function preview(plan){
 $('monitor').onclick=()=>desk.monitor()
 $('pin').checked=localStorage.getItem('stay')==='true'
 $('pin').onchange=()=>{localStorage.setItem('stay',String($('pin').checked));resetIdle()}
+$('duplex').checked=localStorage.getItem('duplex')!=='false'
+$('duplex').onchange=()=>{localStorage.setItem('duplex',String($('duplex').checked))}
 desk.on('shortcuts',keys=>{
  $('shortcuts').textContent=(keys?.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys?.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
 })
@@ -129,7 +132,7 @@ desk.on('key-status',status=>{
  badge.classList.toggle('is-set',src!=='none')
  badge.textContent=src==='session'?'Key: Session (in memory)':src==='env'?'Key: GEMINI_API_KEY':'Key: Not set'
 })
-$('orb').onclick=()=>{if(!busy&&!rec&&!source)compact(!document.body.classList.contains('mini'))}
+$('orb').onclick=()=>{if(!liveActive&&!busy&&!rec&&!source)compact(!document.body.classList.contains('mini'))}
 $('gear').onclick=()=>panel('settings','gear')
 $('history').onclick=()=>{renderLog();panel('past','history')}
 $('clear-past').onclick=()=>{log.length=0;renderLog();$('history').focus()}
@@ -147,7 +150,127 @@ $('quit').onclick=desk.quit
 function working(v){
  busy=v
  for(const id of ['screen','history','gear'])$(id).disabled=v
- setActionRunning(v||speaking)
+ setActionRunning(v||speaking||liveActive)
+}
+function bytesToBase64(bytes){
+ let raw=''
+ for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
+ return btoa(raw)
+}
+function floatToPcm16(float32,inputRate){
+ const targetRate=16000
+ if(inputRate===targetRate){
+  const out=new Int16Array(float32.length)
+  for(let i=0;i<float32.length;i++){
+   const c=Math.max(-1,Math.min(1,float32[i]))
+   out[i]=c<0?c*32768:c*32767
+  }
+  return out
+ }
+ const ratio=inputRate/targetRate
+ const outLen=Math.max(1,Math.floor(float32.length/ratio))
+ const out=new Int16Array(outLen)
+ for(let i=0;i<outLen;i++){
+  const pos=i*ratio
+  const idx=Math.floor(pos)
+  const frac=pos-idx
+  const s=idx+1<float32.length?float32[idx]+(float32[idx+1]-float32[idx])*frac:float32[idx]
+  const c=Math.max(-1,Math.min(1,s))
+  out[i]=c<0?c*32768:c*32767
+ }
+ return out
+}
+function clearPlaybackQueue(){
+ if(!liveState)return
+ for(const s of liveState.activeSources){
+  try{s.stop()}catch{}
+ }
+ liveState.activeSources.clear()
+ liveState.nextPlayTime=0
+}
+function renderLiveOutput(){
+ const parts=[]
+ if(liveWarning)parts.push(liveWarning)
+ if(userTranscript)parts.push('You: '+userTranscript)
+ if(modelTranscript)parts.push(modelTranscript)
+ if(liveSources.length)parts.push('Sources\n'+liveSources.join('\n'))
+ const text=parts.join('\n\n')
+ note.textContent=text||'Live voice · Speak naturally · ■ stops'
+ note.hidden=false
+ note.scrollTop=note.scrollHeight
+ if(liveWarning)note.setAttribute('data-state','warning')
+ else note.removeAttribute('data-state')
+}
+function commitLiveTurn(){
+ const q=userTranscript.trim()
+ const aParts=[]
+ if(modelTranscript.trim())aParts.push(modelTranscript.trim())
+ if(liveSources.length)aParts.push('Sources\n'+liveSources.join('\n'))
+ const a=aParts.join('\n\n')
+ if(q||a){
+  log.unshift({q:q||'Live voice',a:a||'Spoken response'})
+  log.length=Math.min(20,log.length)
+ }
+ userTranscript=''
+ modelTranscript=''
+ liveSources=[]
+}
+function teardownLive(notifyMain=false){
+ const wasActive=liveActive||Boolean(liveState)
+ liveActive=false
+ clearPlaybackQueue()
+ if(liveState){
+  if(liveState.workletNode){
+   liveState.workletNode.port.onmessage=null
+   try{liveState.workletNode.disconnect()}catch{}
+  }
+  if(liveState.processorNode){
+   liveState.processorNode.onaudioprocess=null
+   try{liveState.processorNode.disconnect()}catch{}
+  }
+  if(liveState.silentGain){
+   try{liveState.silentGain.disconnect()}catch{}
+  }
+  if(liveState.stream){
+   liveState.stream.getTracks().forEach(t=>t.stop())
+  }
+  if(liveState.captureCtx){
+   try{liveState.captureCtx.close()}catch{}
+  }
+  if(liveState.playCtx){
+   try{liveState.playCtx.close()}catch{}
+  }
+  liveState=null
+ }
+ userTranscript=''
+ modelTranscript=''
+ liveSources=[]
+ liveWarning=''
+ note.removeAttribute('data-state')
+ $('voice').classList.remove('live')
+ $('voice').setAttribute('aria-pressed','false')
+ if(notifyMain&&wasActive)desk.liveStop?.()
+}
+function playLivePcm24k(base64){
+ if(!liveState?.playCtx||!base64)return
+ const bin=atob(base64)
+ const usable=bin.length-(bin.length%2)
+ if(!usable)return
+ const bytes=new Uint8Array(usable)
+ for(let i=0;i<usable;i++)bytes[i]=bin.charCodeAt(i)
+ const pcm=new Int16Array(bytes.buffer)
+ const floats=new Float32Array(pcm.length)
+ for(let i=0;i<pcm.length;i++)floats[i]=pcm[i]/32768
+ const buf=liveState.playCtx.createBuffer(1,floats.length,24000)
+ buf.getChannelData(0).set(floats)
+ const src=liveState.playCtx.createBufferSource()
+ src.buffer=buf
+ src.connect(liveState.playCtx.destination)
+ const startAt=Math.max(liveState.playCtx.currentTime,liveState.nextPlayTime)
+ liveState.nextPlayTime=startAt+buf.duration
+ liveState.activeSources.add(src)
+ src.onended=()=>liveState?.activeSources.delete(src)
+ src.start(startAt)
 }
 function release(closeCtx=true){
  clearTimeout(limit)
@@ -168,6 +291,7 @@ function cancel(){
  clearTimeout(reviewTimer)
  $('review').hidden=$('picker').hidden=true
  syncPanelsAria()
+ teardownLive(true)
  release(true)
  working(false)
  speechSynthesis.cancel()
@@ -175,6 +299,34 @@ function cancel(){
 }
 desk.on('stop',cancel)
 desk.on('expand',()=>{compact(false);$('prompt').focus()})
+desk.on('live-event',ev=>{
+ if(!liveActive||!ev)return
+ if(ev.type==='audio'){playLivePcm24k(ev.data);return}
+ if(ev.type==='interrupted'){clearPlaybackQueue();return}
+ if(ev.type==='input-transcript'){if(ev.text){userTranscript+=ev.text;renderLiveOutput()}return}
+ if(ev.type==='output-transcript'){if(ev.text){modelTranscript+=ev.text;renderLiveOutput()}return}
+ if(ev.type==='status'){if(ev.text){modelTranscript=modelTranscript?modelTranscript+'\n'+ev.text:ev.text;renderLiveOutput()}return}
+ if(ev.type==='sources'){
+  if(Array.isArray(ev.urls)&&ev.urls.length){
+   liveSources=[...new Set([...liveSources,...ev.urls])].slice(0,5)
+   renderLiveOutput()
+  }
+  return
+ }
+ if(ev.type==='turn-complete'){commitLiveTurn();return}
+ if(ev.type==='go-away'){
+  liveWarning='Live session ending soon'+(ev.timeLeft?' ('+ev.timeLeft+')':'')+' — tap mic to reconnect.'
+  renderLiveOutput()
+  return
+ }
+ if(ev.type==='error'||ev.type==='closed'){
+  commitLiveTurn()
+  const msg=ev.message||(ev.type==='error'?'Live voice connection failed.':'Live voice ended.')
+  teardownLive(false)
+  working(false)
+  message(msg)
+ }
+})
 document.onkeydown=e=>{
  if(e.key!=='Escape')return
  const hadOpen=!$('settings').hidden||!$('past').hidden||!$('picker').hidden||!$('review').hidden
@@ -219,8 +371,19 @@ async function send(text,audio){
 }
 form.onsubmit=e=>{
  e.preventDefault()
- if(busy||rec||(speaking&&!$('prompt').value.trim()))return desk.stop()
  const text=$('prompt').value.trim()
+ if(liveActive){
+  if(text){
+   $('prompt').value=''
+   userTranscript=userTranscript?userTranscript+' '+text:text
+   renderLiveOutput()
+   desk.liveText?.(text)
+  }else{
+   desk.stop()
+  }
+  return
+ }
+ if(busy||rec||(speaking&&!text))return desk.stop()
  if(text){$('prompt').value='';send(text)}
 }
 function downmixMono(audio){
@@ -254,15 +417,90 @@ async function finish(){
    buf.setInt16(44+i*2,clamped<0?clamped*32768:clamped*32767,true)
   }
   const bytes=new Uint8Array(buf.buffer)
-  let raw=''
-  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
-  if(id===version)send('',btoa(raw))
+  if(id===version)send('',bytesToBase64(bytes))
  }catch{if(id===version){working(false);message('No audio captured. Try a longer recording.')}}
  finally{try{ctx.close()}catch{}}
 }
 $('voice').onclick=async()=>{
+ if(liveActive){cancel();return}
  if(rec){if(rec.media.state==='recording')rec.media.stop();return}
  if(busy)return
+ const useDuplex=!source&&Boolean($('duplex')?.checked)&&typeof desk.liveStart==='function'
+ if(useDuplex){
+  const id=++version
+  speaking=false
+  speechSynthesis.cancel()
+  working(true)
+  $('settings').hidden=$('past').hidden=$('picker').hidden=true
+  syncPanelsAria()
+  message('Connecting live voice…')
+  let stream,captureCtx,playCtx
+  try{
+   playCtx=new AudioContext({sampleRate:24000})
+   await playCtx.resume().catch(()=>{})
+   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
+   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
+   const res=await desk.liveStart({search:$('web').checked})
+   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return}
+   if(!res?.ok){
+    stream.getTracks().forEach(t=>t.stop())
+    try{playCtx.close()}catch{}
+    working(false)
+    message(res?.error||'Could not start live voice.')
+    return
+   }
+   captureCtx=new AudioContext({sampleRate:16000})
+   await captureCtx.resume().catch(()=>{})
+   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{captureCtx.close()}catch{};try{playCtx.close()}catch{};desk.liveStop?.();return}
+   const srcNode=captureCtx.createMediaStreamSource(stream)
+   const silentGain=captureCtx.createGain()
+   silentGain.gain.value=0
+   silentGain.connect(captureCtx.destination)
+   liveState={captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
+   liveActive=true
+   userTranscript=''
+   modelTranscript=''
+   liveSources=[]
+   liveWarning=''
+   const canWorklet=Boolean(captureCtx.audioWorklet)&&(window.location.protocol!=='file:'||navigator.userAgent.includes('Electron'))
+   if(canWorklet){
+    await captureCtx.audioWorklet.addModule('audio-worklet.js')
+    if(id!==version||!liveActive){teardownLive(true);working(false);return}
+    const workletNode=new AudioWorkletNode(captureCtx,'pcm-capture-processor')
+    workletNode.port.onmessage=e=>{
+     if(!liveActive||!(e.data instanceof ArrayBuffer))return
+     desk.liveAudio?.(bytesToBase64(new Uint8Array(e.data)))
+    }
+    srcNode.connect(workletNode)
+    workletNode.connect(silentGain)
+    liveState.workletNode=workletNode
+   }else{
+    const processorNode=captureCtx.createScriptProcessor(4096,1,1)
+    processorNode.onaudioprocess=e=>{
+     if(!liveActive)return
+     const pcm=floatToPcm16(e.inputBuffer.getChannelData(0),captureCtx.sampleRate)
+     desk.liveAudio?.(bytesToBase64(new Uint8Array(pcm.buffer)))
+    }
+    srcNode.connect(processorNode)
+    processorNode.connect(silentGain)
+    liveState.processorNode=processorNode
+   }
+   $('voice').classList.add('live')
+   $('voice').setAttribute('aria-pressed','true')
+   renderLiveOutput()
+  }catch(err){
+   stream?.getTracks().forEach(t=>t.stop())
+   try{captureCtx?.close()}catch{}
+   try{playCtx?.close()}catch{}
+   if(id===version){
+    teardownLive(true)
+    working(false)
+    const msg=err?.name==='NotAllowedError'?'Microphone permission denied.':err?.name==='NotFoundError'?'No microphone detected.':'Could not start live voice.'
+    message(msg)
+   }
+  }
+  return
+ }
  conversation=$('conversation').checked
  speaking=false
  const id=++version

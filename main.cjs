@@ -7,8 +7,10 @@ const fs=require('node:fs')
 const path=require('node:path')
 const {place,intent}=require('./logic.cjs')
 const {MAX_TEXT,MAX_AUDIO_BASE64}=require('./agent.cjs')
+const {MAX_LIVE_AUDIO_CHUNK_BASE64,createLiveSession,redactSecrets}=require('./live.cjs')
 
-let bar,pointer,request,desktop,timer,tempUserData
+let bar,pointer,request,desktop,timer,tempUserData,liveSession
+let liveGen=0
 let key=process.env.GEMINI_API_KEY?.trim()||''
 let keySource=key?'env':'none'
 let size=[580,104]
@@ -38,8 +40,15 @@ function show(){
  if(bar.webContents.isLoading())bar.webContents.once('did-finish-load',()=>{if(alive(bar))bar.webContents.send('expand')})
  else bar.webContents.send('expand')
 }
+function closeLiveSession(){
+ liveGen++
+ const active=liveSession
+ liveSession=null
+ active?.close()
+}
 function stop(){
  request?.abort()
+ closeLiveSession()
  desktop?.clear()
  clearTimeout(timer)
  if(alive(pointer))pointer.hide()
@@ -74,6 +83,35 @@ function findPaint(){
  if(process.env.LOCALAPPDATA)candidates.push(path.join(process.env.LOCALAPPDATA,'Microsoft','WindowsApps','mspaint.exe'))
  return candidates.find(f=>fs.existsSync(f))
 }
+async function runAllowlistedCommand(op){
+ if(op==='demo'){
+  clearTimeout(timer)
+  position()
+  if(alive(pointer)){
+   pointer.showInactive()
+   pointer.webContents.send('move')
+   timer=setTimeout(()=>{if(alive(pointer))pointer.hide()},2800)
+  }
+  return 'Watch the black pointer. Your mouse stays free.'
+ }
+ if(op==='chrome'){
+  const exe=findChrome()
+  if(!exe)return 'Chrome was not found in a standard installation folder.'
+  await launchDetached(exe)
+  return 'Started Chrome.'
+ }
+ if(op==='sheets'){
+  await shell.openExternal('https://sheets.google.com/')
+  return 'Sent the page to your default browser.'
+ }
+ if(op==='paint'){
+  const exe=findPaint()
+  if(!exe)return 'Paint was not found on this Windows installation.'
+  await launchDetached(exe)
+  return 'Started Paint.'
+ }
+ return ''
+}
 
 if(checking){
  tempUserData=fs.mkdtempSync(path.join(app.getPath('temp'),'desk-preview-'))
@@ -98,12 +136,15 @@ if(!app.requestSingleInstanceLock()){
   bar=windowFor('bar.html',{...place(screen.getPrimaryDisplay().workArea,...size)})
   pointer=windowFor('pointer.html',{focusable:false,skipTaskbar:true})
   pointer.setIgnoreMouseEvents(true)
-  bar.on('closed',()=>app.quit())
+  bar.on('closed',()=>{closeLiveSession();app.quit()})
   if(checking){
    const assert=require('node:assert/strict')
    const consoleErrors=[]
    for(const w of [bar,pointer]){
-    w.webContents.on('console-message',(_,level,msg)=>{if(level>=3)consoleErrors.push(msg)})
+    w.webContents.on('console-message',(details,...rest)=>{
+     const isError=typeof details?.level==='string'?details.level==='error':typeof rest[0]==='object'&&rest[0]!==null?rest[0].level==='error':rest[0]>=3
+     if(isError)consoleErrors.push(details?.message??rest[0]?.message??rest[1])
+    })
    }
    const guard=setTimeout(()=>{cleanupTemp();app.exit(2)},25000)
    Promise.all([bar,pointer].map(w=>new Promise(resolve=>w.webContents.once('did-finish-load',resolve))))
@@ -155,6 +196,7 @@ if(!app.requestSingleInstanceLock()){
    let lastCrash=0
    w.webContents.on('render-process-gone',()=>{
     request?.abort()
+    closeLiveSession()
     desktop.clear()
     if(Date.now()-lastCrash<10000){app.quit();return}
     lastCrash=Date.now()
@@ -200,33 +242,11 @@ if(!app.requestSingleInstanceLock()){
    clearTimeout(timer)
    if(context!==source){history=[];context=source}
    const op=intent(text)
-   if(op==='demo'){
-    clearTimeout(timer)
-    position()
-    if(alive(pointer)){
-     pointer.showInactive()
-     pointer.webContents.send('move')
-     timer=setTimeout(()=>{if(alive(pointer))pointer.hide()},2800)
-    }
-    return 'Watch the black pointer. Your mouse stays free.'
+   if(op!=='ask'){
+    try{return await runAllowlistedCommand(op)}
+    catch{return 'Could not complete the request. Try again.'}
    }
    try{
-    if(op==='chrome'){
-     const exe=findChrome()
-     if(!exe)return 'Chrome was not found in a standard installation folder.'
-     await launchDetached(exe)
-     return 'Started Chrome.'
-    }
-    if(op==='sheets'){
-     await shell.openExternal('https://sheets.google.com/')
-     return 'Sent the page to your default browser.'
-    }
-    if(op==='paint'){
-     const exe=findPaint()
-     if(!exe)return 'Paint was not found on this Windows installation.'
-     await launchDetached(exe)
-     return 'Started Paint.'
-    }
     if(!key)return 'Open Settings and enter a Gemini key for this session.'
     if(!audio&&!text.trim())return 'Type a question or record voice input first.'
     request?.abort()
@@ -249,6 +269,112 @@ if(!app.requestSingleInstanceLock()){
     if(error?.message&&/^Gemini returned [0-9]+$/.test(error.message))return error.message+'. Check key, model and quota.'
     return source?'Screen request stopped. Reselect a visible window and retry.':'Could not complete the request. Try again.'
    }
+  })
+  ipcMain.handle('live-start',async(e,opts)=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return {ok:false,error:'Window unavailable.'}
+   const gen=++liveGen
+   request?.abort()
+   desktop?.clear()
+   clearTimeout(timer)
+   if(alive(pointer))pointer.hide()
+   if(liveSession){
+    const prev=liveSession
+    liveSession=null
+    prev.close()
+   }
+   if(opts?.source)return {ok:false,error:'Window sharing uses turn-based voice for reviewed actions.'}
+   if(!key)return {ok:false,error:'Open Settings and enter a Gemini key for this session.'}
+   const useSearch=opts?.search===true
+   const systemInstruction='Respond concisely in English. You have no screen access in live voice chat; if asked to inspect or act on a window, suggest selecting a window in SkyDesk. Never claim to have operated a computer unless a tool succeeds. Only call run_desktop_command when the user explicitly asks to demo cursor, open Chrome, open Paint, or open Google Sheets.'+(useSearch?' Use Google Search for current or web questions.':'')
+   const tools=[
+    {
+     functionDeclarations:[
+      {
+       name:'run_desktop_command',
+       description:'Execute an allowlisted desktop command ONLY when explicitly requested: demo cursor, open Chrome, open Paint, or open Google Sheets.',
+       parameters:{
+        type:'OBJECT',
+        properties:{
+         command:{
+          type:'STRING',
+          description:'Command phrase: "demo cursor", "open Chrome", "open Paint", or "open Google Sheets".'
+         }
+        },
+        required:['command']
+       }
+      }
+     ]
+    }
+   ]
+   if(useSearch)tools.push({googleSearch:{}})
+   const session=createLiveSession({
+    key,
+    systemInstruction,
+    tools,
+    onEvent:ev=>{
+     if(gen!==liveGen||!alive(bar))return
+     if(ev.type==='tool-call'){
+      Promise.all((ev.functionCalls||[]).map(async fc=>{
+       if(fc?.name!=='run_desktop_command'){
+        return {id:fc?.id,name:fc?.name||'unknown',response:{result:'Unsupported tool.'}}
+       }
+       const cmd=typeof fc.args?.command==='string'?fc.args.command:''
+       const op=intent(cmd)
+       let result
+       if(op==='ask'){
+        result='Command not allowlisted. Only demo cursor, open Chrome, open Paint, or open Google Sheets are allowed.'
+       }else{
+        try{result=await runAllowlistedCommand(op)}
+        catch{result='Could not complete the desktop command.'}
+       }
+       if(gen===liveGen&&alive(bar)){
+        bar.webContents.send('live-event',{type:'status',text:result})
+       }
+       return {id:fc.id,name:fc.name,response:{result}}
+      })).then(responses=>{
+       if(gen===liveGen&&session.isReady())session.sendToolResponse(responses)
+      }).catch(()=>{})
+      return
+     }
+     if(ev.type==='error'||ev.type==='closed'){
+      if(liveSession===session)liveSession=null
+     }
+     bar.webContents.send('live-event',ev)
+    }
+   })
+   liveSession=session
+   try{
+    await session.start()
+   }catch(err){
+    if(liveSession===session)liveSession=null
+    session.close()
+    if(gen!==liveGen)return {ok:false,error:'Stopped.'}
+    return {ok:false,error:redactSecrets(err?.message||'Could not start live voice.')}
+   }
+   if(gen!==liveGen||!alive(bar)){
+    session.close()
+    if(liveSession===session)liveSession=null
+    return {ok:false,error:'Stopped.'}
+   }
+   return {ok:true}
+  })
+  ipcMain.on('live-audio',(e,b64)=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   if(typeof b64!=='string'||!b64.length||b64.length>MAX_LIVE_AUDIO_CHUNK_BASE64)return
+   if(liveSession?.isReady())liveSession.sendAudio(b64)
+  })
+  ipcMain.on('live-audio-end',e=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   if(liveSession?.isReady())liveSession.sendAudioEnd()
+  })
+  ipcMain.on('live-text',(e,text)=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   if(typeof text!=='string'||!text.trim()||text.length>MAX_TEXT)return
+   if(liveSession?.isReady())liveSession.sendText(text)
+  })
+  ipcMain.on('live-stop',e=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   closeLiveSession()
   })
  })
 }

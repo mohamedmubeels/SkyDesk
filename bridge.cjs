@@ -1,5 +1,5 @@
 const {contextBridge,ipcRenderer:ipc}=require('electron')
-const events=new Set(['expand','stop','move','shortcuts','key-status'])
+const events=new Set(['expand','stop','move','shortcuts','key-status','live-event'])
 contextBridge.exposeInMainWorld('desk',{
  monitor:()=>ipc.send('monitor'),
  windows:()=>ipc.invoke('windows'),
@@ -9,6 +9,11 @@ contextBridge.exposeInMainWorld('desk',{
  stop:()=>ipc.send('stop'),
  key:k=>ipc.send('key',k),
  ask:data=>ipc.invoke('ask',data),
+ liveStart:opts=>ipc.invoke('live-start',opts),
+ liveAudio:base64=>ipc.send('live-audio',base64),
+ liveAudioEnd:()=>ipc.send('live-audio-end'),
+ liveText:text=>ipc.send('live-text',text),
+ liveStop:()=>ipc.send('live-stop'),
  on:(event,fn)=>{
   if(!events.has(event)||typeof fn!=='function')return ()=>{}
   const listener=(_,payload)=>fn(payload)

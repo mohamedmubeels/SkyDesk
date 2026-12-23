@@ -1,6 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const {intent,place}=require('./logic.cjs')
 const {pathToFileURL}=require('node:url')
+const http=require('node:http')
 const fs=require('node:fs')
 const path=require('node:path')
 
@@ -144,4 +145,218 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   assert.deepEqual(errors,[],'Page errors: '+errors.join('; '))
   assert.deepEqual(consoleErrors,[],'Console errors: '+consoleErrors.join('; '))
  }finally{await browser.close()}
+})
+
+function startLoopbackStaticServer(){
+ const mimeTypes={
+  '.html':'text/html; charset=utf-8',
+  '.js':'text/javascript; charset=utf-8',
+  '.css':'text/css; charset=utf-8',
+  '.svg':'image/svg+xml'
+ }
+ const allowed=new Set(['/bar.html','/ui.js','/ui.css','/audio-worklet.js','/orb.svg'])
+ const server=http.createServer((req,res)=>{
+  const reqPath=(req.url||'/').split('?')[0]
+  if(reqPath==='/favicon.ico'){res.writeHead(204);res.end();return}
+  if(!allowed.has(reqPath)){res.writeHead(404);res.end('Not found');return}
+  const filePath=path.join(__dirname,reqPath.slice(1))
+  fs.readFile(filePath,(err,data)=>{
+   if(err){res.writeHead(500);res.end('Error');return}
+   const ext=path.extname(reqPath)
+   res.writeHead(200,{'Content-Type':mimeTypes[ext]||'application/octet-stream'})
+   res.end(data)
+  })
+ })
+ return new Promise((resolve,reject)=>{
+  server.once('error',reject)
+  server.listen(0,'127.0.0.1',()=>{
+   const addr=server.address()
+   resolve({server,url:`http://127.0.0.1:${addr.port}`})
+  })
+ })
+}
+
+test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcripts, and fallback routing',async()=>{
+ const {server,url}=await startLoopbackStaticServer()
+ const browser=await require('playwright-core').chromium.launch({
+  channel:'chrome',headless:true,
+  args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']
+ })
+ try{
+  const context=await browser.newContext()
+  const page=await context.newPage(),errors=[],consoleErrors=[]
+  page.setDefaultTimeout(12000)
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text())})
+  await page.route(/^https?:/,r=>r.request().url().startsWith(url)?r.continue():r.abort())
+  await page.addInitScript(()=>{
+   window.events={}
+   window.liveAudioChunks=[]
+   window.liveTexts=[]
+   window.liveStartCalls=[]
+   window.liveAudioEnds=0
+   window.liveStopCount=0
+   window.askCalls=[]
+   window.audioPlayStarts=[]
+   window.audioPlayStops=0
+   window.workletRegistered=false
+
+   const origAddModule=AudioWorklet.prototype.addModule
+   AudioWorklet.prototype.addModule=async function(...args){
+    window.workletRegistered=true
+    return origAddModule.apply(this,args)
+   }
+   const origStart=AudioBufferSourceNode.prototype.start
+   AudioBufferSourceNode.prototype.start=function(...args){
+    window.audioPlayStarts.push({
+     sampleRate:this.buffer?.sampleRate,
+     length:this.buffer?.length
+    })
+    return origStart.apply(this,args)
+   }
+   const origStop=AudioBufferSourceNode.prototype.stop
+   AudioBufferSourceNode.prototype.stop=function(...args){
+    window.audioPlayStops++
+    return origStop.apply(this,args)
+   }
+
+   window.desk={
+    on:(k,f)=>{events[k]=f;return()=>{delete events[k]}},
+    size:()=>{},quit:()=>{},monitor:()=>{},key:()=>{},
+    windows:async()=>[{id:'window:9:0',name:'Notes'}],
+    approve:async()=>'Applied',
+    stop:()=>events.stop?.(),
+    ask:async data=>{window.askCalls.push(data);return 'Turn reply'},
+    liveStart:async opts=>{window.liveStartCalls.push(opts);return {ok:true}},
+    liveAudio:b64=>{window.liveAudioChunks.push(b64)},
+    liveAudioEnd:()=>{window.liveAudioEnds++},
+    liveText:t=>{window.liveTexts.push(t)},
+    liveStop:()=>{window.liveStopCount++}
+   }
+   speechSynthesis.speak=u=>setTimeout(()=>u.onend?.({type:'end'}),20)
+  })
+
+  await page.goto(`${url}/bar.html`)
+  await page.waitForFunction(()=>!!window.events['live-event'])
+
+  // 1. #duplex defaults to checked and persists in localStorage.duplex across reload
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#duplex'),true)
+  await page.uncheck('#duplex')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('duplex')),'false')
+  await page.reload()
+  await page.waitForFunction(()=>!!window.events['live-event'])
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#duplex'),false)
+  await page.check('#duplex')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('duplex')),'true')
+  await page.click('#gear')
+
+  // 2. Shared-window source active routes #voice through turn-based desk.ask instead of liveStart
+  await page.click('#screen')
+  await page.click('#share')
+  await page.waitForSelector('#sharing')
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
+  await page.waitForTimeout(250)
+  await page.click('#voice')
+  await page.waitForFunction(()=>window.askCalls.length===1)
+  assert.equal(await page.evaluate(()=>window.askCalls[0].source),'window:9:0')
+  assert(await page.evaluate(()=>Boolean(window.askCalls[0].audio)))
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),0)
+  await page.click('#sharing')
+  await page.waitForSelector('#sharing',{state:'hidden'})
+
+  // 3. Duplex live start -> AudioWorklet 16kHz PCM16 capture emits liveAudio chunks
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
+  assert.equal(await page.getAttribute('#voice','aria-pressed'),'true')
+  assert.equal(await page.evaluate(()=>window.workletRegistered),true)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  await page.waitForFunction(()=>window.liveAudioChunks.length>=1)
+  const firstChunk=Buffer.from(await page.evaluate(()=>window.liveAudioChunks[0]),'base64')
+  assert(firstChunk.length>0&&firstChunk.length%2===0,'Expected even-byte PCM16 chunk')
+  assert.equal(firstChunk.length,3200)
+
+  // 4. !liveActive guard prevents #orb from collapsing
+  await page.click('#orb')
+  assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
+  assert.equal(await page.evaluate(()=>document.body.classList.contains('mini')),false)
+
+  // 5. Inbound 24kHz PCM16 audio (including odd-byte-length payload) schedules playback without throwing
+  const longPcm=Buffer.alloc(48000) // 1.0s at 24kHz PCM16
+  const oddPcm=Buffer.from([1,0,2,0,99]) // 5 bytes -> 2 samples after odd-byte guard
+  await page.evaluate(({a,b})=>{
+   events['live-event']({type:'audio',data:a})
+   events['live-event']({type:'audio',data:b})
+  },{a:longPcm.toString('base64'),b:oddPcm.toString('base64')})
+  await page.waitForFunction(()=>window.audioPlayStarts.length===2)
+  assert.deepEqual(await page.evaluate(()=>window.audioPlayStarts),[
+   {sampleRate:24000,length:24000},
+   {sampleRate:24000,length:2}
+  ])
+
+  // 6. interrupted clears active playback queue
+  await page.evaluate(()=>events['live-event']({type:'interrupted'}))
+  assert.equal(await page.evaluate(()=>window.audioPlayStops),2)
+
+  // 7. go-away displays non-destructive warning without stopping active audio
+  await page.evaluate(({a})=>{
+   events['live-event']({type:'audio',data:a})
+   events['live-event']({type:'go-away',timeLeft:'20s'})
+  },{a:longPcm.toString('base64')})
+  await page.waitForFunction(()=>window.audioPlayStarts.length===3)
+  assert.equal(await page.getAttribute('output','data-state'),'warning')
+  assert.match(await page.innerText('output'),/ending soon \(20s\)/i)
+  assert.equal(await page.evaluate(()=>window.audioPlayStops),2)
+  assert(await page.locator('#voice.live').isVisible())
+
+  // 8. input-transcript, output-transcript, sources, and turn-complete update output & session log
+  await page.evaluate(()=>{
+   events['live-event']({type:'input-transcript',text:'Check weather'})
+   events['live-event']({type:'output-transcript',text:'Sunny today.'})
+   events['live-event']({type:'sources',urls:['https://example.com/weather']})
+  })
+  const outText=await page.innerText('output')
+  assert.match(outText,/You: Check weather/)
+  assert.match(outText,/Sunny today\./)
+  assert.match(outText,/https:\/\/example\.com\/weather/)
+  await page.evaluate(()=>events['live-event']({type:'turn-complete'}))
+
+  // 9. form.onsubmit sends liveText when #prompt non-empty, vs stop() when empty
+  await page.fill('#prompt','Follow up question')
+  await page.press('#prompt','Enter')
+  assert.equal(await page.inputValue('#prompt'),'')
+  assert.deepEqual(await page.evaluate(()=>window.liveTexts),['Follow up question'])
+  assert(await page.locator('#voice.live').isVisible())
+
+  await page.click('#action')
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+  assert.equal(await page.getAttribute('#voice','aria-pressed'),'false')
+  assert.equal(await page.evaluate(()=>window.liveStopCount),1)
+  assert.equal(await page.evaluate(()=>window.audioPlayStops),3)
+
+  // Session log contains committed live turn once session stops
+  await page.click('#history')
+  assert.equal(await page.locator('#past .log-item').count(),2)
+  const latestLog=page.locator('#past .log-item').first()
+  assert.match(await latestLog.locator('.log-q').innerText(),/Check weather/)
+  assert.match(await latestLog.locator('.log-a').innerText(),/Sunny today\./)
+  assert.match(await latestLog.locator('.log-a').innerText(),/https:\/\/example\.com\/weather/)
+  await page.click('#history')
+
+  // 10. Escape also tears down active live session cleanly
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+  assert.equal(await page.evaluate(()=>window.liveStopCount),2)
+
+  assert.deepEqual(errors,[],'Page errors: '+errors.join('; '))
+  assert.deepEqual(consoleErrors,[],'Console errors: '+consoleErrors.join('; '))
+  await context.close()
+ }finally{
+  await browser.close()
+  await new Promise(r=>server.close(r))
+ }
 })
