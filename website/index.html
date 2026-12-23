@@ -1,29 +1,333 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SkyDesk for Windows</title>
-<style>
-*{box-sizing:border-box}body{margin:auto;padding:0 5%;max-width:1380px;font:16px/1.5 "Segoe UI",sans-serif;color:#14151b}nav,header,.bar{display:flex;align-items:center;justify-content:space-between}nav{height:82px;border-bottom:1px solid #eee}b{font-size:22px;letter-spacing:-1px}header{padding:6vh 0;gap:20px;flex-wrap:wrap}h1{font-size:clamp(48px,6vw,94px);letter-spacing:-.066em;line-height:1;margin:0;font-weight:500}p{max-width:345px;font-size:19px;color:#444a56}
-button{background:#14151b;color:white;padding:14px 22px;border:none;border-radius:30px;font:inherit;cursor:pointer}
-main{position:relative;background:radial-gradient(ellipse at 76% 120%,#fdf4d7 14%,transparent 55%),radial-gradient(ellipse at 14% 100%,#c8bbfc,transparent 65%),linear-gradient(160deg,#6f9ce5,#cbecff);border-radius:32px;height:clamp(345px,48vh,620px);padding:56px 14px;overflow:hidden}
-.bar{max-width:485px;margin:auto;padding:10px;gap:14px;background:#ffffffea;border-radius:30px;box-shadow:0 6px 22px #182e6538}
-i{background:radial-gradient(at 75% 5%,#72f6ff,#3175ff 46%,#5635cb 86%);border-radius:12px;color:white;padding:6px 11px;font-style:normal;font-size:19px}
-span{flex:1}svg{position:absolute;width:34px;filter:drop-shadow(0 4px 5px #0004);left:74%;top:67%}
-footer{padding:24px 0;color:#525661}
-</style>
-<nav><b>SkyDesk</b>Windows · Developer preview</nav>
-<header><h1>Talk or type.<br>Stay in your flow.</h1><div><p>A floating assistant for Windows. Ask a question, open Paint or follow the black pointer.</p><button>Try the pointer ↗</button></div></header>
-<main><div class="bar"><i>➤</i><span aria-live="polite">Talk or type</span>↺　⚙　▂▅▇▅▂　●</div>
-<svg viewBox="0 0 34 40"><path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="white" stroke-width="2.4"/></svg></main>
-<footer>Interactive preview only. This page never accesses your microphone or controls your desktop.</footer>
-<script>
-const btn=document.querySelector('button'),label=document.querySelector('span'),arrow=document.querySelector('svg')
-let motion
-function reset(){motion=null;label.textContent='Talk or type';btn.textContent='Try the pointer ↗'}
-btn.onclick=()=>{
- if(motion){motion.cancel();reset();return}
- label.textContent='Demo cursor'
- btn.textContent='Stop demo'
- motion=arrow.animate([{left:'12%',top:'74%'},{left:'45%',top:'42%'},{left:'74%',top:'67%'}],{duration:matchMedia('(prefers-reduced-motion:reduce)').matches?1:1900,easing:'ease-in-out'})
- motion.onfinish=reset
-}
-document.onkeydown=e=>{if(e.key==='Escape'&&motion)btn.click()}
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>SkyDesk for Windows | Interactive Preview</title>
+  <meta name="description" content="Independent floating assistant preview for Windows with simulated voice, live captions, pointer guidance, and Stop control.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#main-content" aria-label="SkyDesk home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M5 12.2 19.2 5.8 12.8 20l-2.1-5.7L5 12.2Z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-word">SkyDesk</span>
+      </a>
+      <nav aria-label="Primary" class="primary-nav">
+        <ul class="nav-list">
+          <li><a href="#demo">Live demo</a></li>
+          <li><a href="#compare">Visual comparison</a></li>
+          <li><a href="#status">Preview status</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <section class="hero container">
+      <p class="eyebrow">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Windows · Independent developer preview</span>
+      </p>
+      <div class="hero-grid">
+        <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
+        <div class="hero-aside">
+          <p class="hero-copy">
+            A lightweight floating command bar for Windows. Try the simulated voice, live caption, pointer guidance, and instant Stop control below.
+          </p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary" id="hero-start">
+              <span>Start voice demo</span>
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                <path d="M5 15 15 5M8 5h7v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <a class="btn btn-secondary" href="#compare">Compare with Skydive</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="demo" class="container demo-section" aria-labelledby="demo-heading">
+      <div class="section-head">
+        <h2 id="demo-heading">Interactive desktop simulation</h2>
+        <p class="section-sub">
+          Everything inside this stage is simulated in the browser. It never requests your microphone, stores keys, captures your screen, or controls Windows.
+        </p>
+      </div>
+
+      <div class="stage-frame">
+        <div class="stage-canvas" id="stage-canvas">
+          <div class="stage-backdrop" aria-hidden="true"></div>
+
+          <div class="bar-dock">
+            <form class="command-bar" id="command-form" autocomplete="off">
+              <button
+                type="button"
+                class="orb-btn"
+                id="orb-toggle"
+                aria-label="Collapse command bar"
+                aria-expanded="true"
+                aria-controls="bar-controls"
+                title="Toggle compact orb"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                  <path d="M4.5 12.1 19.5 5.4l-6.7 15-2.2-6-6.1-2.3Z" fill="currentColor"/>
+                </svg>
+              </button>
+
+              <div class="bar-controls" id="bar-controls">
+                <label for="command-input" class="visually-hidden">Simulated command</label>
+                <input
+                  id="command-input"
+                  class="command-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Talk or type"
+                  aria-describedby="demo-disclaimer"
+                >
+
+                <button
+                  type="button"
+                  class="icon-btn"
+                  id="history-toggle"
+                  aria-label="Show simulated history"
+                  aria-expanded="false"
+                  aria-controls="history-panel"
+                  title="Session history"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <path d="M4.5 9.2A5.8 5.8 0 1 1 6.2 14M4.5 9.2V5.5M4.5 9.2h3.7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  class="voice-btn"
+                  id="voice-btn"
+                  aria-label="Start simulated voice"
+                  aria-pressed="false"
+                  title="Toggle simulated voice"
+                >
+                  <span class="wave" aria-hidden="true">
+                    <span class="wave-bar wave-bar-1"></span>
+                    <span class="wave-bar wave-bar-2"></span>
+                    <span class="wave-bar wave-bar-3"></span>
+                    <span class="wave-bar wave-bar-4"></span>
+                    <span class="wave-bar wave-bar-5"></span>
+                  </span>
+                  <span class="voice-label">Voice</span>
+                </button>
+
+                <button
+                  type="submit"
+                  class="action-btn"
+                  id="action-btn"
+                  aria-label="Send simulated command"
+                  title="Send"
+                >
+                  <svg class="icon-send" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <path d="M10 15.5V4.8M5.8 9 10 4.8 14.2 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <svg class="icon-stop" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <rect x="6" y="6" width="8" height="8" rx="1.8" fill="currentColor"/>
+                  </svg>
+                </button>
+              </div>
+            </form>
+
+            <div class="caption-strip" id="caption-strip" role="status" aria-live="polite" aria-atomic="true">
+              <span class="caption-badge" id="caption-badge">
+                <span class="badge-icon" aria-hidden="true" id="badge-icon">●</span>
+                <span id="badge-text">Ready</span>
+              </span>
+              <span class="caption-text" id="caption-text">Tap Voice, try a preset below, or press Enter after typing a command.</span>
+            </div>
+
+            <div class="history-panel" id="history-panel" hidden>
+              <div class="history-header">
+                <strong>Simulated session log</strong>
+                <button type="button" class="link-btn" id="history-clear">Clear</button>
+              </div>
+              <ul class="history-list" id="history-list">
+                <li class="history-empty">No simulated turns yet.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="mock-desktop" aria-label="Simulated Windows workspace preview">
+            <article class="mock-window" data-target="notes" id="target-notes">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Notes</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Release checklist</p>
+                <ul class="mock-checks">
+                  <li><span class="check-box" aria-hidden="true">✓</span>Floating bar layout</li>
+                  <li><span class="check-box" aria-hidden="true">✓</span>Keyboard &amp; Escape stop</li>
+                  <li><span class="check-box mock-pending" aria-hidden="true"></span>Screen approval flow</li>
+                </ul>
+              </div>
+            </article>
+
+            <article class="mock-window" data-target="sheets" id="target-sheets">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Google Sheets</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Sample metrics</p>
+                <div class="mini-grid" aria-hidden="true">
+                  <span class="mini-head">Item</span><span class="mini-head">State</span>
+                  <span>Bar</span><span>Ready</span>
+                  <span>Pointer</span><span>Demo</span>
+                  <span>Capture</span><span>WIP</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="mock-window" data-target="paint" id="target-paint">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Paint</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Annotation canvas</p>
+                <div class="mock-canvas-box" aria-hidden="true">
+                  <span class="mock-shape mock-shape-circle"></span>
+                  <span class="mock-shape mock-shape-rect"></span>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="pointer-layer" aria-hidden="true">
+            <svg class="sim-pointer" id="sim-pointer" viewBox="0 0 34 40">
+              <path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="stage-toolbar" role="group" aria-label="Simulation controls">
+          <div class="preset-group">
+            <button type="button" class="chip" data-scenario="voice">Voice + pointer tour</button>
+            <button type="button" class="chip" data-scenario="paint">Open Paint</button>
+            <button type="button" class="chip" data-scenario="sheets">Open Sheets</button>
+            <button type="button" class="chip" data-scenario="cursor">Demo cursor</button>
+          </div>
+          <button type="button" class="stop-control" id="stop-control" aria-label="Stop simulation">
+            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+              <rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor"/>
+            </svg>
+            <span>Stop</span>
+          </button>
+        </div>
+
+        <p class="stage-disclaimer" id="demo-disclaimer">
+          Simulated web preview only — press <kbd>Esc</kbd> or click <strong>Stop</strong> at any time to halt voice, captions, and pointer motion.
+        </p>
+      </div>
+    </section>
+
+    <section id="compare" class="container compare-section" aria-labelledby="compare-heading">
+      <div class="section-head">
+        <h2 id="compare-heading">Skydive vs. SkyDesk visual audit</h2>
+        <p class="section-sub">
+          Observed side-by-side against the public <a href="https://openai.com/index/meet-skydive/" rel="noopener noreferrer">Meet Skydive</a> announcement (inspected December 23, 2026) and the current Windows preview shell in <code>bar.html</code>.
+        </p>
+      </div>
+
+      <p class="table-lead" id="table-lead">Side-by-side design and capability comparison <span class="scroll-hint">(scroll horizontally on narrow screens)</span></p>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="table-lead">
+        <table class="compare-table">
+          <caption class="visually-hidden">Side-by-side design and capability comparison</caption>
+          <thead>
+            <tr>
+              <th scope="col">Surface</th>
+              <th scope="col">Public Skydive reference</th>
+              <th scope="col">SkyDesk Windows app</th>
+              <th scope="col">This web preview</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Command bar look</th>
+              <td>Minimal frosted-white pill (<em>Control computer</em>) with soft ambient shadow and line-art mic.</td>
+              <td>Bright frosted pill (<code>#fff</code> to <code>#f1f5fc</code>), left blue/violet rounded-square orb, dark <code>↑</code> button.</td>
+              <td>Matches Windows pill layout with crisp vector SVGs, dark-mode tokens, and Forced Colors borders.</td>
+            </tr>
+            <tr>
+              <th scope="row">Voice &amp; waveform</th>
+              <td>Dynamic 4-bar waveform next to a solid black circular Stop button; real-time streaming audio.</td>
+              <td>Unicode block pill (<code>▂▅▇▅▂</code>); tap-to-record WAV uploaded on second tap or 20s limit.</td>
+              <td>Animated 5-bar vector waveform pill (compositor <code>scaleY</code>) gated by reduced-motion preference.</td>
+            </tr>
+            <tr>
+              <th scope="row">Captions &amp; Stop</th>
+              <td>Compact active state plus instant Stop / human takeover on mouse or keyboard input.</td>
+              <td>High-contrast dark output panel (<code>#101116</code>); <code>Esc</code> cancels requests, though TTS outlives <code>■</code>.</td>
+              <td>Dedicated live-region caption strip with status icon + text, <code>Stop</code> button, and <code>Esc</code> cancel.</td>
+            </tr>
+            <tr>
+              <th scope="row">Pointer &amp; overlays</th>
+              <td>Black white-outlined arrow clicking real app windows with annotations and highlights.</td>
+              <td>Click-through overlay plays one hardcoded 3-point arrow path (<code>demo cursor</code>).</td>
+              <td>Smooth <code>transform</code> pointer glides across mock Notes, Sheets, and Paint cards with highlight rings.</td>
+            </tr>
+            <tr>
+              <th scope="row">Desktop scope</th>
+              <td>Live video screen stream, computer control, and macOS/Windows app integration.</td>
+              <td>Launches Chrome, Paint, or Sheets only; screen-capture and control modules in progress on <code>codex/windows</code>.</td>
+              <td>Simulated HTML preview only — no microphone, API key, screen capture, or desktop actions.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="status" class="container status-section" aria-labelledby="status-heading">
+      <div class="section-head">
+        <h2 id="status-heading">Shared workspace split</h2>
+        <p class="section-sub">
+          To keep edits clean and avoid overwrites, work is split into two branches from local checkpoint <code>8412e08</code>.
+        </p>
+      </div>
+
+      <div class="card-grid">
+        <article class="info-card">
+          <p class="card-kicker">Website &amp; audit · this branch</p>
+          <h3>Responsive preview &amp; visual review</h3>
+          <p>Owns <code>website/</code> and <code>docs/visual-audit.md</code> on <code>antigravity/website</code>. Verified across narrow and wide viewports, keyboard navigation, and reduced motion.</p>
+        </article>
+        <article class="info-card">
+          <p class="card-kicker">Desktop · codex/windows</p>
+          <h3>Electron shell, capture &amp; controls</h3>
+          <p>Codex owns Windows, Electron, voice capture, screen capture, input controls, installer, and integration. Local tests cover simulated mic, approval/cancel, and drag release.</p>
+        </article>
+        <article class="info-card">
+          <p class="card-kicker">Not yet verified live</p>
+          <h3>Honest preview boundaries</h3>
+          <p>Live Gemini responses, real desktop input, multi-monitor capture, streaming duplex voice, and release packaging remain pending user-side verification and merge review.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>SkyDesk is an independent preview inspired by desktop voice-assistant workflows. This page never accesses your microphone, stores API keys, or controls your computer.</p>
+    <p class="footer-meta">Reference inspected: <a href="https://openai.com/index/meet-skydive/" rel="noopener noreferrer">Meet Skydive (openai.com)</a> · No live telemetry or external assets loaded.</p>
+  </footer>
+
+  <script src="demo.js" defer></script>
+</body>
+</html>
