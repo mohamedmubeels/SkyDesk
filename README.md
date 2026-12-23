@@ -114,6 +114,125 @@ flowchart LR
 
 ---
 
+## ⚙️ Technical Deep-Dive: How It Works Under the Hood
+
+### 1. Process Isolation & IPC Contract (`bridge.cjs` ↔ `main.cjs`)
+
+SkyDesk runs **three isolated contexts** under Electron `45.8.2` (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, blocked popups/navigation/redirects, audio-only `media` permission check restricted to `bar.html`):
+
+- **Main process (`main.cjs`):** Holds the Gemini API key in RAM, owns the global shortcuts, single-instance lock, detached app launchers, `desktopCapturer`, `koffi` Win32 calls, and the Gemini Live WebSocket.
+- **Bar renderer (`bar.html`, `ui.js`, `ui.css`):** Renders the translucent pill (`580 px` expanded, `92×92 px` compact orb), microphone capture (`AudioWorklet` / `MediaRecorder`), 24 kHz playback queue, session log, and Settings. Never sees the raw API key.
+- **Pointer overlay (`pointer.html`, `pointer.js`, `pointer.css`):** `focusable: false`, `skipTaskbar: true`, `setIgnoreMouseEvents(true)`, `alwaysOnTop('screen-saver')` click-through window rendering GPU-composited `transform: translate3d(...)` arrow glides with `(3, 3)` hotspot alignment and dashed drag-preview lines.
+
+| IPC Channel | Direction | Pattern | Purpose & Validation |
+| :--- | :---: | :---: | :--- |
+| `ask` | Renderer → Main | `invoke` | Routes text/WAV/window-inspection requests; validates object payload, `MAX_TEXT` (`4,000`), `MAX_AUDIO_BASE64` (`2,500,000`), and `e.sender === bar.webContents` |
+| `windows` / `approve` | Renderer → Main | `invoke` | Enumerates non-SkyDesk windows (`desktopCapturer`) / executes the single expiring reviewed action |
+| `live-start` / `live-stop` | Renderer → Main | `invoke` / `send` | Starts or tears down a `gemini-3.8-live` WebSocket session with generation counter (`liveGen`) to drop stale frames |
+| `live-audio` / `live-audio-end` / `live-text` | Renderer → Main | `send` | Streams base64 16 kHz PCM16 chunks (`<= 262,144` chars), signals `audioStreamEnd`, or sends mid-session text steering |
+| `size` / `monitor` / `key` / `stop` / `quit` | Renderer → Main | `send` | Resizes bar within work area, cycles displays, updates in-memory key (`keySource`: `env` / `session` / `none`), aborts all active work, or exits |
+| `expand` / `stop` / `move` / `shortcuts` / `key-status` / `live-event` | Main → Renderer | `on` (with unsubscribe) | Pushes lifecycle events, shortcut availability, key-source badge state, pointer coordinates, and Live transcripts/audio |
+
+Crash recovery listens on `render-process-gone` for both windows (reloads once per 10s window, resets bar size, aborts requests, and clears pending previews; quits if crash-looping within 10s). Global shortcuts unregister on `will-quit`.
+
+---
+
+### 2. Continuous Duplex Voice Sequence (`live.cjs` + `audio-worklet.js`)
+
+```mermaid
+sequenceDiagram
+    participant Mic as Microphone (AudioWorklet)
+    participant UI as bar.html / ui.js
+    participant Main as main.cjs + live.cjs
+    participant API as Gemini Live (gemini-3.8-live)
+
+    UI->>Main: invoke('live-start', { search })
+    Main->>API: WebSocket connect (BidiGenerateContent)
+    API-->>Main: open
+    Main->>API: { setup: { model, AUDIO, transcription, tools } }
+    Note over Main,API: Outbound audio/text blocked until setupComplete (15s timeout)
+    API-->>Main: { setupComplete }
+    Main-->>UI: live-event { type: 'ready' }
+    loop Every 100 ms (1,600 samples @ 16 kHz)
+        Mic->>UI: Int16Array ArrayBuffer (linearly resampled)
+        UI->>Main: send('live-audio', base64)
+        Main->>API: { realtimeInput: { audio: pcm;rate=16000 } }
+    end
+    API-->>Main: serverContent (24 kHz PCM16, transcripts, groundingMetadata)
+    Main-->>UI: live-event (ordered via serialized msgChain)
+    Note over UI: Clears playback queue instantly on interrupted=true (barge-in)
+    API-->>Main: toolCall (run_desktop_command)
+    Main->>Main: Validate via logic.intent() allowlist only
+    Main->>API: toolResponse
+```
+
+- **Capture resampling (`audio-worklet.js`):** `PcmCaptureProcessor` runs on the audio rendering thread, linearly interpolates from the device `sampleRate` to `16,000 Hz` (carrying fractional `phase` and `prevSample` across frames), clamps to `[-1, 1]`, converts to signed 16-bit PCM (`Int16Array`), and transfers ownership of `1,600`-sample buffers (`100 ms`) via zero-copy `postMessage(out.buffer, [out.buffer])`. Outside Electron/secure contexts, `ui.js` falls back to `ScriptProcessorNode`.
+- **Ordered frame decoding (`live.cjs`):** WebSocket messages may arrive as `string`, `Buffer`, `ArrayBuffer`, typed array views, or async `Blob`. All inbound frames are queued onto a single `msgChain` promise so an async `Blob.text()` read never lets a later frame overtake an earlier one.
+- **Secret redaction & safety:** API keys stay in main-process memory and are scrubbed from all error/close strings via `redactSecrets()` (strips `key=`, `access_token=`, and `AIza[0-9A-Za-z_-]+` tokens, including underscore-prefixed variants). Outbound frames are blocked until `setupComplete`, `part.thought` chunks are skipped, only `https://` grounding URLs (max 5) are forwarded, and `toolCall` accepts only allowlisted `logic.intent()` commands.
+
+---
+
+### 3. Turn-Based & Vision Plan Schema (`agent.cjs`)
+
+When a shared window (`source`) is active, `#duplex` is unchecked, or a standalone typed prompt runs, `agent.cjs` calls `POST /v1beta/models/gemini-3.1-flash-lite:generateContent` with `AbortSignal.any([signal, AbortSignal.timeout(30000)])`:
+
+- **Thought filtering:** Concatenates only parts where `!part.thought && typeof part.text === 'string'`.
+- **Grounding separation:** When `search === true`, chat `history` is omitted, `tools: [{ google_search: {} }]` is attached, and answers without verified `https://` `groundingChunks` return `"I could not verify a current answer from the web."` instead of ungrounded text.
+- **Strict JSON plan validation (`parsePlan`):** Window-inspection requests set `responseMimeType: 'application/json'` and `temperature: 0.1`, strip optional markdown code fences, and accept **only**:
+  - `answer`: `{ action, reply }`
+  - `point` / `click`: `{ action, reply, x, y }` (integers `0..999`)
+  - `type`: `{ action, reply, x, y, text }` (`1..500` chars, rejects Unicode control/format chars `/[\p{Cc}\p{Cf}]/u`)
+  - `drag`: `{ action, reply, x, y, toX, toY }` (integers `0..999`)
+- **Coordinate mapping (`target`):** Maps normalized `0..999` values to window-relative pixels via `x = bounds.x + Math.round((bounds.width - 1) * nx / 999)` (and `y` analogously), then converts to Electron DIP coordinates via `screen.screenToDipPoint` for the click-through pointer overlay.
+
+---
+
+### 4. Opt-In Screen Capture & Guarded Win32 Control (`screen.cjs` + `control.cjs`)
+
+```mermaid
+flowchart TD
+    A["list(): desktopCapturer window sources (exclude SkyDesk titles)"] --> B["capture(): DwmGetWindowAttribute extended bounds + 1600x1000 JPEG"]
+    B --> C{"Aspect ratio drift <= 4% & bounds unchanged?"}
+    C -->|"No"| X["Reject: Select window"]
+    C -->|"Yes"| D["agent.cjs returns JSON plan"]
+    D -->|"point"| E["pointer.html glide (3.5s, visual only)"]
+    D -->|"click / type / drag"| F["20s expiring #review preview + pointer/drag overlay"]
+    F -->|"Cancel / Esc / Ctrl+Shift+Space / timeout"| Z["Clear preview & hide pointer"]
+    F -->|"Apply once"| G["Re-capture + unchanged() pixel diff"]
+    G -->|"Changed >0.8% or within 22px of target"| X2["Abort: Window changed"]
+    G -->|"Match"| H["perform(): SetForegroundWindow -> 130ms -> hit-test & modifier check"]
+    H --> I["SendInput (40-byte structs) + drag/UTF-16 type + guaranteed button-up"]
+    I --> J["Restore cursor if user didn't move mouse + post-action diff"]
+```
+
+- **Multi-monitor & DPI alignment:** `screen.cjs` reads true Win32 extended frame bounds via `dwmapi.dll!DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS=9)` and compares thumbnail aspect ratio against physical bounds (`<= 4%` tolerance) so maximized/scaled windows cannot silently shift click coordinates.
+- **Pixel-staleness guard (`unchanged`):** Before injecting input on `Apply once`, `screen.cjs` compares the preview frame and a fresh capture pixel-by-pixel (RGBA): refuses execution if any pixel within `±22 px` of `(x, y)` shifted by `>= 60` summed RGB delta, or if more than `0.8%` of the frame changed.
+- **Win32 safety invariants (`control.cjs` via `koffi`):**
+  - Verifies foreground HWND (`GetForegroundWindow`), exact bounds/PID match (`same()`), and top-level hit target (`GetAncestor(WindowFromPoint, GA_ROOT=2) === hwnd`).
+  - Checks `GetAsyncKeyState` for held mouse buttons (`1, 2, 4`) or modifiers (`Shift`, `Ctrl`, `Alt`, `Win`) before pressing or typing.
+  - Records initial `GetCursorPos` and aborts with `"User moved mouse"` before every step if the cursor shifts by even `1 px`.
+  - Uses `SendInput` with 40-byte Win64 `INPUT` structs: mouse down/up (`dwFlags = 2 / 4`), straight interpolated drags (`12–90` steps, `9 ms` interval, `~8 px/step`), and Unicode UTF-16 `KEYEVENTF_UNICODE` typing (`dwFlags = 4 / 6`, supporting scripts such as Malayalam/Tamil/emoji BMP code units).
+  - Releases the left mouse button in a nested `finally` block even on `AbortError`, and restores the original cursor position in an outer `finally` (wrapped in `try/catch` so cursor-query failures never swallow errors).
+
+---
+
+### 5. Key Constants, Limits & Packaging Config
+
+| Constant / Setting | Value | Where Defined |
+| :--- | :--- | :--- |
+| Live model / endpoint | `gemini-3.8-live` · `BidiGenerateContent` WSS | `live.cjs` |
+| Turn-based / vision model | `gemini-3.1-flash-lite` · `generateContent` HTTPS | `agent.cjs` |
+| Live capture chunk size | `16 kHz` mono PCM16, `1,600` samples (`100 ms`), cap `262,144` base64 chars | `audio-worklet.js`, `live.cjs` |
+| Live setup timeout / turn timeout | `15,000 ms` / `30,000 ms` | `live.cjs`, `agent.cjs` |
+| Turn-based limits | `MAX_TEXT = 4,000` chars, `MAX_AUDIO_BASE64 = 2,500,000` chars, `20 s` recording max | `agent.cjs`, `ui.js` |
+| History windows | `20` UI log entries · `8` chat context turns (reset on window switch) | `ui.js`, `main.cjs`, `agent.cjs` |
+| Action preview expiry / pointer durations | `20,000 ms` expiry · `480 ms` target glide · `1,700 ms` demo curve | `screen.cjs`, `ui.js`, `pointer.js` |
+| Compact idle auto-collapse | `6,000 ms` (skipped if pinned, busy, recording, sharing, or panel open) | `ui.js` |
+| NSIS packaging | `asarUnpack: koffi`, `oneClick: true`, `perMachine: false`, `x64`, `out/` | `package.json` |
+| Static site deployment | Orphan `gh-pages` branch built from `website/` + `.nojekyll` (offline CSP, `~88 KB`) | `gh-pages` |
+
+---
+
 ## ⌨️ Usage, Shortcuts & Commands
 
 ### Global & Bar Shortcuts
