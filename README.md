@@ -1,40 +1,288 @@
-# SkyDesk Rebuild · Windows developer preview
+<div align="center">
 
-Independent implementation in a new repository. No previous SkyDesk source, user settings, or keys are required.
+<img src="orb.svg" alt="SkyDesk icon" width="84" height="84" />
 
-- **Desktop runtime:** Electron `45.8.2` (`electron ^45.8.2`), `electron-builder ^26.18.0`, `koffi ^3.5.1`, Node 24 (`v24.16.0`), Windows 10/11 x64.
-- **Voice & AI:** Continuous duplex streaming voice via Gemini Live API (`gemini-3.8-live` in `live.cjs` + `audio-worklet.js`) alongside turn-based fallback (`gemini-3.1-flash-lite` in `agent.cjs`).
+# SkyDesk for Windows
 
-## Run locally
+**A lightweight, always-on-top floating voice & screen assistant for Windows 10/11 — talk or type, inspect a chosen window, preview every action, and stop instantly.**
 
-Use Node 24 and Chrome on Windows. Run `npm ci` on a clean checkout, then `npm start`.
+<p>
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.1-dev/SkyDesk-Preview-Setup-0.0.1-x64.exe">
+    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.1--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
+  </a>
+  <a href="https://mohamedmubeels.github.io/SkyDesk/">
+    <img src="https://img.shields.io/badge/Live%20Website-Interactive%20Demo-12151f?style=for-the-badge&logo=githubpages&logoColor=white" alt="Live Website" />
+  </a>
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev">
+    <img src="https://img.shields.io/badge/Release-Pre--release%20(Unsigned)-b45309?style=for-the-badge" alt="Pre-release Unsigned" />
+  </a>
+</p>
 
-- `Ctrl+Space` restores and focuses the bar (if available).
-- `Ctrl+Shift+Space` triggers emergency stop (cancels active requests, closes live voice sessions, clears pending previews, hides pointer).
-- Click the rounded blue orb (`#orb`) to toggle compact mode (disabled while live duplex voice, active requests, or window sharing are running).
-- `Escape` cancels the current request or live session, closes open panels, and restores focus to the trigger control.
-- Settings (`⚙`) contains `Keep bar expanded`, `Continuous duplex voice (Gemini Live)` (`#duplex`, enabled by default), `Send after a pause in speech` (turn-based fallback), `Listen again after each spoken answer` (turn-based fallback), `Search online for voice and text questions` (`#web`), `Next display`, session key input (press `Enter` or `Use key`), and `Quit SkyDesk`.
+<p>
+  <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
+  <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Tests-17%2F17%20Passing-15803d" alt="17/17 Passing" />
+</p>
 
-### Continuous duplex voice vs. turn-based fallback
+[One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
 
-- **Continuous duplex voice (`live.cjs` + `audio-worklet.js`, `gemini-3.8-live`):** When `#duplex` is checked and no shared window is active, clicking the waveform starts a main-process Gemini Live WebSocket session (`wss://...BidiGenerateContent` with API keys kept in main-process memory and redacted from errors). The renderer captures 16 kHz mono PCM16 via `AudioWorklet` (`audio-worklet.js`, falling back to `ScriptProcessorNode` outside Electron/HTTP contexts), streams chunks to Gemini Live, and plays back 24 kHz mono PCM16 audio with instant barge-in queue clearing on `interrupted`, live input/output transcriptions, `#web` Google Search grounding links, mid-session typed steering via `#prompt`, and the allowlisted `run_desktop_command` tool (`demo cursor`, `open Chrome`, `open Paint`, `open Google Sheets`).
-- **Turn-based fallback (`agent.cjs`, `gemini-3.1-flash-lite`):** When a window is shared (`source` active, which requires structured JSON `{ action, x, y }` plans for `#review` and `pointer.html`), when `#duplex` is unchecked, or for standalone typed questions, SkyDesk routes through `desk.ask` -> `agent.cjs` (WAV audio up to 20s with optional RMS pause-to-send + `speechSynthesis` reply, or single-window JPEG inspection + 20s expiring `Apply once` review).
+</div>
 
-Try `demo cursor`, `open Chrome`, `open Paint`, or `open Google Sheets`. Opening Sheets uses the default browser. App launches are detached allowlisted processes and do not verify that the target loaded. The pointer overlay is visual and never clicks.
+---
 
-For Gemini, enter a key in Settings (in-memory only, never written to disk) or supply `GEMINI_API_KEY` to the launching process. Session log holds up to 20 entries in memory; turn-based chat context sends the latest 8 turns (reset when switching shared windows).
+## ⚡ One-Click Download & Install
 
-## Verification & packaging
+Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.1-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
 
-1. `npm test` — Runs 17/17 automated tests (`control.test.cjs`, `live.test.cjs`, `phase.test.cjs`): 6 tests in `control.test.cjs` covering `agent.cjs` + `control.cjs`, 8 tests in `live.test.cjs` covering `live.cjs` (setup payload, `setupComplete` gating, audio/text/tool framing, multi-part filtering, mixed `Blob` + sync frame ordering, underscore-prefixed token redaction), and 3 tests in `phase.test.cjs` covering `logic.cjs`, `bar.html` (both turn-based `file://` and loopback HTTP `AudioWorklet` duplex voice, 24 kHz playback, barge-in, transcripts, fallback routing), `pointer.html` GPU `transform` animation + drag line + reduced-motion snap, and `website/index.html` across `360`, `768`, `1280`, and `1920` px with zero console/page errors.
-2. `npm run check` — Launches hidden Electron `45.8.2` windows (`--isolated-check`), verifies strict CSP with zero console errors, preload bridge, `alwaysOnTop`, capture/pixel-diff helper, native `koffi` bindings, and pointer animation, and cleans up its temporary `userData` directory on exit (`Hidden Electron check passed`).
-3. `npm run verify:live` — Runs `scripts/verify-live.cjs`: checks live Gemini (`text`, `audio`, `image`, `google_search`, `live_websocket`) in Node and spawns an isolated Electron runner to test `logic.place()` across displays plus `desktopCapturer` and guarded `control.cjs` input strictly against newly launched disposable Chrome and MS Paint windows (cleaning up only newly spawned PIDs/profiles).
-   - **Current status:** Local disposable Chrome, Paint, synthetic JPEG, and `place()` checks **PASS** (`displays=1` physical display verified plus virtual multi-monitor bounds); live Gemini API checks report **`BLOCKED/UNVERIFIED`** when `GEMINI_API_KEY` / `USER_GEMINI_API_KEY` is unset (never fabricated).
-4. `npm run installer` — Builds the Windows x64 NSIS preview installer in `out/SkyDesk Preview Setup 0.0.1.exe` and unpacked binary in `out/win-unpacked/SkyDesk Preview.exe`.
-5. `npm run verify:signing` — Runs `scripts/check-signing.cjs` to inspect `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My` (Code Signing EKU `1.3.6.1.5.5.7.3.3`), live build SHA-256 digests, and PowerShell `Get-AuthenticodeSignature`.
-   - **Current installer status:** **`UNSIGNED`** (no valid Windows Code Signing certificate configured; `Authenticode Status: NotSigned`).
-   - `out/SkyDesk Preview Setup 0.0.1.exe` (`122,122,097` bytes) SHA-256: `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8`
-   - `out/win-unpacked/SkyDesk Preview.exe` (`250,944,512` bytes) SHA-256: `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` (run `npm run verify:signing` to confirm live build hashes; see [docs/release-checklist.md](docs/release-checklist.md) for signing and publishing steps).
-6. See [HANDOFF.md](HANDOFF.md), [docs/release-checklist.md](docs/release-checklist.md), [PR_DESCRIPTION.md](PR_DESCRIPTION.md), and [docs/visual-audit.md](docs/visual-audit.md) for architecture details, release readiness, and verification limits.
+| Item | Details |
+| :--- | :--- |
+| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.1-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.1-dev/SkyDesk-Preview-Setup-0.0.1-x64.exe)** |
+| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev) |
+| **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
+| **Version / Channel** | `v0.0.1-dev` · Pre-release (`Electron 45.8.2`) |
+| **File Size** | `122,122,097` bytes (`~116.5 MiB`) |
+| **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
+| **Installer SHA-256** | `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8` |
+| **Unpacked App SHA-256** | `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` |
 
-Reference for interaction goals: [Meet Skydive](https://openai.com/index/meet-skydive/). This preview does not claim visual or performance parity.
+> [!WARNING]
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8`.
+
+**Verify the download in PowerShell:**
+
+```powershell
+Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.1-x64.exe" -Algorithm SHA256
+```
+
+**Requirements:** Windows 10 or Windows 11 (x64), microphone (optional, for voice), and your own **Google Gemini API key** (no key is bundled inside SkyDesk).
+
+---
+
+## ✨ What Is SkyDesk?
+
+SkyDesk is an independent, clean-room Windows floating assistant inspired by the interaction goals of [OpenAI’s Meet Skydive](https://openai.com/index/meet-skydive/). It runs as a minimal translucent pill at the top of your display with:
+
+- **Compact & expanded floating bar** that stays on top without cluttering your screen.
+- **Continuous duplex voice** (Gemini Live API, `gemini-3.8-live`) with 16 kHz PCM16 capture, 24 kHz playback, instant barge-in interruption, and live transcripts.
+- **Turn-based & reviewed screen fallback** (`gemini-3.1-flash-lite`) for opt-in single-window inspection and typed Q&A.
+- **Separate click-through black pointer** (`pointer.html`) that glides to targets and previews straight drag paths while leaving your physical mouse free.
+- **Reviewed desktop control** (`control.cjs` via Koffi/Win32 `SendInput`) that waits for an explicit **Apply once** confirmation within 20 seconds and aborts instantly if focus changes, pixels move, or you touch your mouse.
+- **Instant Stop everywhere** via `Ctrl+Shift+Space`, `Esc`, or the bar’s `■` button.
+
+> This is an independent developer preview (`0.0.1-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
+
+---
+
+## 📊 Features & Status
+
+| Feature | Status | Details |
+| :--- | :---: | :--- |
+| Floating always-on-top bar + compact orb | Verified locally | Transparent frameless Electron `45.8.2` bar with single-instance lock, crash recovery & monitor switching |
+| Separate click-through black pointer | Verified locally | GPU `transform: translate3d` motion, `(3, 3)` hotspot, dashed drag preview, reduced-motion snap |
+| Allowlisted app commands | Verified locally | `demo cursor`, `open Chrome`, `open Paint` (with Win11 `WindowsApps` fallback), `open Google Sheets` |
+| Continuous duplex voice (`gemini-3.8-live`) | Implemented · unit/loopback tested | `live.cjs` + `audio-worklet.js` (`ScriptProcessorNode` fallback), barge-in, grounding links, allowlisted tool calls |
+| Turn-based voice & TTS fallback (`gemini-3.1-flash-lite`) | Verified locally (mocked) | Up to 20s WAV recording, optional pause-to-send, stereo downmix, markdown-stripped `speechSynthesis` with active `■` Stop |
+| Opt-in single-window capture & review | Verified locally (disposable Chrome/Paint) | Excludes SkyDesk windows, checks geometry/pixel diff, 20s expiring `Apply once` review, drag release guarantee |
+| Grounded web search | Verified locally (mocked) | Separated `google_search` tool calls; returns only verified `https://` source links |
+| Responsive website & 12-state simulation | Live | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) — tested `360px`–`1920px`, dark/light/forced-colors, reduced motion, 0 console errors |
+| Live Gemini API responses | Pending user key | `npm run verify:live` reports `BLOCKED/UNVERIFIED` until `GEMINI_API_KEY` is provided in your environment |
+| Windows Code Signing | Pending cert | `npm run verify:signing` reports `NotSigned`; installer is unsigned until `CSC_LINK` / store cert is configured |
+
+---
+
+## 🧠 Architecture & Voice Routing
+
+```mermaid
+flowchart LR
+    U["User (Voice or Text)"] --> B["Floating Bar (bar.html + ui.js)"]
+    B -->|"Allowlisted command"| L["logic.cjs (chrome / paint / sheets / demo)"]
+    B -->|"No shared window & Duplex ON"| LV["live.cjs (Gemini Live · gemini-3.8-live)"]
+    B -->|"Shared window OR Duplex OFF"| AG["agent.cjs (gemini-3.1-flash-lite)"]
+    LV -->|"16 kHz PCM16 in / 24 kHz out"| U
+    LV -->|"run_desktop_command"| L
+    AG -->|"google_search"| W["HTTPS Sources Only"]
+    AG -->|"JSON action plan"| SC["screen.cjs (Single-Window Capture)"]
+    SC -->|"Visual point / drag preview"| P["pointer.html (Click-Through Overlay)"]
+    SC -->|"Apply once (20s expiry)"| CT["control.cjs (Koffi / Win32 SendInput)"]
+```
+
+### Dual Voice Modes
+
+- **Continuous Duplex Voice (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked) whenever no window is shared. Captures 16 kHz mono PCM16 in an `AudioWorklet` (with `ScriptProcessorNode` fallback outside Electron/HTTP contexts), streams to Gemini Live over a main-process WebSocket (keeping API keys out of the renderer), plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, displays live transcripts, supports `#web` Google Search grounding, allows mid-session typed steering from `#prompt`, and runs allowlisted commands via `run_desktop_command`.
+- **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used automatically when you share a window (`source` active, which requires structured JSON `{ action, x, y }` plans for `#review` and `pointer.html`), when `#duplex` is unchecked, or for standalone typed questions. Records WAV audio up to 20 seconds (optional RMS pause-to-send) and speaks replies via `speechSynthesis` while keeping the `■` Stop button active.
+
+---
+
+## ⌨️ Usage, Shortcuts & Commands
+
+### Global & Bar Shortcuts
+
+| Shortcut / Control | Action |
+| :--- | :--- |
+| **`Ctrl+Space`** | Restore, reposition, and focus the floating command bar (if available on your OS) |
+| **`Ctrl+Shift+Space`** | **Emergency stop** — aborts active requests, closes live voice, clears pending previews, hides pointer |
+| **`Esc`** | Cancel current request / live session, close open panels, and restore focus to the trigger button |
+| **Blue Orb (left)** | Toggle compact icon mode (disabled during active requests, live voice, or window sharing) |
+| **Waveform button** | Start / stop voice (Gemini Live duplex by default, or turn-based fallback) |
+| **`■` / `↑` button** | Send typed command, or stop an active request, recording, live session, or speech readout |
+| **Monitor icon** | Open the opt-in single-window picker (`Share a window with Gemini`) |
+| **History icon (`↺`)** | View last 20 in-memory session log items and `Clear` *(turn-based context sends latest 8 turns)* |
+| **Settings icon (`⚙`)** | Toggle bar pin, duplex voice, pause-to-send, listen-after-reply, online search, `Next display`, API key, and `Quit SkyDesk` |
+
+### Built-in Local Commands (No API Call Required)
+
+- `demo cursor` *(or `please demo the cursor`)* — Animates the separate black pointer across the screen while leaving your mouse free.
+- `open Chrome` *(or `launch Google Chrome`)* — Launches Chrome detached from a standard install path.
+- `open Paint` *(or `launch Microsoft Paint`)* — Launches MS Paint (supports both `System32\mspaint.exe` and Windows 11 `WindowsApps\mspaint.exe`).
+- `open Google Sheets` *(or `open Sheets`)* — Opens `https://sheets.google.com/` in your default browser.
+
+### Gemini API Key Setup
+
+SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](https://aistudio.google.com/) in either way:
+
+1. **In-app Settings (recommended):** Click `⚙` in the floating bar, paste your key into **Gemini API key**, and press **`Enter`** or click **Use key**. The key stays **in main-process memory only** until you quit (never written to disk).
+2. **Environment variable (current shell):**
+   ```powershell
+   $env:GEMINI_API_KEY = "<your-session-key>"
+   npm start
+   ```
+
+> Never paste real API keys into source files, Git commits, screenshots, bug reports, or the simulated website demo.
+
+---
+
+## 🔒 Privacy & Security
+
+- **Zero bundled keys or telemetry:** API keys live strictly in main-process RAM and are redacted (`key=`, `access_token=`, `AIza...`) from error/close logs.
+- **Opt-in single-window sharing:** Nothing is captured until you explicitly choose a window in the picker. SkyDesk hides its own windows from the picker and displays a persistent `Sharing · <window> ×` chip to disconnect immediately.
+- **Prompt-injection defenses:** System instructions tell Gemini to treat captured window pixels and web snippets strictly as untrusted data — never commands. No arbitrary shell tools are exposed to the model.
+- **Human-in-the-loop input safety:** Every `click`, `type`, or straight `drag` opens an **Apply once** preview expiring after 20 seconds, verifies foreground window focus, bounds, hit target, and pixel unchanged tolerance, releases the mouse button even if interrupted, and aborts immediately if you move your mouse.
+- **Hardened Electron sandbox:** `contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, strict CSP with no inline scripts/styles on both `bar.html` and `pointer.html`, blocked popups/navigation/redirects, and audio-only `media` permission requests scoped strictly to `bar.html`.
+- **Isolated web simulation:** The hosted site at [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) enforces offline CSP and never accesses your microphone, screen, desktop, or accounts.
+
+---
+
+## 📁 Project Structure
+
+| File / Directory | Purpose |
+| :--- | :--- |
+| `main.cjs` | Electron `45.8.2` main process, topmost windows, shortcuts, IPC guards, detached launchers, crash recovery |
+| `bridge.cjs` | Minimal validated `contextBridge` preload API with unsubscribe handles |
+| `live.cjs` | Main-process Gemini Live WebSocket client (`gemini-3.8-live`) with `setupComplete` gating & secret redaction |
+| `audio-worklet.js` | 16 kHz mono PCM16 microphone capture processor for continuous duplex voice |
+| `agent.cjs` | Gemini `gemini-3.1-flash-lite` client for text, WAV, single-window JPEG plans, and `google_search` grounding |
+| `screen.cjs` | Opt-in `desktopCapturer` single-window session, DIP mapping, pixel-diff check, and 20s preview manager |
+| `control.cjs` | Koffi / Win32 `SendInput` input layer with focus, geometry, hit-target, and mouse-takeover protection |
+| `logic.cjs` | Multi-monitor window placement (`place()`) and strict allowlisted command routing (`intent()`) |
+| `bar.html`, `ui.css`, `ui.js`, `orb.svg` | Floating command bar UI, inline SVG icons, 5-bar waveform, ARIA live regions, Settings, History & Review panels |
+| `pointer.html`, `pointer.css`, `pointer.js` | Click-through black pointer overlay with GPU `transform` animation, drag preview line & reduced motion |
+| `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
+| `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint & multi-monitor verification script (`npm run verify:live`) |
+| `scripts/check-signing.cjs` | Code-signing certificate, Authenticode & SHA-256 verification script (`npm run verify:signing`) |
+| `control.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, loopback `AudioWorklet`, UI, pointer & website test suite (`17/17`) |
+| `docs/visual-audit.md` | 13-dimension visual & UX audit comparing OpenAI Skydive vs. SkyDesk |
+| `docs/release-checklist.md` | Pre-release live check, code-signing, SHA-256, and website publishing checklist |
+
+---
+
+## 🛠️ Run from Source & Verify
+
+**Prerequisites:** Node 24 (`v24.16.0` tested), Google Chrome, Windows 10/11 x64.
+
+```powershell
+git clone https://github.com/mohamedmubeels/SkyDesk.git
+cd SkyDesk
+npm ci
+npm start
+```
+
+| Command | What It Checks / Builds | Latest Result |
+| :--- | :--- | :--- |
+| `npm start` | Launches the SkyDesk desktop app locally | Ready |
+| `npm test` | Runs `17` unit + Playwright checks (`control.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html`, and `website/` at `360/768/1280/1920` px | **17/17 PASS** |
+| `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
+| `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint & multi-monitor check | Disposable **4/4 PASS** · Live API **`BLOCKED/UNVERIFIED`** without key |
+| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.1.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
+| `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
+
+To run **strict live Gemini verification** in your own PowerShell shell:
+
+```powershell
+$env:GEMINI_API_KEY = "<your-session-key>"
+npm run verify:live -- --require-live
+Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue
+```
+
+To **sign and verify** an installer when a Windows Code Signing certificate is ready:
+
+```powershell
+$env:CSC_LINK = "C:\secure\skydesk-codesign.pfx"
+$env:CSC_KEY_PASSWORD = "<your-pfx-password>"
+npm run installer
+npm run verify:signing -- --require-signed
+Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+```
+
+---
+
+## ❓ Troubleshooting & FAQ
+
+<details>
+<summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
+
+Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+</details>
+
+<details>
+<summary><strong>"Show shortcut unavailable" or "Stop shortcut unavailable" in Settings</strong></summary>
+
+Another app (such as VS Code autocomplete or Windows IME switching) already registered `Ctrl+Space` or `Ctrl+Shift+Space`. Use the desktop/taskbar icon to restore the bar and click the `■` Stop button or press `Esc` inside the bar to cancel.
+</details>
+
+<details>
+<summary><strong>Gemini returns 401 / 403 / 429 or "Open Settings and enter a Gemini key"</strong></summary>
+
+Keys are session-only and never saved to disk. Re-enter a valid Gemini API key in Settings (`⚙`) or set `$env:GEMINI_API_KEY` before launching `npm start`, and verify your account has access/quota for `gemini-3.8-live` and `gemini-3.1-flash-lite`.
+</details>
+
+<details>
+<summary><strong>An action preview says "Window changed" or "Preview expired"</strong></summary>
+
+Previews expire after **20 seconds** and refuse to inject input if the target window moved, resized, lost focus, changed title, or changed pixels near the click point. Reselect the window from the monitor icon and retry.
+</details>
+
+<details>
+<summary><strong>Input stopped with "User moved mouse"</strong></summary>
+
+SkyDesk yields immediately whenever physical mouse movement or held modifier keys are detected so you always keep full control of your desktop.
+</details>
+
+---
+
+## 🌿 Branches & Archived History
+
+| Branch | Purpose |
+| :--- | :--- |
+| `main` | Current SkyDesk Rebuild (`Electron 45.8.2`, desktop app + website + verification scripts) |
+| `codex/windows` | Active development mirror matching `main` |
+| `gh-pages` | Deployed static website at [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) |
+| `archive/v0.1.9` | Full backup of the previous TypeScript/Vite `v0.1.9` codebase |
+| `archive/gh-pages-v0.1.9` | Full backup of the previous `v0.1.9` GitHub Pages site |
+
+---
+
+## 📚 Additional Documentation
+
+- [HANDOFF.md](HANDOFF.md) — Architecture summary, test status, and remaining verification limits
+- [docs/visual-audit.md](docs/visual-audit.md) — 13-dimension visual & UX comparison against OpenAI Skydive
+- [docs/release-checklist.md](docs/release-checklist.md) — Live check, code-signing, checksum & publishing checklist
+- [PR_DESCRIPTION.md](PR_DESCRIPTION.md) — Summary of Electron 45 upgrade, Gemini Live duplex voice, and verification evidence
+
+---
+
+<div align="center">
+
+<sub>Independent developer preview under SkyDesk branding · Inspired by <a href="https://openai.com/index/meet-skydive/">OpenAI Meet Skydive</a> · ISC License</sub>
+
+</div>
