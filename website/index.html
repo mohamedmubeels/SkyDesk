@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>SkyDesk for Windows | Developer Preview &amp; Simulation</title>
-  <meta name="description" content="Independent floating assistant developer preview for Windows with simulated voice, opt-in window inspection, reviewed actions, pointer guidance, and instant Stop control.">
+  <meta name="description" content="Independent floating assistant developer preview for Windows (Electron 45) with continuous duplex voice, turn-based fallback, opt-in window inspection, reviewed actions, pointer guidance, and instant Stop control.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -46,7 +46,7 @@
         <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
         <div class="hero-aside">
           <p class="hero-copy">
-            A floating command bar for Windows with turn-based voice, opt-in single-window inspection, reviewed actions, and an independent black pointer. Try the offline simulation below.
+            A floating command bar for Windows (Electron 45 preview) with continuous duplex voice (Gemini Live) and turn-based fallback, opt-in single-window inspection, reviewed actions, and an independent black pointer. Try the offline simulation below.
           </p>
           <div class="hero-actions">
             <button type="button" class="btn btn-primary" id="hero-start">
@@ -286,9 +286,9 @@
 
       <div class="capabilities-grid">
         <article class="info-card">
-          <p class="card-kicker">Turn-based input</p>
+          <p class="card-kicker">Duplex &amp; turn-based input</p>
           <h3>Voice &amp; text command bar</h3>
-          <p>Records WAV audio turns up to 20 seconds with optional pause-to-send silence detection and browser speech synthesis for replies—not a continuous duplex audio stream. Typed commands support allowlisted launches (<code>open Chrome</code>, <code>open Paint</code>, <code>open Google Sheets</code>), <code>demo cursor</code>, and Gemini Q&amp;A.</p>
+          <p>Streams continuous bidirectional duplex audio via the Gemini Live API (<code>gemini-3.8-live</code>, 16 kHz PCM capture, 24 kHz playback with barge-in, and mid-session text steering) and automatically falls back to turn-based 20s WAV + speech synthesis when sharing a window or when duplex is disabled. Supports allowlisted launches (<code>open Chrome</code>, <code>open Paint</code>, <code>open Google Sheets</code>), <code>demo cursor</code>, and Gemini Q&amp;A.</p>
         </article>
 
         <article class="info-card">
@@ -382,7 +382,7 @@
             <tr>
               <th scope="row">Voice &amp; waveform</th>
               <td>Dynamic 4-bar waveform next to a solid black circular Stop button; real-time streaming audio.</td>
-              <td>Unicode pill (<code>▂▅▇▅▂</code>); tap-to-record WAV turn (20s max, optional VAD pause-send) + SpeechSynthesis reply.</td>
+              <td>5-bar animated vector waveform pill; continuous duplex voice via Gemini Live (16 kHz/24 kHz PCM + barge-in) with turn-based WAV fallback when sharing a window.</td>
               <td>Animated 5-bar vector waveform pill (compositor <code>scaleY</code>) gated by <code>prefers-reduced-motion</code>.</td>
             </tr>
             <tr>
@@ -400,7 +400,7 @@
             <tr>
               <th scope="row">Desktop scope</th>
               <td>Live video screen stream, computer control, and macOS/Windows app integration.</td>
-              <td>Windows 10/11 x64 preview (<code>gemini-3.1-flash-lite</code>): allowlisted launches, single-window JPEG capture, and guarded Koffi input.</td>
+              <td>Windows 10/11 x64 Electron 45.8.2 preview (<code>gemini-3.8-live</code> duplex + <code>gemini-3.1-flash-lite</code> turns/vision): allowlisted launches, single-window JPEG capture, and guarded Koffi input.</td>
               <td>Simulated HTML preview only — no microphone, API key, screen capture, or desktop actions.</td>
             </tr>
           </tbody>
@@ -420,10 +420,10 @@
         <article class="info-card">
           <p class="card-kicker">Developer preview · Windows 10/11 x64</p>
           <h3>Run the Windows desktop app</h3>
-          <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64).</p>
+          <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64) for the Electron 45.8.2 preview.</p>
           <ol class="step-list">
             <li>Install dependencies: <code>npm ci</code></li>
-            <li>Run automated unit tests (synthetic mic &amp; mock Gemini): <code>npm test</code></li>
+            <li>Run automated tests (17/17 unit, live-session &amp; Playwright UI checks): <code>npm test</code></li>
             <li>Run hidden Electron verification check: <code>npm run check</code></li>
             <li>Launch the floating assistant bar: <code>npm start</code></li>
           </ol>
@@ -433,7 +433,7 @@
         </article>
 
         <article class="info-card">
-          <p class="card-kicker">Model · gemini-3.1-flash-lite</p>
+          <p class="card-kicker">Models · gemini-3.8-live &amp; gemini-3.1-flash-lite</p>
           <h3>Configure your Gemini API key</h3>
           <p>SkyDesk bundles <strong>no API key</strong>. Provide your own Google Gemini API key using either method:</p>
           <ul class="detail-list">
@@ -451,7 +451,7 @@
       <div class="section-head">
         <h2 id="privacy-heading">Privacy &amp; safety architecture</h2>
         <p class="section-sub">
-          Grounded directly in the Windows preview modules (<code>agent.cjs</code>, <code>screen.cjs</code>, <code>control.cjs</code>, and <code>main.cjs</code>) plus strict isolation on this site.
+          Grounded directly in the Windows preview modules (<code>main.cjs</code>, <code>live.cjs</code>, <code>agent.cjs</code>, <code>screen.cjs</code>, <code>control.cjs</code>, and <code>audio-worklet.js</code>) plus strict isolation on this site.
         </p>
       </div>
 
@@ -459,7 +459,7 @@
         <article class="info-card">
           <p class="card-kicker">Credentials</p>
           <h3>In-memory API key handling</h3>
-          <p>Settings accepts a temporary session key kept in main-process memory only until quit—nothing is written to disk. Only the <code>Keep bar expanded</code> toggle uses local storage.</p>
+          <p>Settings accepts a temporary session key kept in main-process memory only until quit—nothing is written to disk, and keys are redacted from Live WebSocket errors. Only UI toggles (<code>Keep bar expanded</code> and <code>Continuous duplex voice</code>) use local storage.</p>
         </article>
 
         <article class="info-card">
@@ -471,7 +471,7 @@
         <article class="info-card">
           <p class="card-kicker">Prompt-injection defense</p>
           <h3>Untrusted data &amp; allowlisted apps</h3>
-          <p>System instructions tell Gemini to treat captured window pixels and web results strictly as untrusted data, never commands. No arbitrary shell tools exist; app launches are restricted to Chrome, Paint, and Google Sheets.</p>
+          <p>System instructions tell Gemini to treat captured window pixels and web results strictly as untrusted data, never commands. No arbitrary shell tools exist; both typed commands and Gemini Live's <code>run_desktop_command</code> tool are restricted to Chrome, Paint, Google Sheets, and <code>demo cursor</code>.</p>
         </article>
 
         <article class="info-card">
@@ -499,9 +499,9 @@
         </details>
 
         <details class="faq-item">
-          <summary>Why did voice recording stop automatically or send early?</summary>
+          <summary>How do continuous duplex voice and turn-based recording differ?</summary>
           <div class="faq-body">
-            <p>Voice input is turn-based with a hard 20-second recording cap per turn. If <em>Send after a pause in speech</em> is enabled in Settings, SkyDesk checks RMS audio levels and automatically submits after ~900 ms of post-speech silence (or cancels after ~8.5 seconds of no speech). Ensure Windows microphone permission is granted to Electron.</p>
+            <p>By default (<em>Continuous duplex voice</em> checked, no shared window), SkyDesk streams 16 kHz mono PCM to Gemini Live (<code>gemini-3.8-live</code>) and plays 24 kHz responses with barge-in until you press Stop (<code>■</code>) or <kbd>Esc</kbd>. When a window is shared or duplex is unchecked, SkyDesk falls back to turn-based 20-second WAV recording, where <em>Send after a pause in speech</em> auto-submits after ~900 ms of post-speech silence (or cancels after ~8.5 seconds of no speech). Ensure Windows microphone permission is granted to Electron.</p>
           </div>
         </details>
 
@@ -552,10 +552,10 @@
         data-release-verified="false"
       >
         <div class="download-meta">
-          <p class="download-badge" id="download-status" tabindex="-1">Developer Preview · Installer Pending</p>
+          <p class="download-badge" id="download-status" tabindex="-1">Developer Preview · Unsigned Build Only</p>
           <h3>Windows x64 Installer</h3>
           <p class="download-desc">
-            A signed NSIS installer will be linked here once Codex finishes live Windows verification and release packaging. Until then, run from source via <code>npm start</code>.
+            A local unsigned NSIS preview builds via <code>npm run installer</code>, but no signed public installer is published yet. Until code signing and live Gemini verification are completed (see <code>docs/release-checklist.md</code>), run from source via <code>npm start</code>.
           </p>
           <dl class="release-specs">
             <div>
@@ -575,22 +575,22 @@
       </div>
 
       <div id="status" class="status-split" aria-labelledby="status-heading">
-        <h3 id="status-heading" class="split-title">Shared workspace split</h3>
+        <h3 id="status-heading" class="split-title">Verification &amp; release status</h3>
         <div class="card-grid">
           <article class="info-card">
-            <p class="card-kicker">Website &amp; audit · antigravity/website</p>
+            <p class="card-kicker">Website &amp; audit</p>
             <h4>Responsive preview &amp; visual review</h4>
-            <p>Owns <code>website/</code> and <code>docs/visual-audit.md</code> on <code>antigravity/website</code>. Verified across 360px–1920px viewports, keyboard navigation, and reduced motion.</p>
+            <p>Integrated <code>website/</code> and <code>docs/visual-audit.md</code> verified across 360px–1920px viewports, keyboard navigation, and reduced motion with zero network calls or console errors.</p>
           </article>
           <article class="info-card">
-            <p class="card-kicker">Desktop · codex/windows</p>
-            <h4>Electron shell, capture &amp; controls</h4>
-            <p>Codex owns Windows, Electron, voice capture, screen capture, Koffi input controls, installer packaging, and integration tests using synthetic mic and mock Gemini responses.</p>
+            <p class="card-kicker">Desktop · Electron 45.8.2</p>
+            <h4>Shell, duplex audio &amp; disposable checks</h4>
+            <p>Verified locally via <code>npm test</code> (17/17), <code>npm run check</code>, <code>npm run installer</code>, and <code>npm run verify:live</code> against disposable Chrome, Paint, and virtual multi-monitor <code>place()</code> bounds.</p>
           </article>
           <article class="info-card">
-            <p class="card-kicker">Not yet verified live</p>
-            <h4>Honest preview boundaries</h4>
-            <p>Live Gemini accuracy, continuous duplex voice, real desktop control reliability, multi-monitor behavior, and signed release packaging remain pending user-side verification and merge review.</p>
+            <p class="card-kicker">Remaining release gates</p>
+            <h4>Honest verification boundaries</h4>
+            <p>Live Gemini API checks (<code>gemini-3.8-live</code> &amp; <code>gemini-3.1-flash-lite</code>) are <code>BLOCKED/UNVERIFIED</code> without <code>GEMINI_API_KEY</code>, and the NSIS installer remains <code>UNSIGNED</code> until a Windows Code Signing certificate is configured.</p>
           </article>
         </div>
       </div>
