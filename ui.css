@@ -20,3 +20,16 @@ section button{font-size:14px;background:#e3eaf5;padding:0 14px;margin:4px}
 .mini main{width:58px}
 .mini form{padding:10px}
 @media(max-width:420px){#history{display:none}form{gap:2px}#voice{padding:0 5px}}
+
+#screen svg{vertical-align:middle}
+#sharing{font-size:13px;color:#154c9f;margin:0 12px 9px;background:#e2eeff;max-width:calc(100% - 24px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;height:30px;padding:0 12px}
+#review p,#picker p{margin:5px 0 10px}
+#review,#picker{white-space:normal}
+#detail{white-space:pre-wrap}
+#windows{width:68%;height:34px;border:1px solid #bac7db;border-radius:10px;padding:5px}
+#accept,#share{color:white;background:#131821}
+#voice.live{max-width:50px}
+body:has(#action[title="Stop"]) form{position:relative}
+body:has(#action[title="Stop"]) form:after{content:"";position:absolute;bottom:2px;left:10%;height:2px;width:30%;background:linear-gradient(90deg,transparent,#477bff,transparent);animation:progress 1.2s ease-in-out infinite alternate}
+@keyframes progress{to{transform:translateX(160%)}}
+@media(prefers-reduced-motion:reduce){*,:after{animation:none!important}}

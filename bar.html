@@ -4,6 +4,7 @@
 <form>
 <button id="orb" type="button" title="Change bar size" aria-label="Change bar size">➤</button>
 <input id="prompt" aria-label="Command" placeholder="Talk or type" maxlength="4000">
+<button id="screen" type="button" title="Choose a window" aria-label="Choose a window"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M12 18v3m-5 0h10"/></svg></button>
 <button id="history" type="button" title="Session history">↺</button>
 <button id="gear" type="button" title="Settings">⚙</button>
 <button id="voice" type="button" title="Record a question">▂▅▇▅▂</button>
@@ -12,6 +13,9 @@
 <section hidden id="settings"><strong>Settings</strong><p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
 <input id="secret" type="password" placeholder="Gemini API key" autocomplete="off" aria-label="Gemini API key">
 <button id="save">Use key</button><button id="quit">Quit SkyDesk</button></section>
+<section hidden id="picker"><strong>Share a window with Gemini</strong><p>Each request sends a snapshot of this window until you disconnect. Keep private information out of view.</p><select aria-label="Window" id="windows"></select><button id="share">Share</button></section>
+<button hidden id="sharing" title="Stop sharing"></button>
+<section hidden id="review"><strong id="proposal"></strong><p id="detail"></p><button id="reject">Cancel</button><button id="accept">Apply once</button></section>
 <section hidden id="past"></section>
 <output hidden aria-live="polite"></output>
 </main><script src="ui.js"></script></html>

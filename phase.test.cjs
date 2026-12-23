@@ -41,6 +41,24 @@ test('isolated UI, synthetic microphone, cursor and site',async()=>{
  const wav=Buffer.from(await page.evaluate(()=>last.audio),'base64')
  assert.equal(wav.toString('ascii',36,40),'data')
  assert.equal(wav.readUInt32LE(40),wav.length-44)
+ await page.evaluate(()=>{
+  desk.windows=async()=>[{id:'window:1:0',name:'Sample window'}]
+  desk.ask=async data=>data.source?{review:true,window:'Sample window',action:'click',reply:'Preview'}:'No window'
+  desk.approve=async()=>{window.applied=true;return 'Simulated action'}
+ })
+ await page.click('#screen')
+ await page.click('#share')
+ await page.fill('#prompt','Click')
+ await page.press('#prompt','Enter')
+ await page.waitForSelector('#review')
+ await page.click('#reject')
+ assert(!await page.evaluate(()=>window.applied))
+ await page.fill('#prompt','Click')
+ await page.press('#prompt','Enter')
+ await page.click('#accept')
+ await page.waitForFunction(()=>window.applied)
+ await page.click('#sharing')
+ assert(await page.locator('#sharing').isHidden())
  await open('pointer.html')
  await page.evaluate(()=>{events.move();events.move()})
  assert.equal(await page.evaluate(()=>document.getAnimations().length),1)

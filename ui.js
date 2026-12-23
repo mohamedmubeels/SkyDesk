@@ -1,6 +1,48 @@
 const $=id=>document.getElementById(id)
 const form=document.querySelector('form'), note=document.querySelector('output')
 const log=[]
+let source='',reviewTimer
+$('screen').onclick=async()=>{
+ if(busy)return
+ panel('picker')
+ if($('picker').hidden)return
+ $('windows').replaceChildren()
+ $('share').disabled=true
+ try{
+  const list=await desk.windows()
+  for(const item of list)$('windows').add(new Option(item.name,item.id))
+  $('share').disabled=!list.length
+  if(!list.length)message('No window available.')
+ }catch{message('Could not list windows.')}
+}
+$('share').onclick=()=>{
+ source=$('windows').value
+ if(!source)return
+ $('sharing').textContent='Sharing · '+$('windows').selectedOptions[0].text+'  ×'
+ $('sharing').hidden=false
+ $('picker').hidden=true
+}
+$('sharing').onclick=()=>{source='';$('sharing').hidden=true;desk.stop()}
+$('reject').onclick=()=>desk.stop()
+$('accept').onclick=async()=>{
+ clearTimeout(reviewTimer)
+ $('review').hidden=true
+ const id=++version
+ working(true)
+ message('Checking target…')
+ try{
+  const result=await desk.approve()
+  if(id===version)message(result)
+ }catch{if(id===version)message('Action stopped.')}
+ finally{if(id===version)working(false)}
+}
+function preview(plan){
+ message('')
+ $('proposal').textContent=plan.action.toUpperCase()+' · '+plan.window
+ $('detail').textContent=plan.reply+(plan.text?'\nInsert: '+plan.text:'')
+ $('review').hidden=false
+ reviewTimer=setTimeout(()=>desk.stop(),20000)
+}
 let idle,version=0,busy=false,rec,limit
 const resize=()=>desk.size(document.body.classList.contains('mini')?0:document.querySelector('main').offsetHeight+30)
 new ResizeObserver(resize).observe(document.querySelector('main'))
@@ -11,7 +53,7 @@ function compact(value){
 function resetIdle(){
  clearTimeout(idle)
  idle=setTimeout(()=>{
-  if(!busy && !rec && $('settings').hidden && $('past').hidden && !$('prompt').value && !form.matches(':hover,:focus-within')) compact(true)
+  if(!busy && !rec && !source && $('picker').hidden && $('settings').hidden && $('past').hidden && !$('prompt').value && !form.matches(':hover,:focus-within')) compact(true)
  },6000)
 }
 form.onmouseleave=resetIdle
@@ -24,11 +66,11 @@ function message(s){
 }
 function panel(id){
  const open=$(id).hidden
- $('past').hidden=$('settings').hidden=true
+ $('picker').hidden=$('past').hidden=$('settings').hidden=true
  $(id).hidden=!open
  message('')
 }
-$('orb').onclick=()=>{if(!busy&&!rec) compact(!document.body.classList.contains('mini'))}
+$('orb').onclick=()=>{if(!busy&&!rec&&!source) compact(!document.body.classList.contains('mini'))}
 $('gear').onclick=()=>panel('settings')
 $('history').onclick=()=>{$('past').textContent=log.join('\n\n')||'No messages yet.';panel('past')}
 $('save').onclick=()=>{
@@ -40,6 +82,7 @@ $('save').onclick=()=>{
 $('quit').onclick=desk.quit
 function working(v){
  busy=v
+ for(const id of ['screen','history','gear'])$(id).disabled=v
  $('action').textContent=v?'■':'↑'
  $('action').title=v?'Stop':'Send'
 }
@@ -54,6 +97,8 @@ function release(){
 }
 function cancel(){
  version++
+ clearTimeout(reviewTimer)
+ $('review').hidden=$('picker').hidden=true
  release()
  working(false)
  speechSynthesis.cancel()
@@ -69,8 +114,10 @@ async function send(text,audio){
  $('settings').hidden=$('past').hidden=true
  message('Working…')
  try{
-  const answer=await desk.ask({text,audio})
+  $('picker').hidden=true
+  const answer=await desk.ask({text,audio,source})
   if(id!==version)return
+  if(answer?.review){preview(answer);return}
   log.unshift((text||'Voice question')+'\n'+answer)
   log.length=Math.min(20,log.length)
   message(answer)
@@ -80,7 +127,7 @@ async function send(text,audio){
    speechSynthesis.speak(reply)
   }
  }catch{if(id===version)message('Request failed.')}
- finally{if(id===version)working(false)}
+ finally{if(id===version && $("review").hidden)working(false)}
 }
 form.onsubmit=e=>{
  e.preventDefault()

@@ -4,11 +4,11 @@ const {execFile}=require('node:child_process')
 const fs=require('node:fs')
 const path=require('node:path')
 const {place,intent}=require('./logic.cjs')
-let bar,pointer,request,key='',size=[580,100],timer
+let bar,pointer,request,key=process.env.GEMINI_API_KEY?.trim()||'',desktop,size=[580,100],timer
 function position(){
  const area=screen.getPrimaryDisplay().workArea
  bar.setBounds(place(area,...size))
- pointer.setBounds(area)
+ if(!pointer.isVisible())pointer.setBounds(area)
 }
 function show(){
  if(bar.isMinimized()) bar.restore()
@@ -18,6 +18,7 @@ function show(){
 }
 function stop(){
  request?.abort()
+ desktop?.clear()
  clearTimeout(timer)
  pointer.hide()
  bar.webContents.send('stop')
@@ -46,6 +47,11 @@ else{
    Promise.all([bar,pointer].map(w=>new Promise(resolve=>w.webContents.once('did-finish-load',resolve))))
    .then(async()=>{
     position()
+    const {unchanged}=require('./screen.cjs')
+    const frame=await bar.webContents.capturePage()
+    assert(!frame.isEmpty())
+    assert(unchanged(frame,frame,{x:500,y:500}))
+    require('./control.cjs').native()
     assert(bar.isAlwaysOnTop() && pointer.isAlwaysOnTop())
     assert(!bar.isVisible() && !pointer.isVisible())
     assert(await bar.webContents.executeJavaScript("typeof desk.ask==='function' && document.querySelectorAll('form').length===1"))
@@ -58,7 +64,18 @@ else{
   }
   bar.once('ready-to-show',()=>{position();bar.showInactive()})
   for(const event of ['display-added','display-removed','display-metrics-changed']) screen.on(event,position)
+  desktop=require('./screen.cjs').session(bar,pointer)
   globalShortcut.register('Control+Space',show)
+  globalShortcut.register('Control+Shift+Space',stop)
+  ipcMain.handle('windows',e=>e.sender===bar.webContents?desktop.list():[])
+  ipcMain.handle('approve',async e=>{
+   if(e.sender!==bar.webContents)return
+   request?.abort()
+   request=new AbortController()
+   try{return await desktop.approve(request.signal)}
+   catch{return 'Stopped. Check the target before trying again.'}
+  })
+  let history=[],context=null
   ipcMain.on('size',(e,h)=>{
    if(e.sender!==bar.webContents || !Number.isFinite(h))return
    size=[h===0?86:580,h===0?86:Math.min(450,Math.max(94,Math.ceil(h)))]
@@ -67,11 +84,15 @@ else{
   ipcMain.on('stop',stop)
   ipcMain.on('quit',()=>app.quit())
   ipcMain.on('key',(e,k)=>{if(e.sender===bar.webContents)key=k.trim()})
-  ipcMain.handle('ask',async function answer(e,{text,audio}){
+  ipcMain.handle('ask',async function answer(e,{text,audio,source}){
    if(e.sender!==bar.webContents)return
+   desktop.clear()
+   clearTimeout(timer)
+   if(context!==source){history=[];context=source}
    const op=intent(text)
    if(op==='demo'){
     clearTimeout(timer)
+    position()
     pointer.showInactive()
     pointer.webContents.send('move')
     timer=setTimeout(()=>pointer.hide(),2800)
@@ -99,22 +120,21 @@ else{
     if(!key)return 'Open Settings and enter a Gemini key for this session.'
     request?.abort()
     const current=request=new AbortController()
-    const part=audio?{inlineData:{mimeType:'audio/wav',data:audio}}:{text}
-    const response=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',{
-     method:'POST',signal:AbortSignal.any([request.signal,AbortSignal.timeout(25000)]),
-     headers:{'content-type':'application/json','x-goog-api-key':key},
-     body:JSON.stringify({systemInstruction:{parts:[{text:(audio?'If the entire recording is exactly a request to open Chrome, Paint, or Google Sheets, or demo cursor, return CMD: followed by the literal verbatim English transcript only. Otherwise answer the question. ':'')+'Reply briefly in English. You cannot see or operate the desktop. Never claim an action was performed.'}]},contents:[{parts:[part]}]})
-    })
-    if(!response.ok)return 'Gemini returned '+response.status+'. Check your key, model access and quota.'
-    const reply=(await response.json()).candidates?.[0]?.content?.parts?.map(p=>p.text).join(' ')||'No answer returned.'
-    if(current.signal.aborted)return ''
+    const args={key,text,audio,source,signal:current.signal,history}
+    const reply=source?await desktop.analyze(args):await require('./agent.cjs').ask(args)
+    current.signal.throwIfAborted()
+    if(source)return reply
     if(audio && reply.startsWith('CMD:')){
      const command=reply.slice(4).trim()
      if(intent(command)!=='ask')return answer(e,{text:command})
      return 'I heard: '+command+'. Please repeat as a short command.'
     }
+    if(text)history=[...history,{role:'user',text},{role:'model',text:reply}].slice(-8)
     return reply
-   }catch{return 'Could not complete the request. Try again.'}
+   }catch(error){
+    if(/^Gemini returned [0-9]+$/.test(error.message))return error.message+'. Check key, model and quota.'
+    return source?'Screen request stopped. Reselect a visible window and retry.':'Could not complete the request. Try again.'
+   }
   })
  })
 }
