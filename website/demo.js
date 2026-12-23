@@ -13,13 +13,24 @@
   const actionBtn = document.getElementById('action-btn');
   const stopControl = document.getElementById('stop-control');
   const heroStart = document.getElementById('hero-start');
+  const standaloneCursorBtn = document.getElementById('standalone-cursor-btn');
   const captionStrip = document.getElementById('caption-strip');
   const badgeIcon = document.getElementById('badge-icon');
   const badgeText = document.getElementById('badge-text');
   const captionText = document.getElementById('caption-text');
+  const errorRetryBtn = document.getElementById('error-retry-btn');
+  const simSharing = document.getElementById('sim-sharing');
+  const simReview = document.getElementById('sim-review');
+  const reviewProposal = document.getElementById('review-proposal');
+  const reviewDetail = document.getElementById('review-detail');
+  const reviewCancel = document.getElementById('review-cancel');
+  const reviewApply = document.getElementById('review-apply');
+  const simSheetCell = document.getElementById('sim-sheet-cell');
   const pointer = document.getElementById('sim-pointer');
   const chips = Array.from(document.querySelectorAll('.chip[data-scenario]'));
+  const tryButtons = Array.from(document.querySelectorAll('[data-try-scenario]'));
   const targetCards = {
+    chrome: document.getElementById('target-chrome'),
     notes: document.getElementById('target-notes'),
     sheets: document.getElementById('target-sheets'),
     paint: document.getElementById('target-paint')
@@ -29,57 +40,164 @@
   const POINTER_HOTSPOT_X = 3;
   const POINTER_HOTSPOT_Y = 3;
   const MAX_HISTORY = 10;
+  const REVIEW_EXPIRY_MS = 20000;
 
   let runToken = 0;
   let running = false;
   let timers = [];
+  let reviewTimer = null;
+  let pendingReview = null;
   let activeAnim = null;
   let currentTarget = 'paint';
   const sessionLog = [];
 
   const BADGES = {
     idle: ['●', 'Ready'],
+    compact: ['○', 'Compact'],
     listening: ['◉', 'Listening (sim)'],
+    instruction: ['»', 'Instruction (sim)'],
+    working: ['◌', 'Working (sim)'],
     pointing: ['↗', 'Pointing (sim)'],
+    review: ['!', 'Review (sim)'],
+    done: ['✓', 'Done (sim)'],
     stopped: ['■', 'Stopped'],
-    done: ['✓', 'Done (sim)']
+    error: ['⚠', 'Error (sim)']
   };
 
   const SCENARIOS = {
     voice: {
       label: 'Voice + pointer tour',
       steps: [
-        { state: 'listening', delay: 1800, text: 'You (simulated): "Show my release notes, Sheets, and Paint."' },
-        { state: 'pointing', target: 'notes', delay: 2000, text: 'SkyDesk: Pointing to Notes — checking release checklist items.' },
-        { state: 'pointing', target: 'sheets', delay: 2000, text: 'SkyDesk: Moving to Google Sheets sample metrics table.' },
-        { state: 'pointing', target: 'paint', delay: 2000, text: 'SkyDesk: Pointing to Paint annotation canvas. Demo complete.' }
+        { state: 'listening', delay: 1100, text: 'Recording simulated voice turn (up to 20s max)…' },
+        { state: 'instruction', delay: 900, text: 'You (simulated): "Show my release notes, Sheets, and Paint."' },
+        { state: 'working', delay: 900, text: 'SkyDesk (sim): Planning pointer tour across workspace cards…' },
+        { state: 'pointing', target: 'notes', delay: 1600, text: 'SkyDesk: Pointing to Notes — checking release checklist items.' },
+        { state: 'pointing', target: 'sheets', delay: 1600, text: 'SkyDesk: Moving to Google Sheets sample metrics table.' },
+        { state: 'pointing', target: 'paint', delay: 1600, text: 'SkyDesk: Pointing to Paint annotation canvas. Tour complete.' }
       ],
       summary: 'Voice tour: Notes -> Sheets -> Paint (simulated)'
+    },
+    review: {
+      label: 'Action preview',
+      steps: [
+        { state: 'listening', delay: 900, text: 'Recording simulated voice command…' },
+        {
+          state: 'instruction',
+          delay: 900,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'You (simulated): "Update the preview status cell in Google Sheets to Verified."'
+        },
+        {
+          state: 'working',
+          delay: 900,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'SkyDesk (sim): Inspecting selected window snapshot and preparing preview…'
+        },
+        {
+          state: 'pointing',
+          target: 'sheets',
+          delay: 1100,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'SkyDesk: Highlighting target cell in Google Sheets.'
+        },
+        {
+          state: 'review',
+          target: 'sheets',
+          delay: 0,
+          sharing: 'Sharing · Google Sheets (sim)',
+          waitForReview: true,
+          proposal: 'TYPE · Google Sheets',
+          detail: 'Simulated preview: click Preview cell and insert "Verified". Expires in 20s.',
+          text: 'Review required: confirm Apply once or Cancel (20s simulated expiry).'
+        }
+      ],
+      followUpSteps: [
+        {
+          state: 'working',
+          delay: 800,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'Checking window bounds, focus, and pixel stability (sim)…'
+        },
+        {
+          state: 'pointing',
+          target: 'sheets',
+          delay: 1200,
+          sharing: 'Sharing · Google Sheets (sim)',
+          sheetValue: 'Verified',
+          text: 'SkyDesk: Simulated "Verified" entry applied once to Google Sheets.'
+        }
+      ],
+      summary: 'Action preview: TYPE · Google Sheets -> applied once (sim)'
+    },
+    chrome: {
+      label: 'Open Chrome',
+      steps: [
+        { state: 'listening', delay: 800, text: 'Listening for allowlisted app command (sim)…' },
+        { state: 'instruction', delay: 800, text: 'Command (simulated): "open Chrome"' },
+        { state: 'working', delay: 800, text: 'SkyDesk (sim): Resolving allowlisted Chrome target…' },
+        { state: 'pointing', target: 'chrome', delay: 1600, text: 'SkyDesk: Highlighting mock Chrome tab (no external browser opened).' }
+      ],
+      summary: 'open Chrome -> highlighted mock Chrome card'
     },
     paint: {
       label: 'Open Paint',
       steps: [
-        { state: 'listening', delay: 1200, text: 'Command (simulated): "open Paint"' },
-        { state: 'pointing', target: 'paint', delay: 1900, text: 'SkyDesk: Highlighting Paint canvas (no real app launched on web).' }
+        { state: 'listening', delay: 800, text: 'Listening for allowlisted app command (sim)…' },
+        { state: 'instruction', delay: 800, text: 'Command (simulated): "open Paint"' },
+        { state: 'working', delay: 800, text: 'SkyDesk (sim): Resolving allowlisted Paint target…' },
+        { state: 'pointing', target: 'paint', delay: 1600, text: 'SkyDesk: Highlighting mock Paint canvas (no real app launched on web).' }
       ],
       summary: 'open Paint -> highlighted mock Paint card'
     },
     sheets: {
       label: 'Open Sheets',
       steps: [
-        { state: 'listening', delay: 1200, text: 'Command (simulated): "open Google Sheets"' },
-        { state: 'pointing', target: 'sheets', delay: 1900, text: 'SkyDesk: Highlighting Sheets preview card (no external tab opened).' }
+        { state: 'listening', delay: 800, text: 'Listening for allowlisted app command (sim)…' },
+        {
+          state: 'instruction',
+          delay: 800,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'Command (simulated): "open Google Sheets"'
+        },
+        {
+          state: 'working',
+          delay: 800,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'SkyDesk (sim): Preparing Google Sheets preview card…'
+        },
+        {
+          state: 'pointing',
+          target: 'sheets',
+          delay: 1600,
+          sharing: 'Sharing · Google Sheets (sim)',
+          text: 'SkyDesk: Highlighting Sheets preview card (no external tab opened).'
+        }
       ],
       summary: 'open Google Sheets -> highlighted mock Sheets card'
     },
     cursor: {
       label: 'Demo cursor',
       steps: [
-        { state: 'pointing', target: 'notes', delay: 1500, text: 'Demo cursor: step 1 of 3 — Notes.' },
-        { state: 'pointing', target: 'sheets', delay: 1500, text: 'Demo cursor: step 2 of 3 — Sheets.' },
-        { state: 'pointing', target: 'paint', delay: 1500, text: 'Demo cursor: step 3 of 3 — Paint.' }
+        { state: 'pointing', target: 'notes', delay: 1400, text: 'Demo cursor: step 1 of 4 — Notes (real mouse stays free).' },
+        { state: 'pointing', target: 'sheets', delay: 1400, text: 'Demo cursor: step 2 of 4 — Google Sheets.' },
+        { state: 'pointing', target: 'paint', delay: 1400, text: 'Demo cursor: step 3 of 4 — Paint.' },
+        { state: 'pointing', target: 'chrome', delay: 1400, text: 'Demo cursor: step 4 of 4 — Chrome.' }
       ],
-      summary: 'demo cursor -> walked 3 simulated cards'
+      summary: 'demo cursor -> walked 4 simulated cards'
+    },
+    error: {
+      label: 'Error & recovery',
+      steps: [
+        { state: 'listening', delay: 800, text: 'Recording simulated request…' },
+        { state: 'instruction', delay: 800, text: 'You (simulated): "Simulate a missing API key or changed window error."' },
+        { state: 'working', delay: 900, text: 'SkyDesk (sim): Checking request preconditions…' },
+        {
+          state: 'error',
+          delay: 0,
+          isError: true,
+          text: 'Simulated error: No session key or target window changed. Press Reset & retry, Stop, or start a new command.'
+        }
+      ]
     }
   };
 
@@ -94,10 +212,42 @@
   function clearTimers() {
     for (const id of timers) window.clearTimeout(id);
     timers = [];
+    if (reviewTimer !== null) {
+      window.clearTimeout(reviewTimer);
+      reviewTimer = null;
+    }
   }
 
   function clearTargets() {
-    Object.values(targetCards).forEach((card) => card.classList.remove('is-targeted'));
+    Object.values(targetCards).forEach((card) => {
+      if (card) card.classList.remove('is-targeted');
+    });
+  }
+
+  function setSharing(label) {
+    if (!label) {
+      simSharing.hidden = true;
+      simSharing.textContent = '';
+      return;
+    }
+    simSharing.textContent = label;
+    simSharing.hidden = false;
+  }
+
+  function setReviewOpen(open, restoreFocus, proposal, detail) {
+    if (open) {
+      reviewProposal.textContent = proposal || 'ACTION · Window (sim)';
+      reviewDetail.textContent = detail || '';
+      simReview.hidden = false;
+      return;
+    }
+    const focusInsideReview = simReview.contains(document.activeElement);
+    simReview.hidden = true;
+    pendingReview = null;
+    if (restoreFocus && focusInsideReview) {
+      const targetFocus = form.classList.contains('is-compact') ? orbBtn : input;
+      targetFocus.focus();
+    }
   }
 
   function cancelPointerAnimation() {
@@ -105,7 +255,9 @@
       activeAnim.cancel();
       activeAnim = null;
     }
-    pointer.getAnimations().forEach((anim) => anim.cancel());
+    if (typeof pointer.getAnimations === 'function') {
+      pointer.getAnimations().forEach((anim) => anim.cancel());
+    }
   }
 
   function pointToPoint(targetKey) {
@@ -125,7 +277,7 @@
 
     cancelPointerAnimation();
 
-    if (!animate || reduceMotionQuery.matches) {
+    if (!animate || reduceMotionQuery.matches || typeof pointer.animate !== 'function') {
       pointer.style.transform = destTransform;
       return;
     }
@@ -135,11 +287,13 @@
       ? fromTransform
       : destTransform;
 
+    const animToken = runToken;
     activeAnim = pointer.animate(
       [{ transform: startTransform }, { transform: destTransform }],
       { duration: 720, easing: 'cubic-bezier(.25, .1, .2, 1)', fill: 'forwards' }
     );
     activeAnim.onfinish = () => {
+      if (animToken !== runToken) return;
       pointer.style.transform = destTransform;
       activeAnim = null;
     };
@@ -148,6 +302,9 @@
   function updateRunningUI(isActive, mode) {
     running = isActive;
     const isListening = isActive && mode === 'listening';
+    const isWorking = isActive && mode === 'working';
+
+    form.classList.toggle('is-working', isWorking);
 
     voiceBtn.setAttribute('aria-pressed', String(isListening));
     voiceBtn.setAttribute(
@@ -162,7 +319,7 @@
     );
     actionBtn.setAttribute('title', isActive ? 'Stop' : 'Send');
 
-    stopControl.setAttribute('aria-disabled', String(!isActive));
+    stopControl.setAttribute('aria-disabled', String(!isActive && mode !== 'error'));
   }
 
   function renderHistory() {
@@ -187,18 +344,6 @@
     renderHistory();
   }
 
-  function setCompact(compact) {
-    form.classList.toggle('is-compact', compact);
-    orbBtn.setAttribute('aria-expanded', String(!compact));
-    orbBtn.setAttribute(
-      'aria-label',
-      compact ? 'Expand command bar' : 'Collapse command bar'
-    );
-    if (compact) {
-      setHistoryOpen(false);
-    }
-  }
-
   function setHistoryOpen(open) {
     historyPanel.hidden = !open;
     historyBtn.setAttribute('aria-expanded', String(open));
@@ -208,36 +353,103 @@
     );
   }
 
-  function stopSimulation(reason) {
+  function teardownRunState(restoreReviewFocus) {
     runToken += 1;
     clearTimers();
     cancelPointerAnimation();
     clearTargets();
+    form.classList.remove('is-working');
+    setReviewOpen(false, Boolean(restoreReviewFocus));
+    setSharing('');
+    errorRetryBtn.hidden = true;
+  }
+
+  function resetToIdle(message) {
+    teardownRunState(true);
     updateRunningUI(false, 'idle');
+    setStatus('idle', message || 'Tap Voice, try a preset below, or press Enter after typing a command.');
+    placePointerAt(currentTarget, false);
+  }
+
+  function stopSimulation(reason) {
+    teardownRunState(true);
+    updateRunningUI(false, 'stopped');
     setStatus('stopped', reason || 'Simulation stopped. Pointer and captions halted.');
     placePointerAt(currentTarget, false);
   }
 
-  function runSteps(steps, summary) {
-    runToken += 1;
+  function setCompact(compact, restoreIdle) {
+    if (compact && (running || captionStrip.dataset.state === 'error')) {
+      stopSimulation('Simulation stopped and bar collapsed.');
+    }
+    form.classList.toggle('is-compact', compact);
+    orbBtn.setAttribute('aria-expanded', String(!compact));
+    orbBtn.setAttribute(
+      'aria-label',
+      compact ? 'Expand command bar' : 'Collapse command bar'
+    );
+    if (compact) {
+      setHistoryOpen(false);
+      setReviewOpen(false, true);
+      setSharing('');
+      errorRetryBtn.hidden = true;
+      setStatus('compact', 'Bar collapsed to compact orb. Click the orb to expand.');
+    } else if (restoreIdle) {
+      setStatus('idle', 'Command bar expanded. Tap Voice, try a preset, or type a command.');
+      input.focus();
+    }
+  }
+
+  function runSteps(steps, summary, options = {}) {
+    teardownRunState(false);
     const token = runToken;
-    clearTimers();
-    cancelPointerAnimation();
-    clearTargets();
-    setCompact(false);
+    setCompact(false, false);
     setHistoryOpen(false);
+    if (simSheetCell && options.resetSheet !== false) {
+      simSheetCell.textContent = 'Pending';
+    }
 
     let elapsed = 0;
     steps.forEach((step, idx) => {
       const startAt = elapsed;
       const runStep = () => {
         if (token !== runToken) return;
+
+        if (step.sheetValue && simSheetCell) {
+          simSheetCell.textContent = step.sheetValue;
+        }
+        setSharing(step.sharing || '');
+
+        if (step.isError) {
+          clearTargets();
+          setReviewOpen(false, false);
+          updateRunningUI(false, 'error');
+          errorRetryBtn.hidden = false;
+          setStatus('error', step.text);
+          return;
+        }
+
+        errorRetryBtn.hidden = true;
         updateRunningUI(true, step.state);
         setStatus(step.state, step.text);
         clearTargets();
-        if (step.target) {
+
+        if (step.target && targetCards[step.target]) {
           targetCards[step.target].classList.add('is-targeted');
           placePointerAt(step.target, true);
+        }
+
+        if (step.waitForReview) {
+          pendingReview = {
+            token,
+            followUpSteps: options.followUpSteps || [],
+            summary
+          };
+          setReviewOpen(true, false, step.proposal, step.detail);
+          reviewTimer = window.setTimeout(() => {
+            if (token !== runToken) return;
+            stopSimulation('Simulated preview expired after 20s.');
+          }, REVIEW_EXPIRY_MS);
         }
       };
 
@@ -247,11 +459,16 @@
         timers.push(window.setTimeout(runStep, startAt));
       }
 
+      if (step.waitForReview || step.isError) {
+        return;
+      }
+
       elapsed += reduceMotionQuery.matches ? Math.max(step.delay, 1200) : step.delay;
 
       if (idx === steps.length - 1) {
         timers.push(window.setTimeout(() => {
           if (token !== runToken) return;
+          setSharing('');
           updateRunningUI(false, 'idle');
           setStatus('done', `${step.text} (Ready to replay or press Stop.)`);
           if (summary) pushHistory(summary);
@@ -263,7 +480,9 @@
   function runScenario(id) {
     const scenario = SCENARIOS[id];
     if (!scenario) return;
-    runSteps(scenario.steps, scenario.summary);
+    runSteps(scenario.steps, scenario.summary, {
+      followUpSteps: scenario.followUpSteps
+    });
   }
 
   function routeTypedCommand(raw) {
@@ -275,6 +494,10 @@
       runScenario('cursor');
       return;
     }
+    if (/^(?:please )?(?:open|launch) (?:google )?chrome$/.test(lower)) {
+      runScenario('chrome');
+      return;
+    }
     if (/^(?:please )?(?:open|launch) (?:microsoft )?paint$/.test(lower)) {
       runScenario('paint');
       return;
@@ -283,29 +506,104 @@
       runScenario('sheets');
       return;
     }
-    if (/^(?:please )?(?:open|launch) (?:google )?chrome$/.test(lower)) {
-      runSteps(
-        [
-          { state: 'listening', delay: 700, text: `Command (simulated): "${text}"` },
-          { state: 'pointing', target: 'sheets', delay: 1400, text: 'SkyDesk: Browser launch simulated on web (no external app opened).' }
-        ],
-        `${text} -> simulated browser action`
-      );
+    if (lower === 'review' || lower === 'preview action' || lower === 'action preview') {
+      runScenario('review');
+      return;
+    }
+    if (lower === 'error' || lower === 'simulate error') {
+      runScenario('error');
       return;
     }
 
     runSteps(
       [
-        { state: 'listening', delay: 650, text: `You (simulated): "${text}"` },
-        { state: 'pointing', target: 'notes', delay: 1400, text: `SkyDesk (simulated reply): "${text}" — no API key or network call made.` }
+        { state: 'instruction', delay: 850, text: `You (simulated): "${text}"` },
+        { state: 'working', delay: 850, text: 'SkyDesk (sim): Composing offline response…' },
+        {
+          state: 'pointing',
+          target: 'notes',
+          delay: 1400,
+          text: `SkyDesk (simulated reply): "${text}" — no API key or network call made.`
+        }
       ],
       `${text} -> simulated reply`
     );
   }
 
+  function scrollToStageAndRun(scenarioId) {
+    stage.scrollIntoView({
+      behavior: reduceMotionQuery.matches ? 'auto' : 'smooth',
+      block: 'center'
+    });
+    runScenario(scenarioId);
+  }
+
+  function hydrateReleaseConfig() {
+    const configEl = document.getElementById('download-config');
+    const statusEl = document.getElementById('download-status');
+    const versionEl = document.getElementById('download-version');
+    const shaEl = document.getElementById('download-sha256');
+    const btn = document.getElementById('download-btn');
+    if (!configEl || !statusEl || !versionEl || !shaEl || !btn) return;
+
+    const ext = (window.SKYDESK_RELEASE_CONFIG && typeof window.SKYDESK_RELEASE_CONFIG === 'object')
+      ? window.SKYDESK_RELEASE_CONFIG
+      : {};
+
+    const rawUrl = typeof ext.downloadUrl === 'string'
+      ? ext.downloadUrl
+      : (configEl.dataset.downloadUrl || '');
+    const version = typeof ext.version === 'string' && ext.version.trim()
+      ? ext.version.trim()
+      : (configEl.dataset.releaseVersion || '0.0.1-dev');
+    const sha256 = typeof ext.sha256 === 'string' && ext.sha256.trim()
+      ? ext.sha256.trim()
+      : (configEl.dataset.releaseSha256 || '');
+    const verifiedFlag = typeof ext.verified === 'boolean'
+      ? ext.verified
+      : configEl.dataset.releaseVerified === 'true';
+
+    const cleanUrl = rawUrl.trim();
+    const isSafeUrl = /^(https:\/\/|\.\/|\/[^/])/.test(cleanUrl);
+    const isVerified = verifiedFlag === true && isSafeUrl;
+
+    if (isVerified) {
+      btn.setAttribute('href', cleanUrl);
+      btn.setAttribute('aria-disabled', 'false');
+      btn.textContent = `Download Windows Preview (${version})`;
+      statusEl.textContent = `Verified Release · v${version}`;
+      statusEl.classList.add('is-verified');
+      versionEl.textContent = version;
+      shaEl.textContent = sha256 || 'Provided with release';
+    } else {
+      btn.removeAttribute('href');
+      btn.setAttribute('aria-disabled', 'true');
+      btn.textContent = 'Installer pending verification';
+      statusEl.textContent = 'Developer Preview · Installer Pending';
+      statusEl.classList.remove('is-verified');
+      versionEl.textContent = `${version} (unverified preview)`;
+      shaEl.textContent = sha256 || 'Pending verified build';
+    }
+
+    if (!btn.dataset.boundReleaseGuard) {
+      btn.dataset.boundReleaseGuard = 'true';
+      const handleBlockedActivate = (event) => {
+        if (btn.getAttribute('aria-disabled') !== 'true') return;
+        event.preventDefault();
+        statusEl.focus();
+      };
+      btn.addEventListener('click', handleBlockedActivate);
+      btn.addEventListener('keydown', (event) => {
+        if ((event.key === 'Enter' || event.key === ' ') && btn.getAttribute('aria-disabled') === 'true') {
+          handleBlockedActivate(event);
+        }
+      });
+    }
+  }
+
   orbBtn.addEventListener('click', () => {
     const compact = !form.classList.contains('is-compact');
-    setCompact(compact);
+    setCompact(compact, !compact);
   });
 
   historyBtn.addEventListener('click', () => {
@@ -327,9 +625,19 @@
     }
   });
 
-  heroStart.addEventListener('click', () => {
-    stage.scrollIntoView({ behavior: reduceMotionQuery.matches ? 'auto' : 'smooth', block: 'center' });
-    runScenario('voice');
+  if (heroStart) {
+    heroStart.addEventListener('click', () => scrollToStageAndRun('voice'));
+  }
+
+  if (standaloneCursorBtn) {
+    standaloneCursorBtn.addEventListener('click', () => scrollToStageAndRun('cursor'));
+  }
+
+  tryButtons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const scenarioId = btn.dataset.tryScenario;
+      if (scenarioId) scrollToStageAndRun(scenarioId);
+    });
   });
 
   form.addEventListener('submit', (event) => {
@@ -352,6 +660,26 @@
     stopSimulation('Simulation stopped via Stop button.');
   });
 
+  errorRetryBtn.addEventListener('click', () => {
+    resetToIdle('Simulation reset. Ready for a new command.');
+    input.focus();
+  });
+
+  reviewCancel.addEventListener('click', () => {
+    stopSimulation('Action preview cancelled by user.');
+  });
+
+  reviewApply.addEventListener('click', () => {
+    if (!pendingReview || pendingReview.token !== runToken) return;
+    const { followUpSteps, summary } = pendingReview;
+    const focusInsideReview = simReview.contains(document.activeElement);
+    setReviewOpen(false, false);
+    if (focusInsideReview) {
+      stopControl.focus();
+    }
+    runSteps(followUpSteps, summary, { resetSheet: false });
+  });
+
   chips.forEach((chip) => {
     chip.addEventListener('click', () => runScenario(chip.dataset.scenario));
   });
@@ -362,7 +690,7 @@
       setHistoryOpen(false);
       historyBtn.focus();
     }
-    if (running) {
+    if (running || captionStrip.dataset.state === 'error' || !simReview.hidden) {
       stopSimulation('Simulation stopped with Escape.');
     }
   });
@@ -377,6 +705,8 @@
     });
   }
 
+  window.hydrateSkyDeskRelease = hydrateReleaseConfig;
+  hydrateReleaseConfig();
   placePointerAt('paint', false);
   updateRunningUI(false, 'idle');
 })();
