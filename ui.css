@@ -1,0 +1,22 @@
+*{box-sizing:border-box}
+body{margin:0;padding:14px;font:15px/1.45 "Segoe UI",sans-serif;color:#191e29}
+main{border-radius:29px;background:linear-gradient(165deg,#fff,#f1f5fcf7);box-shadow:0 4px 13px #12244235,inset 0 0 0 1px #14264220;overflow:hidden}
+form{display:flex;align-items:center;gap:6px;padding:10px}
+button,input{font:inherit;color:inherit;background:none;border:none;min-width:0}
+button{height:38px;min-width:34px;border-radius:22px;cursor:pointer;font-size:19px}
+button:hover{background:#14264210}
+input{flex:1;padding:6px;font-weight:500}
+:focus-visible{outline:2px solid #527efc;outline-offset:-2px;border-radius:12px}
+#orb{width:38px;border-radius:12px;color:white;background:radial-gradient(at 75% 5%,#72f6ff,#3175ff 46%,#5635cb 86%);box-shadow:inset 0 1px 4px white,0 2px 6px #11226555;text-shadow:0 2px 3px #12244255}
+#voice{font:12px system-ui;background:#fff;box-shadow:inset 0 0 0 1px #17234524;padding:0 12px;color:#56477a}
+#voice.live{color:#b31942;background:#ffeef1;animation:breathe 1s infinite alternate}
+@keyframes breathe{to{box-shadow:0 0 0 3px #da204022}}
+#action{width:38px;background:#1a2130;color:white}
+output,section{display:block;margin:0 9px 9px;padding:12px 16px;border-radius:20px;max-height:290px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
+output{color:white;background:#101116;font-weight:500;max-height:126px}
+section button{font-size:14px;background:#e3eaf5;padding:0 14px;margin:4px}
+#secret{background:white;border-radius:10px}
+[hidden],.mini :is(form>:not(#orb),section,output){display:none}
+.mini main{width:58px}
+.mini form{padding:10px}
+@media(max-width:420px){#history{display:none}form{gap:2px}#voice{padding:0 5px}}

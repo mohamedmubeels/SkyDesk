@@ -1,0 +1,17 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'"><title>SkyDesk</title>
+<link rel="stylesheet" href="ui.css">
+<main>
+<form>
+<button id="orb" type="button" title="Change bar size" aria-label="Change bar size">➤</button>
+<input id="prompt" aria-label="Command" placeholder="Talk or type" maxlength="4000">
+<button id="history" type="button" title="Session history">↺</button>
+<button id="gear" type="button" title="Settings">⚙</button>
+<button id="voice" type="button" title="Record a question">▂▅▇▅▂</button>
+<button id="action" title="Send">↑</button>
+</form>
+<section hidden id="settings"><strong>Settings</strong><p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
+<input id="secret" type="password" placeholder="Gemini API key" autocomplete="off" aria-label="Gemini API key">
+<button id="save">Use key</button><button id="quit">Quit SkyDesk</button></section>
+<section hidden id="past"></section>
+<output hidden aria-live="polite"></output>
+</main><script src="ui.js"></script></html>

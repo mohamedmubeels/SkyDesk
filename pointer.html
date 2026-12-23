@@ -1,0 +1,11 @@
+<!doctype html><style>
+body{overflow:hidden;margin:0}
+svg{position:absolute;width:34px;filter:drop-shadow(0 3px 4px #0005)}
+</style><svg viewBox="0 0 34 40"><path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="white" stroke-width="2.4"/></svg>
+<script>
+desk.on('move',()=>{
+ const arrow=document.querySelector('svg')
+ arrow.getAnimations().forEach(a=>a.cancel())
+ arrow.animate([{left:'15%',top:'72%'},{left:'45%',top:'31%'},{left:'73%',top:'53%'}],{duration:1700,easing:'cubic-bezier(.3,0,.2,1)',fill:'forwards'})
+})
+</script>

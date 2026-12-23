@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SkyDesk for Windows</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:0 5%;max-width:1380px;font:16px/1.5 "Segoe UI",sans-serif;color:#14151b}nav,header,.bar{display:flex;align-items:center;justify-content:space-between}nav{height:82px;border-bottom:1px solid #eee}b{font-size:22px;letter-spacing:-1px}header{padding:6vh 0;gap:20px;flex-wrap:wrap}h1{font-size:clamp(48px,6vw,94px);letter-spacing:-.066em;line-height:1;margin:0;font-weight:500}p{max-width:345px;font-size:19px;color:#444a56}
+button{background:#14151b;color:white;padding:14px 22px;border:none;border-radius:30px;font:inherit;cursor:pointer}
+main{position:relative;background:radial-gradient(ellipse at 76% 120%,#fdf4d7 14%,transparent 55%),radial-gradient(ellipse at 14% 100%,#c8bbfc,transparent 65%),linear-gradient(160deg,#6f9ce5,#cbecff);border-radius:32px;height:clamp(345px,48vh,620px);padding:56px 14px;overflow:hidden}
+.bar{max-width:485px;margin:auto;padding:10px;gap:14px;background:#ffffffea;border-radius:30px;box-shadow:0 6px 22px #182e6538}
+i{background:radial-gradient(at 75% 5%,#72f6ff,#3175ff 46%,#5635cb 86%);border-radius:12px;color:white;padding:6px 11px;font-style:normal;font-size:19px}
+span{flex:1}svg{position:absolute;width:34px;filter:drop-shadow(0 4px 5px #0004);left:74%;top:67%}
+footer{padding:24px 0;color:#525661}
+</style>
+<nav><b>SkyDesk</b>Windows · Developer preview</nav>
+<header><h1>Talk or type.<br>Stay in your flow.</h1><div><p>A floating assistant for Windows. Ask a question, open Paint or follow the black pointer.</p><button>Try the pointer ↗</button></div></header>
+<main><div class="bar"><i>➤</i><span aria-live="polite">Talk or type</span>↺　⚙　▂▅▇▅▂　●</div>
+<svg viewBox="0 0 34 40"><path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="white" stroke-width="2.4"/></svg></main>
+<footer>Interactive preview only. This page never accesses your microphone or controls your desktop.</footer>
+<script>
+const btn=document.querySelector('button'),label=document.querySelector('span'),arrow=document.querySelector('svg')
+let motion
+function reset(){motion=null;label.textContent='Talk or type';btn.textContent='Try the pointer ↗'}
+btn.onclick=()=>{
+ if(motion){motion.cancel();reset();return}
+ label.textContent='Demo cursor'
+ btn.textContent='Stop demo'
+ motion=arrow.animate([{left:'12%',top:'74%'},{left:'45%',top:'42%'},{left:'74%',top:'67%'}],{duration:matchMedia('(prefers-reduced-motion:reduce)').matches?1:1900,easing:'ease-in-out'})
+ motion.onfinish=reset
+}
+document.onkeydown=e=>{if(e.key==='Escape'&&motion)btn.click()}
+</script></html>
