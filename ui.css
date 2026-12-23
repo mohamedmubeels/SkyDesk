@@ -33,3 +33,13 @@ body:has(#action[title="Stop"]) form{position:relative}
 body:has(#action[title="Stop"]) form:after{content:"";position:absolute;bottom:2px;left:10%;height:2px;width:30%;background:linear-gradient(90deg,transparent,#477bff,transparent);animation:progress 1.2s ease-in-out infinite alternate}
 @keyframes progress{to{transform:translateX(160%)}}
 @media(prefers-reduced-motion:reduce){*,:after{animation:none!important}}
+
+#settings{white-space:normal}
+#settings label,#shortcuts{display:block;margin:8px 0}
+#shortcuts{font-size:13px;color:#475368}
+input[type=checkbox]{accent-color:#2866f1}
+#action:disabled{opacity:.5}
+#settings p{font-size:13px}
+#settings input[type=password]{max-width:100%}
+
+#orb{background:transparent url(orb.svg) center/contain no-repeat;color:transparent;text-shadow:none}

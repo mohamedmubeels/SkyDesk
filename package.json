@@ -6,7 +6,8 @@
   "scripts": {
     "test": "node --test",
     "start": "electron .",
-    "check": "electron . --isolated-check"
+    "check": "electron . --isolated-check",
+    "installer": "electron-builder --win nsis --x64 --publish never"
   },
   "keywords": [],
   "author": "",
@@ -15,9 +16,46 @@
   "private": true,
   "devDependencies": {
     "electron": "^39.8.10",
+    "electron-builder": "^26.18.0",
     "playwright-core": "^1.66.1"
   },
   "dependencies": {
     "koffi": "^3.5.1"
+  },
+  "build": {
+    "appId": "app.skydesk.rebuild",
+    "productName": "SkyDesk Preview",
+    "directories": {
+      "output": "out"
+    },
+    "npmRebuild": false,
+    "files": [
+      "main.cjs",
+      "bridge.cjs",
+      "agent.cjs",
+      "control.cjs",
+      "screen.cjs",
+      "logic.cjs",
+      "ui.js",
+      "ui.css",
+      "bar.html",
+      "pointer.html",
+      "orb.svg"
+    ],
+    "asarUnpack": [
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/**/*"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": "nsis",
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": false,
+      "createDesktopShortcut": true
+    }
   }
 }

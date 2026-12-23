@@ -1,4 +1,4 @@
-const checking=process.argv.includes('--isolated-check') && !require('electron').app.isPackaged
+const checking=process.argv.includes('--isolated-check')
 const {app,BrowserWindow,globalShortcut,screen,ipcMain,shell}=require('electron')
 const {execFile}=require('node:child_process')
 const fs=require('node:fs')
@@ -6,7 +6,7 @@ const path=require('node:path')
 const {place,intent}=require('./logic.cjs')
 let bar,pointer,request,key=process.env.GEMINI_API_KEY?.trim()||'',desktop,size=[580,100],timer
 function position(){
- const area=screen.getPrimaryDisplay().workArea
+ const area=screen.getDisplayMatching(bar.getBounds()).workArea
  bar.setBounds(place(area,...size))
  if(!pointer.isVisible())pointer.setBounds(area)
 }
@@ -37,13 +37,13 @@ if(!app.requestSingleInstanceLock()) app.quit()
 else{
  app.on('second-instance',()=>{if(bar)show()})
  app.whenReady().then(()=>{
-  bar=windowFor('bar.html')
+  bar=windowFor('bar.html',{...place(screen.getPrimaryDisplay().workArea,...size)})
   pointer=windowFor('pointer.html',{focusable:false,skipTaskbar:true})
   pointer.setIgnoreMouseEvents(true)
   bar.on('closed',()=>app.quit())
   if(checking){
    const assert=require('node:assert/strict')
-   setTimeout(()=>app.exit(2),10000)
+   setTimeout(()=>app.exit(2),25000)
    Promise.all([bar,pointer].map(w=>new Promise(resolve=>w.webContents.once('did-finish-load',resolve))))
    .then(async()=>{
     position()
@@ -64,9 +64,31 @@ else{
   }
   bar.once('ready-to-show',()=>{position();bar.showInactive()})
   for(const event of ['display-added','display-removed','display-metrics-changed']) screen.on(event,position)
+  ipcMain.on('monitor',e=>{
+   if(e.sender!==bar.webContents)return
+   const displays=screen.getAllDisplays()
+   const index=displays.findIndex(d=>d.id===screen.getDisplayMatching(bar.getBounds()).id)
+   bar.setBounds(place(displays[(index+1)%displays.length].workArea,...size))
+   position()
+  })
   desktop=require('./screen.cjs').session(bar,pointer)
-  globalShortcut.register('Control+Space',show)
-  globalShortcut.register('Control+Shift+Space',stop)
+  const shortcuts={show:globalShortcut.register('Control+Space',show),stop:globalShortcut.register('Control+Shift+Space',stop)}
+  bar.webContents.on('did-finish-load',()=>bar.webContents.send('shortcuts',shortcuts))
+  bar.on('restore',()=>{position();bar.webContents.send('expand')})
+  for(const w of [bar,pointer]){
+   let lastCrash=0
+   w.webContents.on('render-process-gone',()=>{
+    request?.abort()
+    desktop.clear()
+    if(Date.now()-lastCrash<10000){app.quit();return}
+    lastCrash=Date.now()
+    if(w===bar){
+     size=[580,100]
+     w.webContents.once('did-finish-load',show)
+    }else bar.webContents.send('stop')
+    w.reload()
+   })
+  }
   ipcMain.handle('windows',e=>e.sender===bar.webContents?desktop.list():[])
   ipcMain.handle('approve',async e=>{
    if(e.sender!==bar.webContents)return
@@ -84,7 +106,7 @@ else{
   ipcMain.on('stop',stop)
   ipcMain.on('quit',()=>app.quit())
   ipcMain.on('key',(e,k)=>{if(e.sender===bar.webContents)key=k.trim()})
-  ipcMain.handle('ask',async function answer(e,{text,audio,source}){
+  ipcMain.handle('ask',async function answer(e,{text,audio,source,search}){
    if(e.sender!==bar.webContents)return
    desktop.clear()
    clearTimeout(timer)
@@ -120,10 +142,11 @@ else{
     if(!key)return 'Open Settings and enter a Gemini key for this session.'
     request?.abort()
     const current=request=new AbortController()
-    const args={key,text,audio,source,signal:current.signal,history}
+    const web=!source && (search===true||/^(search online|search the web|look up|latest news|weather in)\b/i.test(text.trim()))
+    const args={key,text,audio,source,search:web,signal:current.signal,history}
     const reply=source?await desktop.analyze(args):await require('./agent.cjs').ask(args)
     current.signal.throwIfAborted()
-    if(source)return reply
+    if(source||web)return reply
     if(audio && reply.startsWith('CMD:')){
      const command=reply.slice(4).trim()
      if(intent(command)!=='ask')return answer(e,{text:command})

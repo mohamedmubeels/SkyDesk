@@ -10,12 +10,17 @@
 <button id="voice" type="button" title="Record a question">▂▅▇▅▂</button>
 <button id="action" title="Send">↑</button>
 </form>
-<section hidden id="settings"><strong>Settings</strong><p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
+<section hidden id="settings"><strong>Settings</strong>
+<div id="shortcuts">Ctrl+Space to show · Ctrl+Shift+Space to stop</div>
+<label><input id="pin" type="checkbox"> Keep bar expanded</label>
+<label><input id="automatic" type="checkbox"> Send after a pause in speech</label>
+<label><input id="conversation" type="checkbox"> Listen again after each spoken answer</label>
+<label><input id="web" type="checkbox"> Search online for voice and text questions</label><button id="monitor">Next display</button><p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
 <input id="secret" type="password" placeholder="Gemini API key" autocomplete="off" aria-label="Gemini API key">
 <button id="save">Use key</button><button id="quit">Quit SkyDesk</button></section>
 <section hidden id="picker"><strong>Share a window with Gemini</strong><p>Each request sends a snapshot of this window until you disconnect. Keep private information out of view.</p><select aria-label="Window" id="windows"></select><button id="share">Share</button></section>
 <button hidden id="sharing" title="Stop sharing"></button>
 <section hidden id="review"><strong id="proposal"></strong><p id="detail"></p><button id="reject">Cancel</button><button id="accept">Apply once</button></section>
 <section hidden id="past"></section>
-<output hidden aria-live="polite"></output>
+<output role="status" hidden aria-live="polite"></output>
 </main><script src="ui.js"></script></html>

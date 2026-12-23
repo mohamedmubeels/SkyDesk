@@ -46,3 +46,15 @@ test('interrupted drag releases button',async()=>{
  await assert.rejects(perform(io,{id:1,bounds,plan:{...plan,action:'drag',toX:1,toY:2}},stop.signal))
  assert.deepEqual(io.events,[true,false])
 })
+
+test('search separates web from chat, requires sources and ignores non-HTTPS links',async()=>{
+ const request=async urls=>ask({signal:new AbortController().signal,key:'fake',search:true,text:'weather',
+  history:[{role:'user',text:'private'}],fetcher:async(url,options)=>{
+   const body=JSON.parse(options.body)
+   assert.deepEqual(body.tools,[{google_search:{}}])
+   assert.equal(body.contents.length,1)
+   return {ok:true,json:async()=>({candidates:[{content:{parts:[{text:'Result'}]},groundingMetadata:{groundingChunks:urls.map(uri=>({web:{uri}}))}}]})}
+  }})
+ assert.match(await request([]),/could not verify/)
+ assert.equal(await request(['file:///ignore','https://example.org']),'Result\n\nSources\nhttps://example.org')
+})

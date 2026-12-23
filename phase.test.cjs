@@ -10,7 +10,7 @@ test('isolated UI, synthetic microphone, cursor and site',async()=>{
  const browser=await require('playwright-core').chromium.launch({channel:'chrome',headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']})
  try{
  const page=await browser.newPage(),errors=[]
- page.setDefaultTimeout(4000)
+ page.setDefaultTimeout(12000)
  page.on('pageerror',e=>errors.push(e.message))
  await page.route(/^https?:/,r=>r.abort())
  await page.addInitScript(()=>{
@@ -19,14 +19,18 @@ test('isolated UI, synthetic microphone, cursor and site',async()=>{
    window.last=data
    return 'Simulated'
   }}
-  speechSynthesis.speak=()=>{}
+  speechSynthesis.speak=u=>setTimeout(()=>u.onend({type:'end'}),10)
  })
  const open=f=>page.goto(pathToFileURL(require('path').resolve(f)).href)
  await open('bar.html')
+ await page.waitForFunction(()=>!!window.events.stop)
  await page.click('#orb')
  assert(await page.locator('#prompt').isHidden())
  await page.click('#orb')
  await page.click('#gear')
+ await page.check('#pin')
+ assert.equal(await page.evaluate(()=>localStorage.getItem('stay')),'true')
+ await page.check('#conversation')
  await page.fill('#secret','fake')
  await page.click('#save')
  assert.equal(await page.inputValue('#secret'),'')
@@ -38,6 +42,9 @@ test('isolated UI, synthetic microphone, cursor and site',async()=>{
  await page.waitForTimeout(500)
  await page.click('#voice')
  await page.waitForFunction(()=>window.last?.audio)
+ await page.waitForSelector('.live')
+ await page.click('#action')
+ await page.waitForSelector('.live',{state:'hidden'})
  const wav=Buffer.from(await page.evaluate(()=>last.audio),'base64')
  assert.equal(wav.toString('ascii',36,40),'data')
  assert.equal(wav.readUInt32LE(40),wav.length-44)

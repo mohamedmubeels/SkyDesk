@@ -43,6 +43,13 @@ function preview(plan){
  $('review').hidden=false
  reviewTimer=setTimeout(()=>desk.stop(),20000)
 }
+let conversation=false,speaking=false
+$('monitor').onclick=()=>desk.monitor()
+$('pin').checked=localStorage.getItem('stay')==='true'
+$('pin').onchange=()=>{localStorage.setItem('stay',String($('pin').checked));resetIdle()}
+desk.on('shortcuts',keys=>{
+ $('shortcuts').textContent=(keys.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
+})
 let idle,version=0,busy=false,rec,limit
 const resize=()=>desk.size(document.body.classList.contains('mini')?0:document.querySelector('main').offsetHeight+30)
 new ResizeObserver(resize).observe(document.querySelector('main'))
@@ -53,7 +60,7 @@ function compact(value){
 function resetIdle(){
  clearTimeout(idle)
  idle=setTimeout(()=>{
-  if(!busy && !rec && !source && $('picker').hidden && $('settings').hidden && $('past').hidden && !$('prompt').value && !form.matches(':hover,:focus-within')) compact(true)
+  if(!$("pin").checked && !speaking && !busy && !rec && !source && $('picker').hidden && $('settings').hidden && $('past').hidden && !$('prompt').value && !form.matches(':hover,:focus-within')) compact(true)
  },6000)
 }
 form.onmouseleave=resetIdle
@@ -65,6 +72,7 @@ function message(s){
  resetIdle()
 }
 function panel(id){
+ if(speaking)cancel()
  const open=$(id).hidden
  $('picker').hidden=$('past').hidden=$('settings').hidden=true
  $(id).hidden=!open
@@ -88,6 +96,7 @@ function working(v){
 }
 function release(){
  clearTimeout(limit)
+ if(rec)clearInterval(rec.sample)
  if(rec){
   rec.stream.getTracks().forEach(t=>t.stop())
   rec.ctx.close()
@@ -97,6 +106,7 @@ function release(){
 }
 function cancel(){
  version++
+ conversation=speaking=false
  clearTimeout(reviewTimer)
  $('review').hidden=$('picker').hidden=true
  release()
@@ -109,29 +119,39 @@ desk.on('expand',()=>{compact(false);$('prompt').focus()})
 document.onkeydown=e=>{if(e.key==='Escape'){desk.stop();$('settings').hidden=$('past').hidden=true}}
 async function send(text,audio){
  const id=++version
+ speaking=false
  speechSynthesis.cancel()
  working(true)
  $('settings').hidden=$('past').hidden=true
  message('Working…')
  try{
   $('picker').hidden=true
-  const answer=await desk.ask({text,audio,source})
+  const answer=await desk.ask({text,audio,source,search:!source&&$('web').checked})
   if(id!==version)return
   if(answer?.review){preview(answer);return}
   log.unshift((text||'Voice question')+'\n'+answer)
   log.length=Math.min(20,log.length)
   message(answer)
   if(audio){
-   const reply=new SpeechSynthesisUtterance(answer)
+   const reply=new SpeechSynthesisUtterance(answer.split('\n\nSources\n')[0])
    reply.lang='en-US'
+   speaking=true
+   $('action').textContent='■'
+   $('action').title='Stop'
+   reply.onend=reply.onerror=e=>{
+    if(id!==version)return
+    speaking=false
+    working(false)
+    if(e.type==='end'&&conversation && !answer.startsWith('Gemini returned') && !answer.includes('Settings') && !answer.startsWith('Could not') && !answer.startsWith('Screen request stopped')) $('voice').click()
+   }
    speechSynthesis.speak(reply)
   }
  }catch{if(id===version)message('Request failed.')}
- finally{if(id===version && $("review").hidden)working(false)}
+ finally{if(id===version && $("review").hidden){working(false);if(speaking){$("action").textContent="■";$("action").title="Stop"}}}
 }
 form.onsubmit=e=>{
  e.preventDefault()
- if(busy||rec)return desk.stop()
+ if(busy||rec||(speaking&&!$('prompt').value.trim()))return desk.stop()
  const text=$('prompt').value.trim()
  if(text){$('prompt').value='';send(text)}
 }
@@ -158,6 +178,8 @@ async function finish(){
 $('voice').onclick=async()=>{
  if(rec){if(rec.media.state==='recording')rec.media.stop();return}
  if(busy)return
+ conversation=$('conversation').checked
+ speaking=false
  const id=++version
  working(true)
  speechSynthesis.cancel()
@@ -169,10 +191,27 @@ $('voice').onclick=async()=>{
   rec={media,stream,chunks,ctx:new AudioContext({sampleRate:16000})}
   media.ondataavailable=e=>chunks.push(e.data)
   media.onstop=()=>{if(id===version)finish()}
+  $('settings').hidden=$('past').hidden=$('picker').hidden=true
   media.start()
+  if($('automatic').checked||conversation){
+   const analyser=rec.ctx.createAnalyser()
+   rec.ctx.createMediaStreamSource(stream).connect(analyser)
+   const samples=new Float32Array(analyser.fftSize)
+   let voiced=0,last=0
+   const started=performance.now()
+   rec.sample=setInterval(()=>{
+    if(media.state!=='recording'||version!==id)return
+    analyser.getFloatTimeDomainData(samples)
+    const rms=Math.sqrt(samples.reduce((n,v)=>n+v*v,0)/samples.length)
+    const now=performance.now()
+    if(rms>.018){voiced++;last=now}
+    if(voiced>=4&&now-last>900)media.stop()
+    else if(voiced<4&&now-started>8500){cancel();message('No speech detected. Recording stopped.')}
+   },60)
+  }
   limit=setTimeout(()=>{if(media.state==='recording')media.stop()},20000)
   $('voice').classList.add('live')
-  message('Listening · Tap the waveform again to send')
+  message(rec.sample?'Listening · Pause to send · ■ stops':'Listening · Tap the waveform again to send')
  }catch{stream?.getTracks().forEach(t=>t.stop());if(id===version){cancel();message('Microphone unavailable.')}}
 }
 resetIdle()
