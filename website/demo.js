@@ -553,6 +553,9 @@
     const rawUrl = typeof ext.downloadUrl === 'string'
       ? ext.downloadUrl
       : (configEl.dataset.downloadUrl || '');
+    const rawPreviewUrl = typeof ext.previewUrl === 'string'
+      ? ext.previewUrl
+      : (configEl.dataset.previewUrl || '');
     const version = typeof ext.version === 'string' && ext.version.trim()
       ? ext.version.trim()
       : (configEl.dataset.releaseVersion || '0.0.1-dev');
@@ -564,8 +567,10 @@
       : configEl.dataset.releaseVerified === 'true';
 
     const cleanUrl = rawUrl.trim();
-    const isSafeUrl = /^(https:\/\/|\.\/|\/[^/])/.test(cleanUrl);
-    const isVerified = verifiedFlag === true && isSafeUrl;
+    const cleanPreviewUrl = rawPreviewUrl.trim();
+    const safePattern = /^(https:\/\/|\.\/|\/[^/])/;
+    const isVerified = verifiedFlag === true && safePattern.test(cleanUrl);
+    const hasPreview = !isVerified && safePattern.test(cleanPreviewUrl);
 
     if (isVerified) {
       btn.setAttribute('href', cleanUrl);
@@ -575,6 +580,14 @@
       statusEl.classList.add('is-verified');
       versionEl.textContent = version;
       shaEl.textContent = sha256 || 'Provided with release';
+    } else if (hasPreview) {
+      btn.setAttribute('href', cleanPreviewUrl);
+      btn.setAttribute('aria-disabled', 'false');
+      btn.textContent = `Download unsigned preview (v${version})`;
+      statusEl.textContent = `Unsigned Developer Preview · v${version}`;
+      statusEl.classList.remove('is-verified');
+      versionEl.textContent = `${version} (unsigned preview)`;
+      shaEl.textContent = sha256 || 'Pending build hash';
     } else {
       btn.removeAttribute('href');
       btn.setAttribute('aria-disabled', 'true');
