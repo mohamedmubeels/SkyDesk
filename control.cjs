@@ -20,7 +20,9 @@ function native(){
    const b=Buffer.alloc(16),pid=Buffer.alloc(4)
    if(!thread(id,pid)||iconic(id)||getRect(id,9,b,16)!==0)throw Error('Unavailable window')
    const x=b.readInt32LE(),y=b.readInt32LE(4)
-   return {x,y,width:b.readInt32LE(8)-x,height:b.readInt32LE(12)-y,pid:pid.readUInt32LE()}
+   const width=b.readInt32LE(8)-x,height=b.readInt32LE(12)-y
+   if(width<=0||height<=0)throw Error('Unavailable window')
+   return {x,y,width,height,pid:pid.readUInt32LE()}
   },
   focus,active,
   clear:()=>![1,2,4,16,17,18,91,92].some(key=>down(key)<0),
@@ -39,7 +41,7 @@ function native(){
   }
  }
 }
-function same(a,b){return ['x','y','width','height','pid'].every(k=>a[k]===b[k])}
+function same(a,b){return Boolean(a&&b)&&['x','y','width','height','pid'].every(k=>a[k]===b[k])}
 async function perform(io,{id,bounds,plan},signal){
  const start=target(bounds,plan.x,plan.y)
  const end=plan.action==='drag'?target(bounds,plan.toX,plan.toY):start
@@ -83,8 +85,10 @@ async function perform(io,{id,bounds,plan},signal){
    io.type(plan.text)
   }
  }finally{
-  const p=io.pos()
-  if(p.x===last.x&&p.y===last.y)io.move(origin)
+  try{
+   const p=io.pos()
+   if(p.x===last.x&&p.y===last.y)io.move(origin)
+  }catch{}
  }
 }
 module.exports={native,perform,same}

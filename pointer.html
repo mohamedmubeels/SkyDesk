@@ -1,15 +1,18 @@
-<!doctype html><title>SkyDesk Pointer</title><style>
-body{overflow:hidden;margin:0}
-svg{position:absolute;width:34px;filter:drop-shadow(0 3px 4px #0005)}
-</style><svg viewBox="0 0 34 40"><path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="white" stroke-width="2.4"/></svg>
-<script>
-desk.on('move',point=>{
- const arrow=document.querySelector('svg')
- arrow.getAnimations().forEach(a=>a.cancel())
- if(point){
-  arrow.animate([{left:'25%',top:'65%'},{left:(point.x-3)+'px',top:(point.y-3)+'px'}],{duration:480,easing:'ease-out',fill:'forwards'})
-  return
- }
- arrow.animate([{left:'15%',top:'72%'},{left:'45%',top:'31%'},{left:'73%',top:'53%'}],{duration:1700,easing:'cubic-bezier(.3,0,.2,1)',fill:'forwards'})
-})
-</script>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'">
+  <title>SkyDesk Pointer</title>
+  <link rel="stylesheet" href="pointer.css">
+</head>
+<body>
+  <svg id="drag-line" class="drag-line" aria-hidden="true" hidden>
+    <line id="drag-segment" x1="0" y1="0" x2="0" y2="0"/>
+  </svg>
+  <svg id="arrow" class="arrow" viewBox="0 0 34 40" aria-hidden="true">
+    <path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>
+  </svg>
+  <script src="pointer.js"></script>
+</body>
+</html>

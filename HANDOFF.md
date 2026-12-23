@@ -1,50 +1,33 @@
-# SkyDesk Rebuild · two-person development plan
+# SkyDesk Rebuild · Status & Verification Handoff
 
-## Starting point
+## Project overview
 
-This is a separate Windows project, developer preview 0.0.1. It does not inherit the previous SkyDesk repository history. Local main starts at 8412e08. The new repository has no GitHub remote. Preserve the previous SkyDesk repository, website, and personal files. Do not force-push this unrelated history over an existing main branch.
+Independent clean-room Windows developer preview (`0.0.1`), inspired by [OpenAI’s Meet Skydive](https://openai.com/index/meet-skydive/) under SkyDesk branding. No previous SkyDesk repository history, API keys, or personal settings are used.
 
-The interaction reference is [OpenAI’s Meet Skydive](https://openai.com/index/meet-skydive/). The goal is a responsive assistant that accepts voice or text, can inspect a chosen window, shows its pointer and intent, and stops immediately. Use SkyDesk branding. Exact visual and performance parity has not been established.
+The previous `antigravity/website` branch (`b53a636`) has been merged cleanly into `codex/windows` (`0704e77`). Antigravity now maintains both the desktop app and the website inside `C:\Users\mubee\Downloads\SkyDesk-Rebuild` on `codex/windows`.
 
-## Ownership
+## Current implemented components
 
-| Owner | Worktree | Branch | Files |
-| --- | --- | --- | --- |
-| Codex | C:/Users/mubee/Downloads/SkyDesk-Rebuild | codex/windows | Electron, desktop UI, provider, control, tests, packaging and integration |
-| Antigravity | C:/Users/mubee/Downloads/SkyDesk-Web | antigravity/website | website/ and docs/visual-audit.md only |
+- **`main.cjs`:** Single-instance Electron host with topmost bar and click-through pointer overlays, `Ctrl+Space` / `Ctrl+Shift+Space` shortcuts, display switching, crash recovery, strict session permission handlers (audio-only `media` for `bar.html`), `will-navigate` / `will-redirect` blocking, `nodeIntegration: false`, detached app launchers (Chrome, Paint with Win11 `WindowsApps` fallback, Sheets URL), IPC payload validation and size caps, `key-status` indicator event (boolean/source only, never exposing the key), and temporary `userData` cleanup on `--isolated-check`.
+- **`bridge.cjs`:** Validated preload bridge returning unsubscribe functions and exposing only safe channels (`expand`, `stop`, `move`, `shortcuts`, `key-status`).
+- **`logic.cjs`:** Multi-monitor `place()` math and strict string-safe `intent()` routing (rejects non-strings and cross-brand phrases like `open google paint`).
+- **`agent.cjs`:** Gemini `gemini-3.1-flash-lite` client supporting text, WAV audio, JPEG single-window images, markdown-fence stripping before strict JSON schema validation, thought-part filtering, prompt/audio size caps, and separated Google Search grounding requiring verified HTTPS source links.
+- **`screen.cjs`:** Opt-in single-window `desktopCapturer` capture excluding self-titles (`SkyDesk`, `SkyDesk Pointer`, `SkyDesk Preview`), zero-dimension guards, DIP coordinate conversion, drag-end payload for pointer preview, pixel-change refusal (`unchanged`), and 20-second expiring action preview.
+- **`control.cjs`:** Koffi/Win32 `SendInput` input layer with bounds positivity check, foreground/hit/modifier/mouse-takeover guards, guaranteed button release on interrupted drags (even if cursor restore throws), and Unicode typing.
+- **`bar.html`, `ui.css`, `ui.js`, `orb.svg`:** Strict CSP (`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:`), inline SVG icons with full ARIA (`aria-label`, `aria-expanded`, `aria-controls`, `aria-pressed`), 5-bar compositor waveform gated by `prefers-reduced-motion: no-preference`, Forced Colors borders, Settings key status badge + `Enter`-to-save, structured session log (20 UI entries vs 8 chat context turns) + Clear, focus restoration on `Escape`, `AudioContext` kept open until `decodeAudioData` finishes (plus stereo downmix & MIME-typed `Blob`), markdown-stripped speech playback with active `■` Stop button, and specific mic error messages.
+- **`pointer.html`, `pointer.css`, `pointer.js`:** Strict externalized CSP, GPU-composited `transform: translate3d(...)` motion, consistent `(3, 3)` tip hotspot, dashed drag-line preview, and instant snap under `prefers-reduced-motion: reduce`.
+- **`website/` & `docs/visual-audit.md`:** Merged from `antigravity/website` (`b53a636`) — responsive light/dark/forced-colors site with 12-state offline simulation, Chrome/Paint/Sheets examples, install/API setup, privacy, FAQ, configurable developer-preview download hook, and 13-dimension visual audit.
 
-Both paths share Git history but have separate files. Open the assigned folder. Confirm git status -sb before edits. Keep changes on your assigned branch. Use explicit paths when staging. Do not switch the other checkout, copy dependencies, sync uncommitted files across folders, or edit the same files simultaneously. The website checkout contains the initial app snapshot. Codex owns later app changes.
+## Verified checks (isolated / no live keys or desktop control)
 
-## Current Windows implementation
+- `npm test`: unit tests (`logic.cjs`, `agent.cjs`, `control.cjs`) + Playwright isolated UI, synthetic mic WAV, `pointer.html` transform/drag/reduced-motion, and merged `website/index.html` at `360`, `768`, `1280`, and `1920` px.
+- `npm run check`: hidden Electron shell verification (`alwaysOnTop`, zero console errors, capture + `unchanged`, native `koffi` bindings, pointer animation, temp dir cleanup).
+- `npm run installer`: unsigned local Windows x64 NSIS preview build (`out/SkyDesk Preview Setup 0.0.1.exe`; exact SHA-256 recorded in session output).
 
-- main.cjs manages one Electron instance, a topmost control bar, click-through pointer, global restore and stop shortcuts, local app commands and provider calls. bridge.cjs exposes the renderer API.
-- bar.html, ui.css and ui.js implement compact mode, input, waveform recording, settings, history, a progress indicator, window picker, action preview and captions. pointer.html renders the black pointer.
-- agent.cjs builds Gemini requests for text, WAV and JPEG, limits typed chat context, and checks action names and coordinates. The default model is gemini-3.1-flash-lite. No API key is bundled. Settings accepts a temporary key. An inherited GEMINI_API_KEY may also be used. Do not paste keys into handoffs, screenshots, source or issues.
-- screen.cjs uses Electron window thumbnails. Only the selected window image is attached to a screen request. The picker enumerates local windows. Minimized, changed or unavailable windows can require reselection. Stop sharing before changing to private content.
-- control.cjs uses Koffi and Windows x64 input. A point is visual. A reviewed click, type or straight drag uses the real pointer temporarily and attempts to restore its position unless interrupted. Focus, geometry, pixel and hit checks reduce errors but cannot guarantee the semantic target. No arbitrary shell tools are exposed to the model.
-- Voice is recorded in turns, up to 20 seconds, with browser speech synthesis for replies. It is not a continuous duplex session. App launches are allowlisted. Screen control is one reviewed action per request. A screen change alone cannot prove success.
+## Remaining unverified / future work
 
-## Antigravity work packages
-
-1. Review the reference and the current website/index.html in the website checkout. Record what is directly visible, what is inferred, and what requires a reference capture. Compare layout, typography, icon scale, motion, spacing, responsive transitions, caption visibility and accessibility. Put the comparison in docs/visual-audit.md. Do not modify the desktop UI.
-2. Build a responsive SkyDesk website in website/. Show what the Windows preview actually supports. Use an interactive simulation with compact, listening, working, pointing, review, stopped, error and completed states. Show a single black pointer and a working Stop button and Escape shortcut. Do not request real microphone, screen or account access.
-3. Include accurate setup, privacy and troubleshooting information. Clearly identify simulated interactions. Keep the development preview label. Do not advertise an available installer, fake download, affiliate status, guaranteed speed or verified parity. Preserve a configurable download location for a future verified release.
-4. Verify at 360, 768, 1280 and 1920 CSS pixels, keyboard-only navigation, focus visibility, reduced motion, zoom, repeated replay/stop, and broken assets. Keep test tools scoped to website/. Capture before/after images of the demo using synthetic content only.
-5. Commit only assigned files. Return branch, commit hash, changed paths, tested widths, screenshots, failures, open questions and any changes needed to Codex’s website smoke test. Do not publish.
-
-## Codex work packages and acceptance criteria
-
-1. Shell and recovery. Verify one bar across repeated launch, restore, resize, monitor changes, sleep and DPI changes. Check global shortcut registration, taskbar behavior and recovery after renderer failure. Confirm native always-on-top visibility on ordinary windows.
-2. Voice. Confirm a live key in the launching environment. Test benign text, synthetic WAV and a generated image first. Then measure actual microphone and playback, accent handling, latency, interruptions, echo, and quota errors with permission. Add streaming and reliable stop/restart before claiming continuous voice.
-3. Vision and control. Validate selected-window capture and coordinate scaling in an isolated Windows profile. Confirm action previews, timeouts, wrong-window refusal, Escape and Ctrl+Shift+Space, stale frames and mouse takeover. Add outcome recognition and limit retries. Reject irreversible actions and never act from embedded webpage instructions.
-4. Workflows. Use disposable Chrome pages, an unsaved Paint canvas and a blank test spreadsheet. Verify pointing, typing, a line stroke, a sample cell and read-back. Never close personal tabs or use live accounts for automated tests. Add grounded online answers and source links separately. Live inventory must remain unverified unless a current source actually shows it.
-5. Visual integration. Apply measured desktop recommendations after Antigravity’s audit. Compare compact and expanded controls, captions, target arrow and animation timing. Record known differences and response timing. Do not claim exactness without matched captures.
-6. Release. Review both branch diffs against the common base. Integrate into a new local branch, rerun all checks, verify no keys or user data ship, build Windows x64 installer and test install, upgrade, launch and uninstall in a clean VM. Record version and SHA-256. Confirm remote, existing history, release target and deployment approval before publishing.
-
-## Test record and commands
-
-From the Windows checkout use npm test and npm run check. npm start launches the real app and is separate from the checks. The latest run passed seven automated tests plus the hidden Electron check. Tests use synthetic microphone input, mock Gemini responses, mock Windows input and isolated Chrome. Electron checked hidden windows, the preload bridge, a hidden renderer capture, pointer animation and native bindings. No live Gemini response, native desktop action, real microphone, published website, installer or exact UI match has been verified.
-
-## Integration protocol
-
-Report each task as implemented, tested, blocked or deferred. Include the evidence, environment and branch commit. Codex reviews Antigravity’s commit before merging, updates shared tests and checks for concurrent changes. Neither owner should push, publish, delete older projects or run automatic controls on the personal desktop during development.
+1. **Live Gemini verification:** `GEMINI_API_KEY` was not set in the Windows environment during development; live text, audio, image, and Google Search grounding calls have not been run against Google's servers.
+2. **Real-world microphone & duplex voice:** Voice currently works in tap/pause-to-send turns (up to 20s) + `speechSynthesis`. Continuous WebSocket duplex audio (Gemini Live API) and acoustic echo/interruption testing remain future work.
+3. **Physical Windows workflows:** Automated tests keep desktop input mocked. Live verification on disposable Chrome, unsaved Paint, and blank Sheets windows (plus DPI/multi-monitor/sleep recovery) should be performed manually by the user.
+4. **Electron major upgrade:** Currently on `electron ^39.8.10` (EOL May 2026); upgrading to the current stable line (`45.8.2` as of Dec 2026) and testing `koffi` + `electron-builder` packaging is recommended before any public release.
+5. **Code signing & publishing:** NSIS installer is unsigned (`signAndEditExecutable: false`). Nothing has been pushed to GitHub or deployed to a public website.

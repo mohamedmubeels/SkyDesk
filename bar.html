@@ -1,26 +1,104 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'"><title>SkyDesk</title>
-<link rel="stylesheet" href="ui.css">
-<main>
-<form>
-<button id="orb" type="button" title="Change bar size" aria-label="Change bar size">➤</button>
-<input id="prompt" aria-label="Command" placeholder="Talk or type" maxlength="4000">
-<button id="screen" type="button" title="Choose a window" aria-label="Choose a window"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="2" y="4" width="20" height="14" rx="3"/><path d="M12 18v3m-5 0h10"/></svg></button>
-<button id="history" type="button" title="Session history">↺</button>
-<button id="gear" type="button" title="Settings">⚙</button>
-<button id="voice" type="button" title="Record a question">▂▅▇▅▂</button>
-<button id="action" title="Send">↑</button>
-</form>
-<section hidden id="settings"><strong>Settings</strong>
-<div id="shortcuts">Ctrl+Space to show · Ctrl+Shift+Space to stop</div>
-<label><input id="pin" type="checkbox"> Keep bar expanded</label>
-<label><input id="automatic" type="checkbox"> Send after a pause in speech</label>
-<label><input id="conversation" type="checkbox"> Listen again after each spoken answer</label>
-<label><input id="web" type="checkbox"> Search online for voice and text questions</label><button id="monitor">Next display</button><p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
-<input id="secret" type="password" placeholder="Gemini API key" autocomplete="off" aria-label="Gemini API key">
-<button id="save">Use key</button><button id="quit">Quit SkyDesk</button></section>
-<section hidden id="picker"><strong>Share a window with Gemini</strong><p>Each request sends a snapshot of this window until you disconnect. Keep private information out of view.</p><select aria-label="Window" id="windows"></select><button id="share">Share</button></section>
-<button hidden id="sharing" title="Stop sharing"></button>
-<section hidden id="review"><strong id="proposal"></strong><p id="detail"></p><button id="reject">Cancel</button><button id="accept">Apply once</button></section>
-<section hidden id="past"></section>
-<output role="status" hidden aria-live="polite"></output>
-</main><script src="ui.js"></script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>SkyDesk</title>
+  <link rel="stylesheet" href="ui.css">
+</head>
+<body>
+  <main>
+    <form id="command-form">
+      <button id="orb" type="button" title="Toggle compact mode" aria-label="Toggle compact mode" aria-expanded="true" aria-controls="bar-controls"></button>
+      <div id="bar-controls" class="bar-controls">
+        <input id="prompt" aria-label="Command" placeholder="Talk or type" maxlength="4000" autocomplete="off">
+        <button id="screen" type="button" title="Choose a window" aria-label="Choose a window" aria-expanded="false" aria-controls="picker">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="20" height="14" rx="3"/>
+            <path d="M12 18v3m-5 0h10"/>
+          </svg>
+        </button>
+        <button id="history" type="button" title="Session history" aria-label="Session history" aria-expanded="false" aria-controls="past">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M4.5 9.2A5.8 5.8 0 1 1 6.2 14M4.5 9.2V5.5M4.5 9.2h3.7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <button id="gear" type="button" title="Settings" aria-label="Settings" aria-expanded="false" aria-controls="settings">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+        </button>
+        <button id="voice" type="button" title="Record a question" aria-label="Record a question" aria-pressed="false">
+          <span class="wave" aria-hidden="true">
+            <span class="wave-bar wave-bar-1"></span>
+            <span class="wave-bar wave-bar-2"></span>
+            <span class="wave-bar wave-bar-3"></span>
+            <span class="wave-bar wave-bar-4"></span>
+            <span class="wave-bar wave-bar-5"></span>
+          </span>
+        </button>
+        <button id="action" type="submit" title="Send" aria-label="Send">
+          <svg class="icon-send" aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <path d="M10 15.5V4.8M5.8 9 10 4.8 14.2 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-stop" aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none">
+            <rect x="6" y="6" width="8" height="8" rx="1.8" fill="currentColor"/>
+          </svg>
+        </button>
+      </div>
+    </form>
+
+    <section hidden id="settings" aria-label="Settings">
+      <div class="panel-head">
+        <strong>Settings</strong>
+        <span id="key-status" class="key-badge">Key: Not set</span>
+      </div>
+      <div id="shortcuts">Ctrl+Space to show · Ctrl+Shift+Space to stop</div>
+      <label><input id="pin" type="checkbox"> Keep bar expanded</label>
+      <label><input id="automatic" type="checkbox"> Send after a pause in speech</label>
+      <label><input id="conversation" type="checkbox"> Listen again after each spoken answer</label>
+      <label><input id="web" type="checkbox"> Search online for voice and text questions</label>
+      <button id="monitor" type="button">Next display</button>
+      <p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
+      <div class="key-row">
+        <input id="secret" type="password" placeholder="Gemini API key" autocomplete="off" aria-label="Gemini API key">
+        <button id="save" type="button">Use key</button>
+        <button id="quit" type="button">Quit SkyDesk</button>
+      </div>
+    </section>
+
+    <section hidden id="picker" aria-label="Share a window">
+      <strong>Share a window with Gemini</strong>
+      <p>Each request sends a snapshot of this window until you disconnect. Keep private information out of view.</p>
+      <div class="picker-row">
+        <select aria-label="Window" id="windows"></select>
+        <button id="share" type="button">Share</button>
+      </div>
+    </section>
+
+    <button hidden id="sharing" type="button" title="Stop sharing" aria-label="Stop sharing window"></button>
+
+    <section hidden id="review" aria-label="Action preview">
+      <strong id="proposal"></strong>
+      <p id="detail"></p>
+      <div class="review-actions">
+        <button id="reject" type="button">Cancel</button>
+        <button id="accept" type="button">Apply once</button>
+      </div>
+    </section>
+
+    <section hidden id="past" aria-label="Session history">
+      <div class="panel-head">
+        <strong>Session log (last 20)</strong>
+        <button id="clear-past" type="button" class="mini-btn">Clear</button>
+      </div>
+      <p class="past-note">Chat context sends the latest 8 turns (reset when switching shared windows).</p>
+      <div id="past-items"></div>
+    </section>
+
+    <output role="status" hidden aria-live="polite"></output>
+  </main>
+  <script src="ui.js"></script>
+</body>
+</html>

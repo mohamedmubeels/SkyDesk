@@ -2,16 +2,17 @@ const {desktopCapturer,screen}=require('electron')
 const {ask,target}=require('./agent.cjs')
 const {native,perform,same}=require('./control.cjs')
 const {setTimeout:wait}=require('node:timers/promises')
+const SELF_TITLES=new Set(['SkyDesk','SkyDesk Pointer','SkyDesk Preview'])
 function session(bar,pointer){
  const io=native()
  let pending,timeout,choices=new Map()
  function clear(){
   pending=null
   clearTimeout(timeout)
-  pointer.hide()
+  if(!pointer.isDestroyed())pointer.hide()
  }
  function valid(s){
-  return /^window:\d+:/.test(s.id)&&s.name&&s.name!=='SkyDesk'&&s.name!=='SkyDesk Pointer'
+  return /^window:\d+:/.test(s.id)&&s.name&&!SELF_TITLES.has(s.name)
  }
  async function list(){
   const windows=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:0,height:0}})
@@ -19,6 +20,7 @@ function session(bar,pointer){
   return Array.from(choices,([id,name])=>({id,name}))
  }
  async function capture(source,signal){
+  if(typeof source!=='string')throw Error('Select window')
   const id=Number(source.split(':')[1])
   if(!choices.has(source)||!Number.isSafeInteger(id)||id<=0)throw Error('Select window')
   const bounds=io.bounds(id)
@@ -27,6 +29,7 @@ function session(bar,pointer){
   const win=windows.find(s=>s.id===source&&s.name===choices.get(source))
   if(!win||win.thumbnail.isEmpty()||!same(bounds,io.bounds(id)))throw Error('Select window')
   const size=win.thumbnail.getSize()
+  if(!size.width||!size.height||!bounds.width||!bounds.height)throw Error('Unexpected window dimensions')
   if(Math.abs(size.width/size.height/(bounds.width/bounds.height)-1)>.04)throw Error('Unexpected window dimensions')
   return {id,bounds,image:win.thumbnail}
  }
@@ -34,10 +37,16 @@ function session(bar,pointer){
   const p=screen.screenToDipPoint(target(bounds,plan.x,plan.y))
   const area=screen.getDisplayNearestPoint(p).bounds
   pointer.setBounds(area)
-  return {x:p.x-area.x,y:p.y-area.y}
+  const payload={x:p.x-area.x,y:p.y-area.y}
+  if(plan.action==='drag'){
+   const end=screen.screenToDipPoint(target(bounds,plan.toX,plan.toY))
+   payload.to={x:end.x-area.x,y:end.y-area.y}
+  }
+  return payload
  }
  function indicate(point,ms){
   clearTimeout(timeout)
+  if(pointer.isDestroyed())return
   pointer.showInactive()
   pointer.webContents.send('move',point)
   timeout=setTimeout(clear,ms)
@@ -77,7 +86,7 @@ function session(bar,pointer){
 }
 function unchanged(a,b,plan){
  const size=a.getSize(),other=b.getSize()
- if(size.width!==other.width||size.height!==other.height)return false
+ if(!size.width||!size.height||size.width!==other.width||size.height!==other.height)return false
  const pixels=a.toBitmap(),next=b.toBitmap()
  const p=target({x:0,y:0,...size},plan.x,plan.y)
  let changed=0
