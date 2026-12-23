@@ -12,6 +12,18 @@ test('windows and commands',()=>{
   ['open google chrome','chrome'],
   ['open   Paint','paint'],
   ['launch Google Sheets','sheets'],
+  ['open notepad','notepad'],
+  ['open calculator','calculator'],
+  ['open file explorer','explorer'],
+  ['open task manager','task-manager'],
+  ['open settings','settings'],
+  ['open display settings','display-settings'],
+  ['open sound settings','sound-settings'],
+  ['open wi-fi settings','wifi-settings'],
+  ['open bluetooth settings','bluetooth-settings'],
+  ['open dark mode settings','theme-settings'],
+  ['open powershell','ask'],
+  ['delete all files','ask'],
   ['please demo the cursor','demo'],
   ['demo cursor','demo'],
   ['open google paint','ask'],
@@ -252,20 +264,36 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   assert.equal(await page.evaluate(()=>localStorage.getItem('duplex')),'true')
   await page.click('#gear')
 
-  // 2. Shared-window source active routes #voice through turn-based desk.ask instead of liveStart
+  // 2. Shared-screen/window with #duplex ON streams live voice + screen and accepts live review events
   await page.click('#screen')
   await page.click('#share')
   await page.waitForSelector('#sharing')
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'window:9:0')
+  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Notes',reply:'Proposed live click'}))
+  await page.waitForSelector('#review')
+  assert.match(await page.innerText('#proposal'),/CLICK · Notes/)
+  await page.click('#sharing')
+  await page.waitForSelector('#sharing',{state:'hidden'})
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+  await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
+
+  // 2b. Unchecked #duplex falls back to turn-based desk.ask
+  await page.click('#gear')
+  await page.uncheck('#duplex')
+  await page.click('#gear')
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
   await page.waitForTimeout(250)
   await page.click('#voice')
   await page.waitForFunction(()=>window.askCalls.length===1)
-  assert.equal(await page.evaluate(()=>window.askCalls[0].source),'window:9:0')
   assert(await page.evaluate(()=>Boolean(window.askCalls[0].audio)))
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),0)
-  await page.click('#sharing')
-  await page.waitForSelector('#sharing',{state:'hidden'})
+  await page.click('#gear')
+  await page.check('#duplex')
+  await page.click('#gear')
 
   // 3. Duplex live start -> AudioWorklet 16kHz PCM16 capture emits liveAudio chunks
   await page.click('#voice')
@@ -273,6 +301,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   assert.equal(await page.getAttribute('#voice','aria-pressed'),'true')
   assert.equal(await page.evaluate(()=>window.workletRegistered),true)
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'')
   await page.waitForFunction(()=>window.liveAudioChunks.length>=1)
   const firstChunk=Buffer.from(await page.evaluate(()=>window.liveAudioChunks[0]),'base64')
   assert(firstChunk.length>0&&firstChunk.length%2===0,'Expected even-byte PCM16 chunk')

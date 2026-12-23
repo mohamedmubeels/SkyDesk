@@ -3,6 +3,7 @@ const assert=require('node:assert/strict')
 const {
  LIVE_MODEL,
  MAX_LIVE_AUDIO_CHUNK_BASE64,
+ MAX_LIVE_VIDEO_CHUNK_BASE64,
  redactSecrets,
  createLiveSession
 }=require('./live.cjs')
@@ -397,12 +398,29 @@ test('mixed async Blob frame followed by sync Uint8Array and string frames prese
  ws.emit('message',{data:JSON.stringify({serverContent:{turnComplete:true}})})
 
  await new Promise(r=>setTimeout(r,50))
- assert.deepEqual(events,[
+  assert.deepEqual(events,[
   {type:'ready'},
   {type:'output-transcript',text:'First blob'},
   {type:'turn-complete'},
   {type:'output-transcript',text:'Delayed blob'},
   {type:'turn-complete'}
  ])
+ session.close()
+})
+
+test('sendVideo sends realtimeInput.video only when ready, enforces mimeType and size cap',async()=>{
+ const {MockWebSocket,sockets}=makeMockWebSocket()
+ const session=createLiveSession({key:'fake-key',WebSocketImpl:MockWebSocket})
+ assert.equal(session.sendVideo('AAAA'),false)
+ const p=session.start()
+ sockets[0].open()
+ assert.equal(session.sendVideo('AAAA'),false)
+ sockets[0].serverMessage({setupComplete:{}})
+ await p
+ assert.equal(session.sendVideo('/9j/4AAQ','image/jpeg'),true)
+ assert.deepEqual(sockets[0].sent.at(-1),{realtimeInput:{video:{data:'/9j/4AAQ',mimeType:'image/jpeg'}}})
+ assert.equal(session.sendVideo('AAAA','image/gif'),false)
+ assert.equal(session.sendVideo(''),false)
+ assert.equal(session.sendVideo('A'.repeat(MAX_LIVE_VIDEO_CHUNK_BASE64+1)),false)
  session.close()
 })

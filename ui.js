@@ -195,7 +195,7 @@ function renderLiveOutput(){
  if(modelTranscript)parts.push(modelTranscript)
  if(liveSources.length)parts.push('Sources\n'+liveSources.join('\n'))
  const text=parts.join('\n\n')
- note.textContent=text||'Live voice · Speak naturally · ■ stops'
+ note.textContent=text||(source?'Live voice + screen · Speak naturally · ■ stops':'Live voice · Speak naturally · ■ stops')
  note.hidden=false
  note.scrollTop=note.scrollHeight
  if(liveWarning)note.setAttribute('data-state','warning')
@@ -306,6 +306,7 @@ desk.on('live-event',ev=>{
  if(ev.type==='input-transcript'){if(ev.text){userTranscript+=ev.text;renderLiveOutput()}return}
  if(ev.type==='output-transcript'){if(ev.text){modelTranscript+=ev.text;renderLiveOutput()}return}
  if(ev.type==='status'){if(ev.text){modelTranscript=modelTranscript?modelTranscript+'\n'+ev.text:ev.text;renderLiveOutput()}return}
+ if(ev.type==='review'){preview(ev);return}
  if(ev.type==='sources'){
   if(Array.isArray(ev.urls)&&ev.urls.length){
    liveSources=[...new Set([...liveSources,...ev.urls])].slice(0,5)
@@ -425,7 +426,7 @@ $('voice').onclick=async()=>{
  if(liveActive){cancel();return}
  if(rec){if(rec.media.state==='recording')rec.media.stop();return}
  if(busy)return
- const useDuplex=!source&&Boolean($('duplex')?.checked)&&typeof desk.liveStart==='function'
+ const useDuplex=Boolean($('duplex')?.checked)&&typeof desk.liveStart==='function'
  if(useDuplex){
   const id=++version
   speaking=false
@@ -433,14 +434,14 @@ $('voice').onclick=async()=>{
   working(true)
   $('settings').hidden=$('past').hidden=$('picker').hidden=true
   syncPanelsAria()
-  message('Connecting live voice…')
+  message(source?'Connecting live voice + screen…':'Connecting live voice…')
   let stream,captureCtx,playCtx
   try{
    playCtx=new AudioContext({sampleRate:24000})
    await playCtx.resume().catch(()=>{})
    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
-   const res=await desk.liveStart({search:$('web').checked})
+   const res=await desk.liveStart({search:$('web').checked,source})
    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return}
    if(!res?.ok){
     stream.getTracks().forEach(t=>t.stop())

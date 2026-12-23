@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Tests-17%2F17%20Passing-15803d" alt="17/17 Passing" />
+  <img src="https://img.shields.io/badge/Tests-18%2F18%20Passing-15803d" alt="18/18 Passing" />
 </p>
 
 [One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
@@ -41,13 +41,13 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.1-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,122,097` bytes (`~116.5 MiB`) |
+| **File Size** | `122,125,177` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8` |
+| **Installer SHA-256** | `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c` |
 | **Unpacked App SHA-256** | `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c`.
 
 **Verify the download in PowerShell:**
 
@@ -109,8 +109,8 @@ flowchart LR
 
 ### Dual Voice Modes
 
-- **Continuous Duplex Voice (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked) whenever no window is shared. Captures 16 kHz mono PCM16 in an `AudioWorklet` (with `ScriptProcessorNode` fallback outside Electron/HTTP contexts), streams to Gemini Live over a main-process WebSocket (keeping API keys out of the renderer), plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, displays live transcripts, supports `#web` Google Search grounding, allows mid-session typed steering from `#prompt`, and runs allowlisted commands via `run_desktop_command`.
-- **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used automatically when you share a window (`source` active, which requires structured JSON `{ action, x, y }` plans for `#review` and `pointer.html`), when `#duplex` is unchecked, or for standalone typed questions. Records WAV audio up to 20 seconds (optional RMS pause-to-send) and speaks replies via `speechSynthesis` while keeping the `■` Stop button active.
+- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). When you choose **Entire screen** or a single window in the monitor picker, SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, displays live transcripts, supports `#web` Google Search grounding, allows mid-session typed steering from `#prompt`, points immediately with `point_on_screen`, launches allowlisted apps & Windows Settings via `run_desktop_command`, lists standard user folders read-only via `list_user_folder`, and surfaces 20s expiring **Apply once** previews for `click_on_screen`, `type_on_screen`, and `drag_on_screen`.
+- **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used when `#duplex` is unchecked or for standalone typed questions (WAV audio up to 20s, optional RMS pause-to-send, `speechSynthesis` reply with active `■` Stop button, and single-snapshot JSON action previews).
 
 ---
 
@@ -251,10 +251,7 @@ flowchart TD
 
 ### Built-in Local Commands (No API Call Required)
 
-- `demo cursor` *(or `please demo the cursor`)* — Animates the separate black pointer across the screen while leaving your mouse free.
-- `open Chrome` *(or `launch Google Chrome`)* — Launches Chrome detached from a standard install path.
-- `open Paint` *(or `launch Microsoft Paint`)* — Launches MS Paint (supports both `System32\mspaint.exe` and Windows 11 `WindowsApps\mspaint.exe`).
-- `open Google Sheets` *(or `open Sheets`)* — Opens `https://sheets.google.com/` in your default browser.
+- `demo cursor`, `open Chrome`, `open Paint`, `open Google Sheets`, `open Notepad`, `open Calculator`, `open File Explorer`, `open Task Manager`, and Windows Settings pages (`open Settings`, `open Display settings`, `open Sound settings`, `open Wi-Fi settings`, `open Bluetooth settings`, `open Dark mode settings`). *(No unrestricted shell execution or file deletion is exposed to the model.)*
 
 ### Gemini API Key Setup
 
@@ -350,7 +347,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `ef89d29880a4a0b9c3d935a510afbad0aca1e355aab38706142721060a1820b8`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>

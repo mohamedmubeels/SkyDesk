@@ -1,5 +1,6 @@
 const LIVE_MODEL='gemini-3.8-live'
 const MAX_LIVE_AUDIO_CHUNK_BASE64=262144
+const MAX_LIVE_VIDEO_CHUNK_BASE64=1500000
 const MAX_TEXT=4000
 const SETUP_TIMEOUT_MS=15000
 const LIVE_ENDPOINT='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent'
@@ -288,6 +289,20 @@ function createLiveSession({
   })
  }
 
+ function sendVideo(base64,mimeType='image/jpeg'){
+  if(!isReady())return false
+  if(typeof base64!=='string'||!base64.length||base64.length>MAX_LIVE_VIDEO_CHUNK_BASE64)return false
+  if(mimeType!=='image/jpeg'&&mimeType!=='image/png')return false
+  return sendJson({
+   realtimeInput:{
+    video:{
+     data:base64,
+     mimeType
+    }
+   }
+  })
+ }
+
  function sendText(text){
   if(!isReady())return false
   if(typeof text!=='string')return false
@@ -314,6 +329,7 @@ function createLiveSession({
   start,
   sendAudio,
   sendAudioEnd,
+  sendVideo,
   sendText,
   sendToolResponse,
   close,
@@ -325,6 +341,7 @@ function createLiveSession({
 module.exports={
  LIVE_MODEL,
  MAX_LIVE_AUDIO_CHUNK_BASE64,
+ MAX_LIVE_VIDEO_CHUNK_BASE64,
  redactSecrets,
  createLiveSession
 }

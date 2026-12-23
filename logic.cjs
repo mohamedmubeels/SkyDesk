@@ -10,6 +10,16 @@ function intent(input){
  if(/^(?:please )?(?:open|launch) (?:google )?chrome$/.test(text)) return 'chrome'
  if(/^(?:please )?(?:open|launch) (?:microsoft )?paint$/.test(text)) return 'paint'
  if(/^(?:please )?(?:open|launch) (?:google )?sheets$/.test(text)) return 'sheets'
+ if(/^(?:please )?(?:open|launch) notepad$/.test(text)) return 'notepad'
+ if(/^(?:please )?(?:open|launch) (?:windows )?calculator$/.test(text)) return 'calculator'
+ if(/^(?:please )?(?:open|launch) (?:file )?explorer$/.test(text)) return 'explorer'
+ if(/^(?:please )?(?:open|launch) (?:windows )?task manager$/.test(text)) return 'task-manager'
+ if(/^(?:please )?(?:open|launch) (?:windows |computer |system )?settings$/.test(text)) return 'settings'
+ if(/^(?:please )?(?:open|launch) display settings$/.test(text)) return 'display-settings'
+ if(/^(?:please )?(?:open|launch) sound settings$/.test(text)) return 'sound-settings'
+ if(/^(?:please )?(?:open|launch) (?:wi-?fi|network) settings$/.test(text)) return 'wifi-settings'
+ if(/^(?:please )?(?:open|launch) bluetooth settings$/.test(text)) return 'bluetooth-settings'
+ if(/^(?:please )?(?:open|launch) (?:dark mode|theme|personalization) settings$/.test(text)) return 'theme-settings'
  return 'ask'
 }
 module.exports={place,intent}
