@@ -258,7 +258,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
    window.desk={
     on:(k,f)=>{events[k]=f;return()=>{delete events[k]}},
     size:()=>{},quit:()=>{},monitor:()=>{},key:()=>{},
-    windows:async()=>[{id:'window:9:0',name:'Notes'}],
+    windows:async()=>[{id:'screen:1:0',name:'Entire screen · Display 1',type:'screen'},{id:'window:9:0',name:'Notes',type:'window'}],
     approve:async()=>'Applied',
     stop:()=>events.stop?.(),
     ask:async data=>{window.askCalls.push(data);return 'Turn reply'},
@@ -294,13 +294,31 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
-  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'window:9:0')
-  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Notes',reply:'Proposed live click'}))
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen · Display 1',reply:'Proposed live click'}))
   await page.waitForSelector('#review')
-  assert.match(await page.innerText('#proposal'),/CLICK · Notes/)
+  assert.match(await page.innerText('#proposal'),/CLICK · Entire screen/)
   await page.click('#sharing')
   await page.waitForSelector('#sharing',{state:'hidden'})
   await page.waitForSelector('#voice.live',{state:'hidden'})
+  await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
+
+  // 2a. #autoScreen defaults false; when enabled it auto-attaches the primary screen on live voice
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoScreen'),false)
+  await page.check('#autoScreen')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'true')
+  await page.click('#gear')
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  await page.waitForSelector('#sharing')
+  await page.click('#sharing')
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+  await page.click('#gear')
+  await page.uncheck('#autoScreen')
+  await page.click('#gear')
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 
   // 2b. Unchecked #duplex falls back to turn-based desk.ask

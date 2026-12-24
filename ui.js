@@ -173,6 +173,10 @@ $('pin').checked=localStorage.getItem('stay')==='true'
 $('pin').onchange=()=>{localStorage.setItem('stay',String($('pin').checked));resetIdle()}
 $('duplex').checked=localStorage.getItem('duplex')!=='false'
 $('duplex').onchange=()=>{localStorage.setItem('duplex',String($('duplex').checked))}
+if($('autoScreen')){
+ $('autoScreen').checked=localStorage.getItem('autoScreen')==='true'
+ $('autoScreen').onchange=()=>{localStorage.setItem('autoScreen',String($('autoScreen').checked))}
+}
 desk.on('shortcuts',keys=>{
  $('shortcuts').textContent=(keys?.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys?.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
 })
@@ -495,9 +499,24 @@ $('voice').onclick=async()=>{
    await playCtx.resume().catch(()=>{})
    stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
+   let autoAttached=false
+   if(!source&&$('autoScreen')?.checked&&typeof desk.windows==='function'){
+    try{
+     const list=await desk.windows()
+     if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
+     const primary=(list||[]).find(item=>item.type==='screen')
+     if(primary){
+      source=primary.id
+      autoAttached=true
+      $('sharing').textContent='Sharing · '+primary.name+'  ×'
+      $('sharing').hidden=false
+     }
+    }catch{}
+   }
    const res=await desk.liveStart({search:$('web').checked,source})
    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return}
    if(!res?.ok){
+    if(autoAttached){source='';$('sharing').hidden=true}
     stream.getTracks().forEach(t=>t.stop())
     try{playCtx.close()}catch{}
     working(false)

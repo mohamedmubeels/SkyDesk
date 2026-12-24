@@ -200,6 +200,9 @@ function createLiveSession({
      generationConfig:{
       responseModalities:['AUDIO']
      },
+     contextWindowCompression:{
+      slidingWindow:{}
+     },
      inputAudioTranscription:{},
      outputAudioTranscription:{}
     }

@@ -101,6 +101,7 @@ test('setup payload structure, conditional tools, and unsupported fields omitted
  assert.equal(LIVE_MODEL,'gemini-3.8-live')
  assert.equal(setup.model,'models/gemini-3.8-live')
  assert.deepEqual(setup.generationConfig,{responseModalities:['AUDIO']})
+ assert.deepEqual(setup.contextWindowCompression,{slidingWindow:{}})
  assert.deepEqual(setup.inputAudioTranscription,{})
  assert.deepEqual(setup.outputAudioTranscription,{})
  assert.deepEqual(setup.systemInstruction,{parts:[{text:'Be concise.'}]})
