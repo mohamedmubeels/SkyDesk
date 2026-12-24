@@ -26,6 +26,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Ensure Electron binary is installed
+        run: node -e "require('electron')"
+
       - name: Run automated tests
         run: npm test
 
