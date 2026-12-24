@@ -41,13 +41,13 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.2-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.2-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.2-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | Pending CI build |
+| **File Size** | `122,128,968` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.2-dev/SHA256SUMS.txt) |
+| **Installer SHA-256** | `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.2-dev/SHA256SUMS.txt)) |
 | **Unpacked App SHA-256** | `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `7d0dfae42b5cfabb52392b2fa147eac4541c129daa796b537cfd0fd877350be1`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae`.
 
 **Verify the download in PowerShell:**
 
@@ -247,7 +247,7 @@ flowchart TD
 | **`■` / `↑` button** | Send typed command, or stop an active request, recording, live session, or speech readout |
 | **Monitor icon** | Open the opt-in single-window picker (`Share a window with Gemini`) |
 | **History icon (`↺`)** | View last 20 in-memory session log items and `Clear` *(turn-based context sends latest 8 turns)* |
-| **Settings icon (`⚙`)** | Toggle bar pin, duplex voice, pause-to-send, listen-after-reply, online search, `Next display`, API key, and `Quit SkyDesk` |
+| **Settings icon (`⚙`)** | Toggle bar pin, duplex voice, **auto-share entire screen with live voice**, pause-to-send, listen-after-reply, online search, `Next display`, API key, and `Quit SkyDesk` |
 
 ### Built-in Local Commands (No API Call Required)
 
@@ -290,7 +290,8 @@ SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](http
 | `agent.cjs` | Gemini `gemini-3.1-flash-lite` client for text, WAV, single-window JPEG plans, and `google_search` grounding |
 | `screen.cjs` | Opt-in `desktopCapturer` single-window session, DIP mapping, pixel-diff check, and 20s preview manager |
 | `control.cjs` | Koffi / Win32 `SendInput` input layer with focus, geometry, hit-target, and mouse-takeover protection |
-| `logic.cjs` | Multi-monitor window placement (`place()`) and strict allowlisted command routing (`intent()`) |
+| `logic.cjs` | Multi-monitor window placement (`place()`, `clampBounds()`) and strict allowlisted command routing (`intent()`) |
+| `files.cjs` | Safe read-only recursive search (`searchUserFiles`), traversal/symlink-checked file open (`resolveSafeUserFile`), and `https://` URL validator (`validateHttpsUrl`) |
 | `bar.html`, `ui.css`, `ui.js`, `orb.svg` | Floating command bar UI, inline SVG icons, 5-bar waveform, ARIA live regions, Settings, History & Review panels |
 | `pointer.html`, `pointer.css`, `pointer.js` | Click-through black pointer overlay with GPU `transform` animation, drag preview line & reduced motion |
 | `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
@@ -348,7 +349,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `7d0dfae42b5cfabb52392b2fa147eac4541c129daa796b537cfd0fd877350be1`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.2-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
