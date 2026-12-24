@@ -41,13 +41,12 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.3-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | Pending CI release |
+| **File Size** | `122,132,872` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt) |
-| **Unpacked App SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt) |
+| **Installer SHA-256** | `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt)) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum against [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt).
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141`.
 
 **Verify the download in PowerShell:**
 
@@ -349,7 +348,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.3-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt), then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.3-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
