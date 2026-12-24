@@ -85,33 +85,41 @@ function findPaint() {
 }
 
 function getProcessPidsByName(names) {
-  const list = names.map(n => `'${n}'`).join(',')
-  const ps = `@(Get-Process -Name ${list} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id) | ConvertTo-Json -Compress`
-  const encoded = Buffer.from(ps, 'utf16le').toString('base64')
-  try {
-    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
-    }).trim()
-    if (!out) return []
-    const parsed = JSON.parse(out)
-    return Array.isArray(parsed) ? parsed.filter(Number.isInteger) : Number.isInteger(parsed) ? [parsed] : []
-  } catch {
-    return []
+  const pids = new Set()
+  for (const name of names) {
+    const image = name.toLowerCase().endsWith('.exe') ? name : `${name}.exe`
+    try {
+      const out = execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', `IMAGENAME eq ${image}`], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
+      for (const line of out.split(/\r?\n/)) {
+        const m = /^"([^"]+)","(\d+)"/.exec(line.trim())
+        if (m) {
+          const pid = Number(m[2])
+          if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+        }
+      }
+    } catch {}
   }
+  return [...pids]
 }
 
 function getProcessNameByPid(pid) {
-  const ps = `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.ProcessName }`
-  const encoded = Buffer.from(ps, 'utf16le').toString('base64')
+  if (!Number.isInteger(pid) || pid <= 0) return ''
   try {
-    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
+    const out = execFileSync('tasklist.exe', ['/FO', 'CSV', '/NH', '/FI', `PID eq ${pid}`], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe']
-    }).trim().toLowerCase()
-  } catch {
-    return ''
-  }
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+    for (const line of out.split(/\r?\n/)) {
+      const m = /^"([^"]+)","(\d+)"/.exec(line.trim())
+      if (m && Number(m[2]) === pid) {
+        return m[1].toLowerCase().replace(/\.exe$/, '')
+      }
+    }
+  } catch {}
+  return ''
 }
 
 function killDisposablePid(pid, prePids, allowedNames) {
@@ -267,23 +275,38 @@ async function runElectronRunner() {
   })
 
   const watchdog = setTimeout(() => {
-    console.error('[electron-runner] Hard watchdog timeout (45s)')
+    console.error('[electron-runner] Hard watchdog timeout (90s)')
     app.exit(1)
-  }, 45000)
+  }, 90000)
   watchdog.unref()
 
   app.on('window-all-closed', e => e.preventDefault())
-  await app.whenReady()
-
-  const results = []
+  let results = []
   let exitCode = 0
-  const io = native()
-  const koffi = require('koffi')
-  const user32 = koffi.load('user32.dll')
-  const postMessage = user32.func('int PostMessageW(uintptr_t, uint32_t, uintptr_t, intptr_t)')
-  const findWindowW = user32.func('uintptr_t FindWindowW(str16, str16)')
-  const getTopWindow = user32.func('uintptr_t GetTopWindow(uintptr_t)')
-  const getWindow = user32.func('uintptr_t GetWindow(uintptr_t, uint32_t)')
+  try {
+    await app.whenReady()
+  } catch (err) {
+    clearTimeout(watchdog)
+    console.error('[electron-runner whenReady failed]', err)
+    app.exit(1)
+    return
+  }
+
+  let io, koffi, user32, postMessage, findWindowW, getTopWindow, getWindow
+  try {
+    io = native()
+    koffi = require('koffi')
+    user32 = koffi.load('user32.dll')
+    postMessage = user32.func('int PostMessageW(uintptr_t, uint32_t, uintptr_t, intptr_t)')
+    findWindowW = user32.func('uintptr_t FindWindowW(str16, str16)')
+    getTopWindow = user32.func('uintptr_t GetTopWindow(uintptr_t)')
+    getWindow = user32.func('uintptr_t GetWindow(uintptr_t, uint32_t)')
+  } catch (err) {
+    clearTimeout(watchdog)
+    console.error('[electron-runner init failed]', err)
+    app.exit(1)
+    return
+  }
   const WM_CLOSE = 0x0010
   const GW_HWNDNEXT = 2
 
@@ -540,7 +563,7 @@ async function runElectronRunner() {
         for (const pid of trackedPids) {
           killDisposablePid(pid, preChrome.pids, new Set(['chrome']))
         }
-        if (chromeChildPid) killDisposablePid(chromeChildPid, preChrome.pids, new Set(['chrome']))
+        if (chromeChildPid && !trackedPids.has(chromeChildPid)) killDisposablePid(chromeChildPid, preChrome.pids, new Set(['chrome']))
         await delay(300)
       }
     }
@@ -656,7 +679,7 @@ async function runElectronRunner() {
         for (const pid of trackedPids) {
           killDisposablePid(pid, prePaint.pids, new Set(['mspaint']))
         }
-        if (paintStubPid) killDisposablePid(paintStubPid, prePaint.pids, new Set(['mspaint']))
+        if (paintStubPid && !trackedPids.has(paintStubPid)) killDisposablePid(paintStubPid, prePaint.pids, new Set(['mspaint']))
         await delay(300)
       }
     }
@@ -856,14 +879,14 @@ function runElectronStage(tempRoot) {
     child.stdout.on('data', chunk => { stdout += chunk.toString('utf8') })
     child.stderr.on('data', chunk => { stderr += chunk.toString('utf8') })
     child.on('error', reject)
-    child.on('close', code => {
+    child.on('close', (code, signal) => {
       let parsed = null
       for (const line of stdout.split(/\r?\n/)) {
         if (line.startsWith(RESULT_PREFIX)) {
           try { parsed = JSON.parse(line.slice(RESULT_PREFIX.length)) } catch {}
         }
       }
-      resolve({ code, stdout, stderr, results: parsed })
+      resolve({ code, signal, stdout, stderr, results: parsed })
     })
   })
 }
@@ -888,7 +911,7 @@ async function main() {
 
     const electronStage = await runElectronStage(tempRoot)
     console.log('')
-    console.log(`Electron Stage (exit=${electronStage.code}):`)
+    console.log(`Electron Stage (exit=${electronStage.code}${electronStage.signal ? `, signal=${electronStage.signal}` : ''}):`)
     if (Array.isArray(electronStage.results)) {
       for (const r of electronStage.results) {
         console.log(`  [${r.status}] ${r.name}: ${r.detail}`)
