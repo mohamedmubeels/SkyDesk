@@ -38,13 +38,24 @@ test('windows and commands',()=>{
  assert(fs.existsSync(require('electron')))
 })
 
+async function launchBrowser(args=[]){
+ const {chromium}=require('playwright-core')
+ let lastErr
+ for(const opts of [
+  {channel:'chrome',headless:true,args},
+  {channel:'msedge',headless:true,args},
+  {headless:true,args}
+ ]){
+  try{return await chromium.launch(opts)}catch(err){lastErr=err}
+ }
+ throw lastErr
+}
+
 test('isolated UI, synthetic microphone, cursor, reduced motion and merged site',async()=>{
- const browser=await require('playwright-core').chromium.launch({
-  channel:'chrome',headless:true,
-  args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']
- })
+ const browser=await launchBrowser(['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
  try{
-  const page=await browser.newPage(),errors=[],consoleErrors=[]
+  const context=await browser.newContext({reducedMotion:'no-preference'})
+  const page=await context.newPage(),errors=[],consoleErrors=[]
   page.setDefaultTimeout(12000)
   page.on('pageerror',e=>errors.push(e.message))
   page.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text())})
@@ -58,10 +69,12 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
     dragMove:(dx,dy)=>{window.dragLog=(window.dragLog||[]).concat([[dx,dy]])},
     dragEnd:()=>{window.dragLog=(window.dragLog||[]).concat('end')},
     key:k=>{window.savedKey=k;events['key-status']?.({source:k.trim()?'session':'none'})},
+    setAutoAct:v=>{window.autoActUpdates=(window.autoActUpdates||[]).concat(v)},
+    clearReview:()=>{window.reviewCleared=(window.reviewCleared||0)+1},
     stop:()=>events.stop?.(),
     ask:async data=>{window.last=data;return 'Simulated **reply**'}
    }
-   speechSynthesis.speak=u=>{window.spoke=u.text;setTimeout(()=>u.onend({type:'end'}),120)}
+   speechSynthesis.speak=u=>{window.spoke=u.text;setTimeout(()=>u.onend({type:'end'}),350)}
   })
   const open=f=>page.goto(pathToFileURL(path.resolve(f)).href)
 
@@ -119,7 +132,7 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
   assert.equal(await page.getAttribute('#voice','aria-pressed'),'true')
-  await page.waitForTimeout(500)
+  await page.waitForTimeout(550)
   await page.click('#voice')
   await page.waitForFunction(()=>window.last?.audio)
   assert.equal(await page.evaluate(()=>window.spoke),'Simulated reply')
@@ -131,10 +144,14 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   assert.equal(wav.toString('ascii',36,40),'data')
   assert.equal(wav.readUInt32LE(40),wav.length-44)
 
-  // Window picker + action preview + reject/accept + sharing stop
+  // Window picker + action preview + reject/accept + #autoAct turn-based ask + sharing stop
   await page.evaluate(()=>{
    desk.windows=async()=>[{id:'window:1:0',name:'Sample window'}]
-   desk.ask=async data=>data.source?{review:true,window:'Sample window',action:'click',reply:'Preview'}:'No window'
+   desk.ask=async data=>{
+    window.lastAsk=data
+    if(!data.source)return 'No window'
+    return data.autoAct?'Auto-executed click.':{review:true,window:'Sample window',action:'click',reply:'Preview'}
+   }
    desk.approve=async()=>{window.applied=true;return 'Simulated action'}
   })
   await page.click('#screen')
@@ -142,22 +159,53 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   await page.fill('#prompt','Click')
   await page.press('#prompt','Enter')
   await page.waitForSelector('#review')
+  assert.equal(await page.evaluate(()=>window.lastAsk?.autoAct),false)
   await page.click('#reject')
   assert(!await page.evaluate(()=>window.applied))
   await page.fill('#prompt','Click')
   await page.press('#prompt','Enter')
   await page.click('#accept')
   await page.waitForFunction(()=>window.applied)
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoAct'),false)
+  await page.check('#autoAct')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'true')
+  await page.click('#gear')
+  await page.fill('#prompt','Click now')
+  await page.press('#prompt','Enter')
+  await page.waitForFunction(()=>window.lastAsk?.autoAct===true)
+  assert(await page.locator('#review').isHidden())
+  assert.equal(await page.innerText('output'),'Auto-executed click.')
+  await page.click('#gear')
+  await page.uncheck('#autoAct')
+  await page.click('#gear')
+  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[true,false])
   await page.click('#sharing')
   assert(await page.locator('#sharing').isHidden())
 
-  // Pointer transform animation, ripple ring + drag line preview
+  // Pointer transform animation, ripple ring, drag line preview, immediate/hideArrow & restoration
   await open('pointer.html')
   await page.evaluate(()=>{events.move();events.move()})
   assert.equal(await page.evaluate(()=>document.getElementById('arrow').getAnimations().length),1)
   await page.evaluate(()=>events.move({x:120,y:140,pulse:true,double:true,to:{x:280,y:220}}))
   assert(await page.locator('#drag-line').isVisible())
   assert.equal(await page.evaluate(()=>document.getElementById('ripple').getAnimations().length),1)
+  await page.evaluate(()=>events.move({x:140.4,y:180.8,immediate:true,pulse:true,hideArrow:true}))
+  assert.equal(await page.evaluate(()=>document.getElementById('arrow').hidden),true)
+  assert.equal(await page.evaluate(()=>document.getElementById('arrow').getAnimations().length),0)
+  assert.equal(await page.evaluate(()=>document.getElementById('ripple').getAnimations().length),1)
+  await page.evaluate(()=>events.move({x:220.2,y:160.6,pulse:true}))
+  assert.equal(await page.evaluate(()=>document.getElementById('arrow').hidden),false)
+
+  // Subpixel 1.25 DPR pointer alignment
+  const dprCtx=await browser.newContext({reducedMotion:'no-preference',deviceScaleFactor:1.25,viewport:{width:1536,height:864}})
+  const dp=await dprCtx.newPage()
+  await dp.addInitScript(()=>{window.events={};window.desk={on:(k,f)=>events[k]=f}})
+  await dp.goto(pathToFileURL(path.resolve('pointer.html')).href)
+  await dp.evaluate(()=>events.move({x:1535.2,y:863.2,immediate:true,pulse:true}))
+  assert.match(await dp.evaluate(()=>document.getElementById('arrow').style.transform),/translate3d\(1532\.20?px,\s*860\.20?px,\s*0(?:px)?\)/)
+  assert.equal(await dp.evaluate(()=>document.getElementById('ripple').getAnimations().length),1)
+  await dprCtx.close()
 
   // Reduced motion pointer snap
   const rm=await browser.newContext({reducedMotion:'reduce',viewport:{width:800,height:600}})
@@ -180,6 +228,7 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   }
   assert.deepEqual(errors,[],'Page errors: '+errors.join('; '))
   assert.deepEqual(consoleErrors,[],'Console errors: '+consoleErrors.join('; '))
+  await context.close()
  }finally{await browser.close()}
 })
 
@@ -214,12 +263,9 @@ function startLoopbackStaticServer(){
 
 test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcripts, and fallback routing',async()=>{
  const {server,url}=await startLoopbackStaticServer()
- const browser=await require('playwright-core').chromium.launch({
-  channel:'chrome',headless:true,
-  args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']
- })
+ const browser=await launchBrowser(['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
  try{
-  const context=await browser.newContext()
+  const context=await browser.newContext({reducedMotion:'no-preference'})
   const page=await context.newPage(),errors=[],consoleErrors=[]
   page.setDefaultTimeout(12000)
   page.on('pageerror',e=>errors.push(e.message))
@@ -233,9 +279,27 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
    window.liveAudioEnds=0
    window.liveStopCount=0
    window.askCalls=[]
+   window.autoActUpdates=[]
    window.audioPlayStarts=[]
    window.audioPlayStops=0
    window.workletRegistered=false
+   window.__reviewTimers=[]
+   const origSetTimeout=window.setTimeout.bind(window)
+   const origClearTimeout=window.clearTimeout.bind(window)
+   window.setTimeout=(fn,ms,...rest)=>{
+    if(ms===20000&&typeof fn==='function'){
+     const entry={fn:()=>fn(...rest),id:null,cleared:false}
+     entry.id=origSetTimeout(entry.fn,600000)
+     window.__reviewTimers.push(entry)
+     return entry.id
+    }
+    return origSetTimeout(fn,ms,...rest)
+   }
+   window.clearTimeout=id=>{
+    const entry=window.__reviewTimers.find(e=>e.id===id)
+    if(entry)entry.cleared=true
+    return origClearTimeout(id)
+   }
 
    const origAddModule=AudioWorklet.prototype.addModule
    AudioWorklet.prototype.addModule=async function(...args){
@@ -268,7 +332,8 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
     liveAudio:b64=>{window.liveAudioChunks.push(b64)},
     liveAudioEnd:()=>{window.liveAudioEnds++},
     liveText:t=>{window.liveTexts.push(t)},
-    liveStop:()=>{window.liveStopCount++}
+    liveStop:()=>{window.liveStopCount++},
+    setAutoAct:v=>{window.autoActUpdates.push(v)}
    }
    speechSynthesis.speak=u=>setTimeout(()=>u.onend?.({type:'end'}),20)
   })
@@ -286,10 +351,11 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.click('#gear')
   assert.equal(await page.isChecked('#duplex'),false)
   await page.check('#duplex')
+  await page.check('#pin')
   assert.equal(await page.evaluate(()=>localStorage.getItem('duplex')),'true')
   await page.click('#gear')
 
-  // 2. Shared-screen/window with #duplex ON streams live voice + screen and accepts live review events
+  // 2. Shared-screen/window with #duplex ON streams live voice + screen, preserves live session on reviewTimer expiry & accept
   await page.click('#screen')
   await page.click('#share')
   await page.waitForSelector('#sharing')
@@ -297,6 +363,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.waitForSelector('#voice.live')
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
   assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),false)
   await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Proposed live click'}))
   await page.waitForSelector('#review')
   assert.match(await page.innerText('#proposal'),/CLICK · Entire screen/)
@@ -305,6 +372,26 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   assert.equal(await page.evaluate(()=>window.reviewCleared),1)
   assert.equal(await page.evaluate(()=>window.liveStopCount),0)
   assert(await page.locator('#voice.live').isVisible())
+
+  // 20s reviewTimer expiry dismisses review card without stopping active Live session
+  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Expiring click'}))
+  await page.waitForSelector('#review')
+  await page.evaluate(()=>window.__reviewTimers.at(-1).fn())
+  await page.waitForSelector('#review',{state:'hidden'})
+  assert.equal(await page.evaluate(()=>window.reviewCleared),2)
+  assert.equal(await page.evaluate(()=>window.liveStopCount),0)
+  assert(await page.locator('#voice.live').isVisible())
+
+  // #accept during active Live session preserves liveActive / working state
+  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Accept live click'}))
+  await page.waitForSelector('#review')
+  await page.click('#accept')
+  await page.waitForSelector('#review',{state:'hidden'})
+  await page.waitForFunction(()=>document.querySelector('output')?.textContent?.includes('Applied'))
+  assert.equal(await page.evaluate(()=>window.liveStopCount),0)
+  assert(await page.locator('#voice.live').isVisible())
+  assert(await page.locator('#action.is-running').isVisible())
+
   await page.click('#sharing')
   await page.waitForSelector('#sharing',{state:'hidden'})
   await page.waitForSelector('#voice.live',{state:'hidden'})
@@ -331,6 +418,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.uncheck('#autoScreen')
   await page.uncheck('#autoAct')
   await page.click('#gear')
+  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[true,false])
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 
   // 2b. Unchecked #duplex falls back to turn-based desk.ask
@@ -339,7 +427,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.click('#gear')
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
-  await page.waitForTimeout(250)
+  await page.waitForTimeout(550)
   await page.click('#voice')
   await page.waitForFunction(()=>window.askCalls.length===1)
   assert(await page.evaluate(()=>Boolean(window.askCalls[0].audio)))
@@ -360,10 +448,22 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   assert(firstChunk.length>0&&firstChunk.length%2===0,'Expected even-byte PCM16 chunk')
   assert.equal(firstChunk.length,3200)
 
-  // 4. !liveActive guard prevents #orb from collapsing (while dragging remains active)
+  // 4. !liveActive guard prevents #orb from collapsing; #gear remains enabled for #autoAct while unsafe settings stay disabled
   await page.click('#orb')
   assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
   assert.equal(await page.evaluate(()=>document.body.classList.contains('mini')),false)
+  assert.equal(await page.isDisabled('#gear'),false)
+  await page.click('#gear')
+  assert.equal(await page.isDisabled('#autoAct'),false)
+  for(const lockedId of ['#secret','#save','#autoScreen','#duplex']){
+   assert.equal(await page.isDisabled(lockedId),true,`Expected ${lockedId} disabled during live session`)
+  }
+  await page.check('#autoAct')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'true')
+  assert.equal(await page.evaluate(()=>window.autoActUpdates.at(-1)),true)
+  await page.uncheck('#autoAct')
+  assert.equal(await page.evaluate(()=>window.autoActUpdates.at(-1)),false)
+  await page.click('#gear')
 
   // 5. Inbound 24kHz PCM16 audio (including odd-byte-length payload) schedules playback without throwing
   const longPcm=Buffer.alloc(48000) // 1.0s at 24kHz PCM16
@@ -432,6 +532,25 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.waitForSelector('#voice.live')
   await page.keyboard.press('Escape')
   await page.waitForSelector('#voice.live',{state:'hidden'})
+  assert.equal(await page.evaluate(()=>window.liveStopCount),2)
+
+  // 11. live-event error/closed while #review is open hides #review, clears reviewTimer, re-enables settings, and preserves message
+  for(const [ev,expectedText] of [
+   [{type:'error',message:'Live socket dropped'},'Live socket dropped'],
+   [{type:'closed',message:'Session closed.'},'Session closed.']
+  ]){
+   await page.click('#voice')
+   await page.waitForSelector('#voice.live')
+   await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Pending before disconnect'}))
+   await page.waitForSelector('#review')
+   await page.evaluate(payload=>events['live-event'](payload),ev)
+   await page.waitForSelector('#review',{state:'hidden'})
+   await page.waitForSelector('#voice.live',{state:'hidden'})
+   assert.equal(await page.evaluate(()=>window.__reviewTimers.at(-1).cleared),true)
+   assert.equal(await page.innerText('output'),expectedText)
+   assert.equal(await page.isDisabled('#secret'),false)
+   assert.equal(await page.isDisabled('#duplex'),false)
+  }
   assert.equal(await page.evaluate(()=>window.liveStopCount),2)
 
   assert.deepEqual(errors,[],'Page errors: '+errors.join('; '))

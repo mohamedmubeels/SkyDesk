@@ -68,21 +68,69 @@ function isGlobalKey(raw){
  const norm=normalizeKey(raw)
  return Boolean(norm&&KEY_SPECS[norm]?.global)
 }
+const SHELL_CLASSES=new Set([
+ 'Shell_TrayWnd',
+ 'Shell_SecondaryTrayWnd',
+ 'Windows.UI.Core.CoreWindow',
+ 'Progman',
+ 'WorkerW',
+ 'XamlExplorerHostWindow',
+ 'NotifyIconOverflowWindow',
+ '#32768'
+])
 const POINTER_ACTIONS=new Set(['click','double_click','right_click','type','drag','scroll'])
 function native(){
- const k=require('koffi'),user=k.load('user32.dll')
+ const k=require('koffi'),user=k.load('user32.dll'),kernel=k.load('kernel32.dll')
  const fn=s=>user.func(s)
  const getRect=k.load('dwmapi.dll').func('int DwmGetWindowAttribute(uintptr_t,uint32_t,void *,uint32_t)')
+ const winRect=fn('int GetWindowRect(uintptr_t,void *)')
  const hit=fn('uintptr_t WindowFromPoint(int64_t)')
  const root=fn('uintptr_t GetAncestor(uintptr_t,uint32_t)')
- const focus=fn('int SetForegroundWindow(uintptr_t)')
+ const setFocus=fn('int SetForegroundWindow(uintptr_t)')
  const active=fn('uintptr_t GetForegroundWindow()')
+ const bringToTop=fn('int BringWindowToTop(uintptr_t)')
+ const setWindowPos=fn('int SetWindowPos(uintptr_t,intptr_t,int,int,int,int,uint32_t)')
+ const getClassName=fn('int GetClassNameW(uintptr_t,void *,int)')
+ const isVisible=fn('int IsWindowVisible(uintptr_t)')
+ const attachThread=fn('int AttachThreadInput(uint32_t,uint32_t,int)')
+ const currThreadId=kernel.func('uint32_t GetCurrentThreadId()')
+ const monitorFromPoint=fn('uintptr_t MonitorFromPoint(int64_t,uint32_t)')
+ const getMonitorInfo=fn('int GetMonitorInfoW(uintptr_t,void *)')
  const move=fn('int SetCursorPos(int,int)')
  const pos=fn('int GetCursorPos(void *)')
  const down=fn('int16_t GetAsyncKeyState(int)')
  const send=fn('uint32_t SendInput(uint32_t,void *,int)')
  const iconic=fn('int IsIconic(uintptr_t)')
  const thread=fn('uint32_t GetWindowThreadProcessId(uintptr_t,void *)')
+ function className(hwnd){
+  if(!hwnd)return ''
+  const b=Buffer.alloc(512)
+  const len=getClassName(hwnd,b,256)
+  return len>0?b.toString('utf16le',0,len*2):''
+ }
+ function focus(id){
+  if(!id)return 0
+  if(setFocus(id)&&active()===id)return 1
+  let attachedFg=false,attachedTarget=false
+  let fgThread=0,targetThread=0
+  const currThread=currThreadId()
+  try{
+   const fg=active()
+   fgThread=fg?thread(fg,null):0
+   targetThread=thread(id,null)
+   if(fgThread&&fgThread!==currThread){
+    try{attachedFg=Boolean(attachThread(currThread,fgThread,1))}catch{}
+   }
+   if(targetThread&&targetThread!==currThread&&targetThread!==fgThread){
+    try{attachedTarget=Boolean(attachThread(currThread,targetThread,1))}catch{}
+   }
+   try{bringToTop(id)}catch{}
+   return setFocus(id)
+  }finally{
+   if(attachedTarget){try{attachThread(currThread,targetThread,0)}catch{}}
+   if(attachedFg){try{attachThread(currThread,fgThread,0)}catch{}}
+  }
+ }
  function input(b){if(send(b.length/40,b,40)!==b.length/40)throw Error('Blocked input')}
  function mouseFlag(flag,mouseData=0){
   const b=Buffer.alloc(40)
@@ -99,16 +147,32 @@ function native(){
  }
  return {
   bounds(id){
-   const b=Buffer.alloc(16),pid=Buffer.alloc(4)
-   if(!thread(id,pid)||iconic(id)||getRect(id,9,b,16)!==0)throw Error('Unavailable window')
+   const b=Buffer.alloc(16),pid=Buffer.alloc(4),cloaked=Buffer.alloc(4)
+   if(!id||!thread(id,pid)||iconic(id)||isVisible(id)===0)throw Error('Unavailable window')
+   if(getRect(id,14,cloaked,4)===0&&cloaked.readUInt32LE(0)!==0)throw Error('Unavailable window')
+   if(getRect(id,9,b,16)!==0&&!winRect(id,b))throw Error('Unavailable window')
    const x=b.readInt32LE(),y=b.readInt32LE(4)
    const width=b.readInt32LE(8)-x,height=b.readInt32LE(12)-y
    if(width<=0||height<=0)throw Error('Unavailable window')
    return {x,y,width,height,pid:pid.readUInt32LE()}
   },
   focus,active,
+  raise:hwnd=>hwnd?Boolean(setWindowPos(hwnd,-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040)):false,
+  className,
+  isShell:hwnd=>SHELL_CLASSES.has(className(hwnd)),
   clear:()=>![1,2,4,16,17,18,91,92].some(key=>down(key)<0),
   hit:p=>root(hit(BigInt.asIntN(64,(BigInt(p.y)<<32n)|BigInt(p.x>>>0))),2),
+  clamp(p){
+   const m=monitorFromPoint(BigInt.asIntN(64,(BigInt(p.y)<<32n)|BigInt(p.x>>>0)),2)
+   if(!m)return p
+   const mi=Buffer.alloc(40)
+   mi.writeUInt32LE(40,0)
+   if(!getMonitorInfo(m,mi))return p
+   return {
+    x:Math.max(mi.readInt32LE(4),Math.min(mi.readInt32LE(12)-1,p.x)),
+    y:Math.max(mi.readInt32LE(8),Math.min(mi.readInt32LE(16)-1,p.y))
+   }
+  },
   move:p=>{if(!move(p.x,p.y))throw Error('Pointer unavailable')},
   pos(){const b=Buffer.alloc(8);if(!pos(b))throw Error('Pointer unavailable');return {x:b.readInt32LE(),y:b.readInt32LE(4)}},
   button(pressed){mouseFlag(pressed?2:4)},
@@ -134,12 +198,17 @@ function native(){
  }
 }
 function same(a,b){return Boolean(a&&b)&&['x','y','width','height','pid'].every(k=>a[k]===b[k])}
-async function perform(io,{id,bounds,plan},signal){
+async function perform(io,item,signal,hooks){
+ const {id,bounds,plan}=item
+ const shellTarget=Boolean(item.shellTarget)
  const wait=ms=>delay(ms,null,{signal})
  signal.throwIfAborted()
  async function waitFocus(){
+  if(io.active()===id)return
+  if(shellTarget&&POINTER_ACTIONS.has(plan.action))return
   const deadline=Date.now()+480
-  io.focus(id)
+  try{io.focus(id)}catch{}
+  if(shellTarget)return
   let retried=false
   while(Date.now()<deadline){
    signal.throwIfAborted()
@@ -159,7 +228,7 @@ async function perform(io,{id,bounds,plan},signal){
    if(!same(io.bounds(id),bounds))throw Error('Invalid request')
    await waitFocus()
    signal.throwIfAborted()
-   if(io.active()!==id||!same(io.bounds(id),bounds))throw Error('Window changed')
+   if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
   }
   if(!io.clear())throw Error('Input busy')
   io.key(spec.vks)
@@ -169,7 +238,7 @@ async function perform(io,{id,bounds,plan},signal){
   if(!same(io.bounds(id),bounds))throw Error('Invalid request')
   await waitFocus()
   signal.throwIfAborted()
-  if(io.active()!==id||!same(io.bounds(id),bounds))throw Error('Window changed')
+  if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
   if(!io.clear())throw Error('Input busy')
   io.type(plan.text)
   if(plan.submit){
@@ -180,11 +249,20 @@ async function perform(io,{id,bounds,plan},signal){
   return
  }
  if(!POINTER_ACTIONS.has(plan.action)||!same(io.bounds(id),bounds))throw Error('Invalid request')
- const start=target(bounds,plan.x,plan.y)
- const end=plan.action==='drag'?target(bounds,plan.toX,plan.toY):start
- function guard(p){
+ const start=item.targetPoint||target(bounds,plan.x,plan.y)
+ const end=plan.action==='drag'?(item.endPoint||target(bounds,plan.toX,plan.toY)):start
+ function checkIntegrity(){
   signal.throwIfAborted()
-  if(io.active()!==id||!same(io.bounds(id),bounds)||io.hit(p)!==id)throw Error('Window changed')
+  if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
+ }
+ function guard(p){
+  checkIntegrity()
+  const hitId=io.hit(p)
+  if(shellTarget){
+   if(hitId!==id&&!io.isShell?.(hitId))throw Error('Window changed')
+  }else if(hitId!==id){
+   throw Error('Window changed')
+  }
  }
  await waitFocus()
  guard(start)
@@ -195,52 +273,111 @@ async function perform(io,{id,bounds,plan},signal){
   const p=io.pos()
   if(Math.hypot(p.x-last.x,p.y-last.y)>4)throw Error('User moved mouse')
  }
- function move(p){check();guard(p);io.move(p);last=p}
- try{
-  move(start)
-  await wait(70)
-  check();guard(start)
-  if(!io.clear())throw Error('Input busy')
-  if(plan.action==='right_click'){
-   io.rightButton(true)
-   try{await wait(25)}finally{io.rightButton(false)}
-  }else if(plan.action==='scroll'){
-   io.wheel(plan.deltaY)
-  }else if(plan.action==='double_click'){
-   io.button(true)
-   try{}finally{io.button(false)}
-   await wait(55)
-   check();guard(start)
-   io.button(true)
-   try{}finally{io.button(false)}
-  }else{
-   io.button(true)
-   try{
-    if(plan.action==='drag'){
-     const count=Math.min(90,Math.max(12,Math.ceil(Math.hypot(end.x-start.x,end.y-start.y)/8)))
-     for(let i=1;i<=count;i++){
-      await wait(9)
-      move({x:Math.round(start.x+(end.x-start.x)*i/count),y:Math.round(start.y+(end.y-start.y)*i/count)})
-     }
+ function clampStep(p,from,to){
+  if(io.clamp)return io.clamp(p)
+  return {
+   x:from&&to&&from.x>=0&&to.x>=0?Math.max(0,p.x):p.x,
+   y:from&&to&&from.y>=0&&to.y>=0?Math.max(0,p.y):p.y
+  }
+ }
+ function moveStep(p){
+  check()
+  checkIntegrity()
+  io.move(p)
+  last=p
+  hooks?.onStep?.(p)
+ }
+ async function glide(from,to){
+  const dx=to.x-from.x,dy=to.y-from.y
+  const dist=Math.hypot(dx,dy)
+  if(dist<=2){
+   moveStep(clampStep(to,from,to))
+   return
+  }
+  const steps=Math.min(40,Math.max(8,Math.round(dist/20)))
+  const perpLen=Math.min(28,Math.max(0,dist*0.08))
+  let sign=((from.x+from.y)&1)?1:-1
+  const nxBase=(-dy/dist)*perpLen
+  const nyBase=(dx/dist)*perpLen
+  const midX=(from.x+to.x)/2,midY=(from.y+to.y)/2
+  const cPos={x:Math.round(midX+nxBase*sign),y:Math.round(midY+nyBase*sign)}
+  const cNeg={x:Math.round(midX-nxBase*sign),y:Math.round(midY-nyBase*sign)}
+  if(io.clamp){
+   const clPos=io.clamp(cPos),clNeg=io.clamp(cNeg)
+   const ovPos=Math.hypot(clPos.x-cPos.x,clPos.y-cPos.y)
+   const ovNeg=Math.hypot(clNeg.x-cNeg.x,clNeg.y-cNeg.y)
+   if(ovPos>0&&ovNeg<ovPos)sign=-sign
+  }else if((cPos.y<0&&from.y>=0&&to.y>=0&&cNeg.y>=0)||(cPos.x<0&&from.x>=0&&to.x>=0&&cNeg.x>=0)){
+   sign=-sign
+  }
+  const cx=midX+nxBase*sign
+  const cy=midY+nyBase*sign
+  for(let i=1;i<=steps;i++){
+   await wait(9)
+   const t=i/steps
+   const u=t*t*(3-2*t)
+   const omt=1-u
+   const x=i===steps?to.x:Math.round(omt*omt*from.x+2*omt*u*cx+u*u*to.x)
+   const y=i===steps?to.y:Math.round(omt*omt*from.y+2*omt*u*cy+u*u*to.y)
+   moveStep(clampStep({x,y},from,to))
+  }
+ }
+ await glide(origin,start)
+ await wait(40)
+ check()
+ guard(start)
+ if(!io.clear())throw Error('Input busy')
+ if(plan.action==='right_click'){
+  hooks?.onClick?.(start,plan.action)
+  io.rightButton(true)
+  try{await wait(25)}finally{io.rightButton(false)}
+ }else if(plan.action==='scroll'){
+  hooks?.onClick?.(start,plan.action)
+  io.wheel(plan.deltaY)
+ }else if(plan.action==='double_click'){
+  hooks?.onClick?.(start,plan.action)
+  io.button(true)
+  try{}finally{io.button(false)}
+  await wait(55)
+  check()
+  guard(start)
+  io.button(true)
+  try{}finally{io.button(false)}
+ }else{
+  if(plan.action!=='drag')hooks?.onClick?.(start,plan.action)
+  io.button(true)
+  try{
+   if(plan.action==='drag'){
+    const dragDist=Math.hypot(end.x-start.x,end.y-start.y)
+    const count=Math.min(90,Math.max(12,Math.ceil(dragDist/8)))
+    for(let i=1;i<=count;i++){
+     await wait(9)
+     const t=i/count
+     const u=t*t*(3-2*t)
+     const rawPt={x:Math.round(start.x+(end.x-start.x)*u),y:Math.round(start.y+(end.y-start.y)*u)}
+     const pt=clampStep(rawPt,start,end)
+     check()
+     if(item.endPoint)checkIntegrity()
+     else guard(pt)
+     io.move(pt)
+     last=pt
+     hooks?.onStep?.(pt)
     }
-   }finally{io.button(false)}
-   if(plan.action==='type'){
-    await wait(150)
-    check();guard(start)
-    if(!io.clear())throw Error('Input busy')
-    io.type(plan.text)
-    if(plan.submit){
-     await wait(40)
-     signal.throwIfAborted()
-     io.key(KEY_SPECS.Enter.vks)
-    }
+    hooks?.onClick?.(end,plan.action)
+   }
+  }finally{io.button(false)}
+  if(plan.action==='type'){
+   await wait(150)
+   check()
+   guard(start)
+   if(!io.clear())throw Error('Input busy')
+   io.type(plan.text)
+   if(plan.submit){
+    await wait(40)
+    signal.throwIfAborted()
+    io.key(KEY_SPECS.Enter.vks)
    }
   }
- }finally{
-  try{
-   const p=io.pos()
-   if(Math.hypot(p.x-last.x,p.y-last.y)<=4)io.move(origin)
-  }catch{}
  }
 }
 module.exports={native,perform,same,KEY_SPECS,normalizeKey,isGlobalKey}

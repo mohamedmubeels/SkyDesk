@@ -398,8 +398,11 @@ test('mixed async Blob frame followed by sync Uint8Array and string frames prese
  ws.emit('message',{data:delayedBlob})
  ws.emit('message',{data:JSON.stringify({serverContent:{turnComplete:true}})})
 
- await new Promise(r=>setTimeout(r,50))
-  assert.deepEqual(events,[
+ const deadline=Date.now()+2000
+ while(events.length<5&&Date.now()<deadline){
+  await new Promise(r=>setTimeout(r,10))
+ }
+ assert.deepEqual(events,[
   {type:'ready'},
   {type:'output-transcript',text:'First blob'},
   {type:'turn-complete'},

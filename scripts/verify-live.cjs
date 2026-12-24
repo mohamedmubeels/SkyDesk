@@ -240,8 +240,9 @@ async function runNodeStage() {
 }
 
 async function runElectronRunner() {
-  const { app, desktopCapturer, nativeImage, screen } = require('electron')
+  const { app, BrowserWindow, desktopCapturer, nativeImage, screen } = require('electron')
   const { place } = require(path.join(ROOT, 'logic.cjs'))
+  const { target } = require(path.join(ROOT, 'agent.cjs'))
   const { native, perform, same } = require(path.join(ROOT, 'control.cjs'))
 
   const tempIdx = process.argv.indexOf('--temp-root')
@@ -271,6 +272,7 @@ async function runElectronRunner() {
   }, 45000)
   watchdog.unref()
 
+  app.on('window-all-closed', e => e.preventDefault())
   await app.whenReady()
 
   const results = []
@@ -279,7 +281,31 @@ async function runElectronRunner() {
   const koffi = require('koffi')
   const user32 = koffi.load('user32.dll')
   const postMessage = user32.func('int PostMessageW(uintptr_t, uint32_t, uintptr_t, intptr_t)')
+  const findWindowW = user32.func('uintptr_t FindWindowW(str16, str16)')
+  const getTopWindow = user32.func('uintptr_t GetTopWindow(uintptr_t)')
+  const getWindow = user32.func('uintptr_t GetWindow(uintptr_t, uint32_t)')
   const WM_CLOSE = 0x0010
+  const GW_HWNDNEXT = 2
+
+  function readHwnd(win) {
+    const buf = win.getNativeWindowHandle()
+    return buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0)
+  }
+
+  function zOrderIndex(targetHwnds) {
+    const indices = new Map()
+    let idx = 0
+    let cur = getTopWindow(0)
+    const seen = new Set()
+    while (cur && idx < 600 && !seen.has(cur)) {
+      seen.add(cur)
+      if (targetHwnds.has(cur)) indices.set(cur, idx)
+      if (indices.size === targetHwnds.size) break
+      cur = getWindow(cur, GW_HWNDNEXT)
+      idx++
+    }
+    return indices
+  }
 
   const disposableDir = path.join(tempRoot, 'disposable')
   const chromeProfileDir = path.join(disposableDir, 'chrome-profile')
@@ -447,16 +473,25 @@ async function runElectronRunner() {
           const { bounds, thumbSize } = await captureAndVerifyFrame(win.id, win.hwnd)
           await verifyFocusLossGuard(win.hwnd, bounds)
 
+          const expectedTarget = target(bounds, 500, 500)
+          if (Math.hypot(io.pos().x - expectedTarget.x, io.pos().y - expectedTarget.y) < 60) {
+            io.move({ x: bounds.x + 24, y: bounds.y + 24 })
+          }
           let posBefore = io.pos()
           let performed = false
           let lastErr = null
+          let steps = []
+          let clicks = []
           for (let attempt = 1; attempt <= 2; attempt++) {
             posBefore = io.pos()
+            steps = []
+            clicks = []
             try {
               await perform(
                 io,
                 { id: win.hwnd, bounds, plan: { action: 'type', x: 500, y: 500, text: 'SkyDesk OK' } },
-                new AbortController().signal
+                new AbortController().signal,
+                { onStep: pt => steps.push(pt), onClick: (pt, action) => clicks.push({ pt, action }) }
               )
               performed = true
               break
@@ -471,14 +506,27 @@ async function runElectronRunner() {
           }
           assert(performed, lastErr?.message || 'Chrome perform failed')
           const posAfter = io.pos()
-          assert.deepEqual(posAfter, posBefore, 'Cursor was not restored after Chrome type')
+          assert(steps.length >= 4, `Expected smooth intermediate cursor steps, got ${steps.length}`)
+          assert(new Set(steps.map(s => `${s.x},${s.y}`)).size >= 4, 'Expected distinct intermediate cursor steps')
+          assert.equal(clicks.length, 1)
+          assert.equal(clicks[0].action, 'type')
+          assert(
+            Math.hypot(posAfter.x - expectedTarget.x, posAfter.y - expectedTarget.y) <= 2,
+            `Expected cursor to stay at target (${expectedTarget.x},${expectedTarget.y}), got (${posAfter.x},${posAfter.y})`
+          )
+          if (Math.hypot(posBefore.x - expectedTarget.x, posBefore.y - expectedTarget.y) > 20) {
+            assert(
+              Math.hypot(posAfter.x - posBefore.x, posAfter.y - posBefore.y) > 10,
+              'Cursor unexpectedly snapped back to origin'
+            )
+          }
           await delay(200)
           await captureAndVerifyFrame(win.id, win.hwnd)
 
           results.push({
             name: 'disposable_chrome',
             status: 'PASS',
-            detail: `hwnd=${win.hwnd} pid=${bounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorRestored=true focusGuard=true`
+            detail: `hwnd=${win.hwnd} pid=${bounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorAtTarget=true steps=${steps.length} focusGuard=true`
           })
         }
       } catch (err) {
@@ -545,14 +593,24 @@ async function runElectronRunner() {
           const { bounds, thumbSize } = await captureAndVerifyFrame(win.id, win.hwnd)
           await verifyFocusLossGuard(win.hwnd, bounds)
 
+          const expectedStart = target(bounds, 350, 450)
+          const expectedEnd = target(bounds, 550, 550)
+          if (Math.hypot(io.pos().x - expectedStart.x, io.pos().y - expectedStart.y) < 40) {
+            io.move({ x: bounds.x + 24, y: bounds.y + 24 })
+          }
           let posBefore = io.pos()
+          let steps = []
+          let clicks = []
           for (let attempt = 1; attempt <= 2; attempt++) {
             posBefore = io.pos()
+            steps = []
+            clicks = []
             try {
               await perform(
                 io,
                 { id: win.hwnd, bounds, plan: { action: 'drag', x: 350, y: 450, toX: 550, toY: 550 } },
-                new AbortController().signal
+                new AbortController().signal,
+                { onStep: pt => steps.push(pt), onClick: (pt, action) => clicks.push({ pt, action }) }
               )
               break
             } catch (err) {
@@ -564,14 +622,30 @@ async function runElectronRunner() {
             }
           }
           const posAfter = io.pos()
-          assert.deepEqual(posAfter, posBefore, 'Cursor was not restored after Paint drag')
+          assert(steps.length >= 8, `Expected smooth drag trajectory steps, got ${steps.length}`)
+          assert(
+            steps.some(s => Math.hypot(s.x - expectedStart.x, s.y - expectedStart.y) <= 2),
+            'Drag trajectory did not pass through start coordinate'
+          )
+          assert.equal(clicks.length, 1)
+          assert.equal(clicks[0].action, 'drag')
+          assert(
+            Math.hypot(posAfter.x - expectedEnd.x, posAfter.y - expectedEnd.y) <= 2,
+            `Expected cursor to remain at drag end (${expectedEnd.x},${expectedEnd.y}), got (${posAfter.x},${posAfter.y})`
+          )
+          if (Math.hypot(posBefore.x - expectedEnd.x, posBefore.y - expectedEnd.y) > 20) {
+            assert(
+              Math.hypot(posAfter.x - posBefore.x, posAfter.y - posBefore.y) > 10,
+              'Cursor unexpectedly snapped back after Paint drag'
+            )
+          }
           await delay(200)
           await captureAndVerifyFrame(win.id, win.hwnd)
 
           results.push({
             name: 'disposable_paint',
             status: 'PASS',
-            detail: `hwnd=${win.hwnd} pid=${bounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorRestored=true focusGuard=true`
+            detail: `hwnd=${win.hwnd} pid=${bounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorAtEnd=true steps=${steps.length} focusGuard=true`
           })
         }
       } catch (err) {
@@ -584,6 +658,175 @@ async function runElectronRunner() {
         }
         if (paintStubPid) killDisposablePid(paintStubPid, prePaint.pids, new Set(['mspaint']))
         await delay(300)
+      }
+    }
+
+    // 4. Live 125% DPI / full display bounds, pointer z-order above Electron alwaysOnTop + Shell_TrayWnd, & subpixel alignment
+    {
+      let testTopWin = null
+      let pointerWin = null
+      try {
+        const primary = screen.getPrimaryDisplay()
+        testTopWin = new BrowserWindow({
+          x: primary.workArea.x + 80,
+          y: primary.workArea.y + 80,
+          width: 340,
+          height: 220,
+          show: false,
+          frame: false,
+          alwaysOnTop: true,
+          skipTaskbar: true
+        })
+        testTopWin.setAlwaysOnTop(true, 'screen-saver')
+        await testTopWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<title>SkyDesk ZOrder Probe</title><body>probe</body>'))
+        testTopWin.showInactive()
+
+        pointerWin = new BrowserWindow({
+          show: false,
+          transparent: true,
+          frame: false,
+          resizable: false,
+          alwaysOnTop: true,
+          focusable: false,
+          skipTaskbar: true,
+          webPreferences: {
+            preload: path.join(ROOT, 'bridge.cjs'),
+            sandbox: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            backgroundThrottling: false
+          }
+        })
+        pointerWin.setIgnoreMouseEvents(true)
+        pointerWin.setAlwaysOnTop(true, 'screen-saver', 1)
+        await pointerWin.loadFile(path.join(ROOT, 'pointer.html'))
+        pointerWin.setBounds(primary.bounds)
+        pointerWin.showInactive()
+
+        const ptrBounds = pointerWin.getBounds()
+        assert.deepEqual(ptrBounds, primary.bounds, 'Pointer window bounds must match full display.bounds (including taskbar)')
+
+        const ptrHwnd = readHwnd(pointerWin)
+        const topHwnd = readHwnd(testTopWin)
+        const taskbarHwnd = findWindowW('Shell_TrayWnd', null)
+
+        // Simulate competing Electron alwaysOnTop + Shell_TrayWnd activation, then raise pointerWin via Electron + Win32 HWND_TOPMOST
+        testTopWin.moveTop()
+        if (taskbarHwnd) {
+          try { io.focus(taskbarHwnd) } catch {}
+          await delay(60)
+        }
+        pointerWin.setAlwaysOnTop(true, 'screen-saver', 1)
+        if (typeof io.raise === 'function') io.raise(ptrHwnd)
+        await delay(80)
+
+        const wanted = new Set([ptrHwnd, topHwnd, ...(taskbarHwnd ? [taskbarHwnd] : [])])
+        const zMap = zOrderIndex(wanted)
+        assert(zMap.has(ptrHwnd) && zMap.has(topHwnd), 'Could not locate pointer or alwaysOnTop window in z-order walk')
+        assert(zMap.get(ptrHwnd) < zMap.get(topHwnd), `Pointer z-index (${zMap.get(ptrHwnd)}) must be above Electron alwaysOnTop (${zMap.get(topHwnd)})`)
+        if (taskbarHwnd && zMap.has(taskbarHwnd)) {
+          assert(zMap.get(ptrHwnd) < zMap.get(taskbarHwnd), `Pointer z-index (${zMap.get(ptrHwnd)}) must be above Shell_TrayWnd (${zMap.get(taskbarHwnd)})`)
+        }
+
+        // Verify pointer.html immediate + hideArrow + restoration + subpixel alignment at display scaleFactor
+        const targetDipX = Math.max(10, primary.bounds.width - 1.8)
+        const targetDipY = Math.max(10, primary.bounds.height - 1.8)
+        pointerWin.webContents.send('move', { x: targetDipX, y: targetDipY, immediate: true, pulse: true, hideArrow: true })
+        await delay(50)
+        const hiddenState = await pointerWin.webContents.executeJavaScript("({ hidden: document.getElementById('arrow').hidden, rippleAnims: document.getElementById('ripple').getAnimations().length })")
+        assert.equal(hiddenState.hidden, true)
+        assert.equal(hiddenState.rippleAnims, 1)
+
+        pointerWin.webContents.send('move', { x: 240.4, y: 180.8, immediate: true, pulse: true })
+        await delay(50)
+        const restoredState = await pointerWin.webContents.executeJavaScript("({ hidden: document.getElementById('arrow').hidden, transform: document.getElementById('arrow').style.transform })")
+        assert.equal(restoredState.hidden, false)
+        assert.match(restoredState.transform, /translate3d\(237\.40?px,\s*177\.80?px,\s*0(?:px)?\)/)
+
+        results.push({
+          name: 'pointer_zorder_dpi',
+          status: 'PASS',
+          detail: `display=${primary.size.width}x${primary.size.height}@${primary.scaleFactor} ptrZ=${zMap.get(ptrHwnd)} electronTopZ=${zMap.get(topHwnd)} taskbarZ=${taskbarHwnd ? zMap.get(taskbarHwnd) : 'n/a'}`
+        })
+      } catch (err) {
+        exitCode = 1
+        results.push({ name: 'pointer_zorder_dpi', status: 'FAIL', detail: err?.message || String(err) })
+      } finally {
+        if (pointerWin && !pointerWin.isDestroyed()) pointerWin.destroy()
+        if (testTopWin && !testTopWin.isDestroyed()) testTopWin.destroy()
+      }
+    }
+
+    // 5. Visual cursor-first contract & disposable window minimize without command hijacking
+    {
+      let minWin = null
+      try {
+        const mainSrc = fs.readFileSync(path.join(ROOT, 'main.cjs'), 'utf8')
+        const agentSrc = fs.readFileSync(path.join(ROOT, 'agent.cjs'), 'utf8')
+        assert(!/name:\s*['"]run_desktop_command['"]/.test(mainSrc), 'main.cjs must not declare run_desktop_command')
+        assert(!/CMD:\s*/.test(agentSrc), 'agent.cjs must not emit CMD: command-launcher redirect')
+        for (const action of ['double_click', 'right_click', 'scroll', 'type_text', 'key']) {
+          assert(agentSrc.includes(`"${action}"`), `agent.cjs vision prompt missing "${action}"`)
+        }
+
+        const primary = screen.getPrimaryDisplay()
+        const scale = primary.scaleFactor || 1
+        minWin = new BrowserWindow({
+          x: primary.workArea.x + 120,
+          y: primary.workArea.y + 120,
+          width: 480,
+          height: 320,
+          show: false,
+          frame: true,
+          resizable: true,
+          minimizable: true
+        })
+        await minWin.loadFile(sheetPath)
+        minWin.show()
+        minWin.focus()
+        await delay(300)
+        const minHwnd = readHwnd(minWin)
+        const minBounds = io.bounds(minHwnd)
+        const minBtn = {
+          x: minBounds.x + minBounds.width - Math.round(122 * scale),
+          y: minBounds.y + Math.round(16 * scale)
+        }
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          if (minWin.isMinimized()) break
+          try {
+            await perform(
+              io,
+              { id: minHwnd, bounds: io.bounds(minHwnd), targetPoint: minBtn, plan: { action: 'click', x: 800, y: 20 } },
+              new AbortController().signal
+            )
+            break
+          } catch (err) {
+            if (err?.message === 'User moved mouse' && attempt < 2) {
+              await delay(300)
+              continue
+            }
+            throw err
+          }
+        }
+        const clickDeadline = Date.now() + 600
+        while (!minWin.isMinimized() && Date.now() < clickDeadline) await delay(50)
+        if (!minWin.isMinimized()) {
+          await perform(io, { id: minHwnd, bounds: io.bounds(minHwnd), plan: { action: 'key', key: 'Win+Down' } }, new AbortController().signal)
+          const keyDeadline = Date.now() + 800
+          while (!minWin.isMinimized() && Date.now() < keyDeadline) await delay(50)
+        }
+        assert(minWin.isMinimized(), 'Expected disposable window to minimize via visual cursor click / Win+Down')
+
+        results.push({
+          name: 'visual_cursor_first',
+          status: 'PASS',
+          detail: 'no run_desktop_command/CMD redirect, vision prompt covers cursor/key actions, visually minimized disposable window'
+        })
+      } catch (err) {
+        exitCode = 1
+        results.push({ name: 'visual_cursor_first', status: 'FAIL', detail: err?.message || String(err) })
+      } finally {
+        if (minWin && !minWin.isDestroyed()) minWin.destroy()
       }
     }
   } catch (err) {

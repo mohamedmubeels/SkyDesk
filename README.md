@@ -7,13 +7,13 @@
 **A lightweight, always-on-top floating voice & screen assistant for Windows 10/11 — talk or type, inspect a chosen window, preview every action, and stop instantly.**
 
 <p>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SkyDesk-Preview-Setup-0.0.3-x64.exe">
-    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.3--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe">
+    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.4--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
   </a>
   <a href="https://mohamedmubeels.github.io/SkyDesk/">
     <img src="https://img.shields.io/badge/Live%20Website-Interactive%20Demo-12151f?style=for-the-badge&logo=githubpages&logoColor=white" alt="Live Website" />
   </a>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev">
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev">
     <img src="https://img.shields.io/badge/Release-Pre--release%20(Unsigned)-b45309?style=for-the-badge" alt="Pre-release Unsigned" />
   </a>
 </p>
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Tests-22%2F22%20Passing-15803d" alt="22/22 Passing" />
+  <img src="https://img.shields.io/badge/Tests-26%2F26%20Passing-15803d" alt="26/26 Passing" />
 </p>
 
 [One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
@@ -33,25 +33,25 @@
 
 ## ⚡ One-Click Download & Install
 
-Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.3-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
+Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.4-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
 
 | Item | Details |
 | :--- | :--- |
-| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.3-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SkyDesk-Preview-Setup-0.0.3-x64.exe)** |
-| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev) |
+| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.4-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe)** |
+| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
-| **Version / Channel** | `v0.0.3-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,132,872` bytes (`~116.5 MiB`) |
+| **Version / Channel** | `v0.0.4-dev` · Pre-release (`Electron 45.8.2`) |
+| **File Size** | Pending CI release |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt)) |
+| **Installer SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SHA256SUMS.txt) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum against [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SHA256SUMS.txt).
 
 **Verify the download in PowerShell:**
 
 ```powershell
-Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.3-x64.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.4-x64.exe" -Algorithm SHA256
 ```
 
 **Requirements:** Windows 10 or Windows 11 (x64), microphone (optional, for voice), and your own **Google Gemini API key** (no key is bundled inside SkyDesk).
@@ -69,7 +69,7 @@ SkyDesk is an independent, clean-room Windows floating assistant inspired by the
 - **Reviewed desktop control** (`control.cjs` via Koffi/Win32 `SendInput`) that waits for an explicit **Apply once** confirmation within 20 seconds and aborts instantly if focus changes, pixels move, or you touch your mouse.
 - **Instant Stop everywhere** via `Ctrl+Shift+Space`, `Esc`, or the bar’s `■` button.
 
-> This is an independent developer preview (`0.0.1-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
+> This is an independent developer preview (`v0.0.4-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
 
 ---
 
@@ -95,20 +95,20 @@ SkyDesk is an independent, clean-room Windows floating assistant inspired by the
 ```mermaid
 flowchart LR
     U["User (Voice or Text)"] --> B["Floating Bar (bar.html + ui.js)"]
-    B -->|"Allowlisted command"| L["logic.cjs (chrome / paint / sheets / demo)"]
-    B -->|"No shared window & Duplex ON"| LV["live.cjs (Gemini Live · gemini-3.8-live)"]
-    B -->|"Shared window OR Duplex OFF"| AG["agent.cjs (gemini-3.1-flash-lite)"]
+    B -->|"Cursor demo (no screen)"| L["pointer.html (Click-Through Overlay)"]
+    B -->|"Duplex ON"| LV["live.cjs (Gemini Live · gemini-3.8-live)"]
+    B -->|"Duplex OFF or typed"| AG["agent.cjs (gemini-3.1-flash-lite)"]
     LV -->|"16 kHz PCM16 in / 24 kHz out"| U
-    LV -->|"run_desktop_command"| L
+    LV -->|"Visual cursor & key tools"| SC["screen.cjs (Screen / Window Capture)"]
     AG -->|"google_search"| W["HTTPS Sources Only"]
-    AG -->|"JSON action plan"| SC["screen.cjs (Single-Window Capture)"]
-    SC -->|"Visual point / drag preview"| P["pointer.html (Click-Through Overlay)"]
-    SC -->|"Apply once (20s expiry)"| CT["control.cjs (Koffi / Win32 SendInput)"]
+    AG -->|"JSON action plan"| SC
+    SC -->|"Synchronized arrow & ripple"| P["pointer.html (Topmost Click-Through Overlay)"]
+    SC -->|"Apply once (default) or Auto-run"| CT["control.cjs (Smooth Bezier SendInput)"]
 ```
 
 ### Dual Voice Modes
 
-- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). Uses `contextWindowCompression: { slidingWindow: {} }` for longer live sessions. When you choose **Entire screen** or a single window (or enable **`Share entire screen automatically with live voice`** in Settings), SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, and drives Windows **cursor-first like a human** using the visible black pointer overlay with expanding click ripples: `click_on_screen`, `double_click_on_screen`, `right_click_on_screen`, `scroll_on_screen`, `drag_on_screen`, `type_on_screen`, `type_text`, and safe `press_key` shortcuts (`Win`, `Win+Down`, `Win+D`, `Alt+Tab`, `Enter`, `Tab`, `Ctrl+L/T/W/C/V/A/F`, etc. — `Win+R` and `Alt+F4` blocked). Turn on **`Auto-run clicks & typing (hands-free mode)`** in Settings (`⚙`) to run cursor/keyboard steps immediately without per-click `Apply once` prompts (emergency stop, `> 4 px` mouse takeover abort, and no unrestricted `cmd`/`powershell`/script execution stay enforced). Also includes `search_user_files`, `open_user_file` (PDFs/docs/images/media/HTML in Chrome or default app), `open_url` (`https://` only), `run_desktop_command`, and `point_on_screen`.
+- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). Uses `contextWindowCompression: { slidingWindow: {} }` for longer live sessions. When you choose **Entire screen** or a single window (or enable **`Share entire screen automatically with live voice`** in Settings), SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, and drives Windows **visually cursor-first like a human** with no command-launcher hijacking (`run_desktop_command` and `CMD:` redirects removed): `click_on_screen`, `double_click_on_screen`, `right_click_on_screen`, `scroll_on_screen`, `drag_on_screen`, `type_on_screen`, `type_text`, and safe `press_key` shortcuts (`Win`, `Win+Down`, `Win+D`, `Alt+Tab`, `Enter`, `Tab`, `Ctrl+L/T/W/C/V/A/F`, etc. — `Win+R` and `Alt+F4` blocked). The real OS cursor glides along a smooth quadratic Bezier curve with synchronized click ripples and **stays at the clicked location** (no snap-back). **Apply once** / **Cancel** confirmation is **on by default**; toggle **`Auto-run clicks & typing (hands-free mode)`** in Settings (`⚙`, editable mid-session!) to run consecutive steps continuously (emergency stop, `> 4 px` mouse takeover abort, and no unrestricted `cmd`/`powershell`/script execution stay enforced). Also includes `search_user_files`, `open_user_file` (PDFs/docs/images/media/HTML in Chrome or default app), `open_url` (`https://` only), and `point_on_screen`.
 - **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used when `#duplex` is unchecked or for standalone typed questions (WAV audio up to 20s, optional RMS pause-to-send, `speechSynthesis` reply with active `■` Stop button, and single-snapshot JSON action previews).
 
 ---
@@ -160,8 +160,8 @@ sequenceDiagram
     API-->>Main: serverContent (24 kHz PCM16, transcripts, groundingMetadata)
     Main-->>UI: live-event (ordered via serialized msgChain)
     Note over UI: Clears playback queue instantly on interrupted=true (barge-in)
-    API-->>Main: toolCall (run_desktop_command)
-    Main->>Main: Validate via logic.intent() allowlist only
+    API-->>Main: toolCall (visual cursor / key / file tools)
+    Main->>Main: Validate via parsePlan() & safe key allowlist
     Main->>API: toolResponse
 ```
 
@@ -199,9 +199,9 @@ flowchart TD
     F -->|"Cancel / Esc / Ctrl+Shift+Space / timeout"| Z["Clear preview & hide pointer"]
     F -->|"Apply once"| G["Re-capture + unchanged() pixel diff"]
     G -->|"Changed >0.8% or within 22px of target"| X2["Abort: Window changed"]
-    G -->|"Match"| H["perform(): SetForegroundWindow -> 130ms -> hit-test & modifier check"]
-    H --> I["SendInput (40-byte structs) + drag/UTF-16 type + guaranteed button-up"]
-    I --> J["Restore cursor if user didn't move mouse + post-action diff"]
+    G -->|"Match"| H["perform(): AttachThreadInput focus (<=480ms) -> hit-test & modifier check"]
+    H --> I["Smooth Bezier glide/drag + SendInput + guaranteed button-up"]
+    I --> J["Keep real cursor at target + synchronized click ripple"]
 ```
 
 - **Multi-monitor & DPI alignment:** `screen.cjs` reads true Win32 extended frame bounds via `dwmapi.dll!DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS=9)` and compares thumbnail aspect ratio against physical bounds (`<= 4%` tolerance) so maximized/scaled windows cannot silently shift click coordinates.
@@ -209,9 +209,10 @@ flowchart TD
 - **Win32 safety invariants (`control.cjs` via `koffi`):**
   - Verifies foreground HWND (`GetForegroundWindow`), exact bounds/PID match (`same()`), and top-level hit target (`GetAncestor(WindowFromPoint, GA_ROOT=2) === hwnd`).
   - Checks `GetAsyncKeyState` for held mouse buttons (`1, 2, 4`) or modifiers (`Shift`, `Ctrl`, `Alt`, `Win`) before pressing or typing.
-  - Records initial `GetCursorPos` and aborts with `"User moved mouse"` before every step if the cursor shifts by even `1 px`.
-  - Uses `SendInput` with 40-byte Win64 `INPUT` structs: mouse down/up (`dwFlags = 2 / 4`), straight interpolated drags (`12–90` steps, `9 ms` interval, `~8 px/step`), and Unicode UTF-16 `KEYEVENTF_UNICODE` typing (`dwFlags = 4 / 6`, supporting scripts such as Malayalam/Tamil/emoji BMP code units).
-  - Releases the left mouse button in a nested `finally` block even on `AbortError`, and restores the original cursor position in an outer `finally` (wrapped in `try/catch` so cursor-query failures never swallow errors).
+  - Records `GetCursorPos` along every step and aborts with `"User moved mouse"` if physical movement exceeds `4 px` (DPI jitter tolerance).
+  - Moves the real OS mouse cursor along a clamped quadratic Bezier + cubic ease-in-out path (`glide()` / `drag()`) and **leaves it at the clicked target**, synchronizing `pointer.html` above Electron windows, the taskbar, and the Start menu via `'screen-saver'` level `1` + Win32 `SetWindowPos(HWND_TOPMOST)`.
+  - Uses `SendInput` with 40-byte Win64 `INPUT` structs: mouse down/up (`dwFlags = 2 / 4`), right-click (`8 / 16`), scroll wheel (`0x0800`), double-click, allowlisted shortcuts, and Unicode UTF-16 `KEYEVENTF_UNICODE` typing (`dwFlags = 4 / 6`).
+  - Releases mouse buttons and modifier keys in nested `finally` blocks even on `AbortError`.
 
 ---
 
@@ -296,7 +297,7 @@ SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](http
 | `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
 | `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint & multi-monitor verification script (`npm run verify:live`) |
 | `scripts/check-signing.cjs` | Code-signing certificate, Authenticode & SHA-256 verification script (`npm run verify:signing`) |
-| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, file-safety, loopback `AudioWorklet`, UI, pointer & website test suite (`22/22`) |
+| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, file-safety, loopback `AudioWorklet`, UI, pointer & website test suite (`26/26`) |
 | `docs/visual-audit.md` | 13-dimension visual & UX audit comparing OpenAI Skydive vs. SkyDesk |
 | `docs/release-checklist.md` | Pre-release live check, code-signing, SHA-256, and website publishing checklist |
 
@@ -316,9 +317,9 @@ npm start
 | Command | What It Checks / Builds | Latest Result |
 | :--- | :--- | :--- |
 | `npm start` | Launches the SkyDesk desktop app locally | Ready |
-| `npm test` | Runs `22` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering cursor-first actions, safe key allowlist, DPI jitter & focus polling, file safety, `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html` ripple, and `website/` at `360/768/1280/1920` px | **22/22 PASS** |
+| `npm test` | Runs `26` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering Bezier cursor trajectory, shell/taskbar Z-order, mid-session `#autoAct`, visual cursor-first routing, safe key allowlist, DPI jitter & focus polling, file safety, `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html` ripple, and `website/` at `360/768/1280/1920` px | **26/26 PASS** |
 | `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
-| `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint & multi-monitor check | Disposable **4/4 PASS** · Live API **`BLOCKED/UNVERIFIED`** without key |
+| `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint, 125% DPI Z-order & visual cursor-first checks | Electron **6/6 PASS** (`1536×864@1.25`) · Live API **`BLOCKED/UNVERIFIED`** without key |
 | `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.1.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
 | `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
 | **Automated CI & tag releases** | `.github/workflows/ci-release.yml` runs `npm test` + `npm run check` on `main` and auto-builds/publishes `v*` GitHub Releases | **Enabled** |
@@ -348,7 +349,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.3-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.4-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SHA256SUMS.txt), then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>

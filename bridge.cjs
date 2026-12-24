@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('desk',{
  windows:()=>ipc.invoke('windows'),
  approve:()=>ipc.invoke('approve'),
  clearReview:()=>ipc.send('clear-review'),
+ setAutoAct:enabled=>ipc.send('auto-act',Boolean(enabled)),
+ focusBar:()=>ipc.send('focus-bar'),
  size:h=>ipc.send('size',h),
  dragStart:()=>ipc.send('drag-start'),
  dragMove:(dx,dy)=>ipc.send('drag-move',dx,dy),

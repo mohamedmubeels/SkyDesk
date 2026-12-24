@@ -1,7 +1,7 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const {ask,parsePlan,target,MAX_TEXT,MAX_AUDIO_BASE64}=require('./agent.cjs')
-const {perform,same,normalizeKey,isGlobalKey}=require('./control.cjs')
+const {native,perform,same,normalizeKey,isGlobalKey}=require('./control.cjs')
 const {formatScreenName,pointInRect}=require('./screen.cjs')
 const bounds={x:-1000,y:0,width:1000,height:1000,pid:9}
 const plan={action:'click',x:250,y:500,reply:'Select'}
@@ -47,10 +47,10 @@ test('image and voice request, thought filtering, size guards, quota handling, c
 })
 
 function fixture(){
- const events=[]
+ const events=[],moves=[]
  let position={x:0,y:0}
- return {events,bounds:()=>bounds,focus(){},active:()=>1,hit:()=>1,clear:()=>true,
-  move:p=>position=p,pos:()=>position,
+ return {events,moves,bounds:()=>bounds,focus(){},active:()=>1,hit:()=>1,clear:()=>true,
+  move:p=>{position=p;moves.push(p)},pos:()=>position,
   button:b=>events.push(b),
   rightButton:b=>events.push(b?'rdown':'rup'),
   wheel:d=>events.push(['wheel',d]),
@@ -58,11 +58,24 @@ function fixture(){
   type:t=>events.push(t)}
 }
 
-test('reviewed click and Unicode typing restore mouse position',async()=>{
+test('reviewed click and Unicode typing step smoothly and leave cursor at target',async()=>{
  const io=fixture()
- await perform(io,{id:1,bounds,plan:{...plan,action:'type',text:'Hello മലയാളം'}},new AbortController().signal)
+ const expected=target(bounds,plan.x,plan.y)
+ const steps=[],clicks=[]
+ io.hit=p=>p.x===expected.x&&p.y===expected.y?1:999
+ await perform(
+  io,
+  {id:1,bounds,plan:{...plan,action:'type',text:'Hello മലയാളം'}},
+  new AbortController().signal,
+  {onStep:p=>steps.push(p),onClick:(p,a)=>clicks.push({p,a})}
+ )
  assert.deepEqual(io.events,[true,false,'Hello മലയാളം'])
- assert.deepEqual(io.pos(),{x:0,y:0})
+ assert.deepEqual(io.pos(),expected)
+ assert(io.moves.length>=8,`Expected smooth trajectory steps, got ${io.moves.length}`)
+ assert(new Set(io.moves.map(m=>`${m.x},${m.y}`)).size>=8,'Expected distinct intermediate coordinates')
+ assert.deepEqual(io.moves.at(-1),expected)
+ assert.deepEqual(steps,io.moves)
+ assert.deepEqual(clicks,[{p:expected,a:'type'}])
 })
 
 test('double click, right click, scroll, type_text, global Win key, DPI jitter tolerance, and polled focus',async()=>{
@@ -114,6 +127,232 @@ test('focus loss prevents delivery',async()=>{
  io.active=()=>2
  await assert.rejects(perform(io,{id:1,bounds,plan},new AbortController().signal))
  assert.deepEqual(io.events,[])
+})
+
+test('drag steps smoothly from start to end and leaves cursor at end',async()=>{
+ const io=fixture()
+ const startPt=target(bounds,200,300)
+ const endPt=target(bounds,700,600)
+ const steps=[],clicks=[]
+ await perform(
+  io,
+  {id:1,bounds,plan:{action:'drag',x:200,y:300,toX:700,toY:600,reply:'Drag'}},
+  new AbortController().signal,
+  {onStep:p=>steps.push(p),onClick:(p,a)=>clicks.push({p,a})}
+ )
+ assert.deepEqual(io.events,[true,false])
+ assert.deepEqual(io.pos(),endPt)
+ assert(io.moves.length>=16,`Expected smooth approach + drag steps, got ${io.moves.length}`)
+ assert(io.moves.some(m=>m.x===startPt.x&&m.y===startPt.y),'Expected cursor to pass through drag start')
+ assert.deepEqual(io.moves.at(-1),endPt)
+ assert.deepEqual(steps,io.moves)
+ assert.deepEqual(clicks,[{p:endPt,a:'drag'}])
+})
+
+test('shellTarget allows StartMenu <-> SearchHost transitions without strict active === id',async()=>{
+ const io=fixture()
+ const targetPt={x:-750,y:500}
+ io.active=()=>999
+ io.hit=p=>(p.x===targetPt.x&&p.y===targetPt.y?77:0)
+ io.isShell=hwnd=>hwnd===1||hwnd===77
+ await perform(
+  io,
+  {id:1,bounds,shellTarget:true,targetPoint:targetPt,plan:{...plan}},
+  new AbortController().signal
+ )
+ assert.deepEqual(io.events,[true,false])
+ assert.deepEqual(io.pos(),targetPt)
+
+ const ioNonShell=fixture()
+ ioNonShell.active=()=>999
+ ioNonShell.hit=()=>888
+ ioNonShell.isShell=hwnd=>hwnd===1
+ await assert.rejects(
+  perform(ioNonShell,{id:1,bounds,shellTarget:true,targetPoint:targetPt,plan:{...plan}},new AbortController().signal),
+  /Window changed/
+ )
+})
+
+test('edge-trajectory clamping completes smoothly without User moved mouse',async()=>{
+ const monitor={x:0,y:0,width:1920,height:1080}
+ const clampToMonitor=p=>({
+  x:Math.max(monitor.x,Math.min(monitor.x+monitor.width-1,p.x)),
+  y:Math.max(monitor.y,Math.min(monitor.y+monitor.height-1,p.y))
+ })
+ const edgeBounds={x:0,y:0,width:1920,height:1080,pid:9}
+ for(const [origin,targetPt] of [
+  [{x:500,y:4},{x:100,y:4}],
+  [{x:100,y:1075},{x:500,y:1075}],
+  [{x:4,y:100},{x:4,y:500}],
+  [{x:1915,y:100},{x:1915,y:500}]
+ ]){
+  const io=fixture()
+  let position=origin
+  io.bounds=()=>edgeBounds
+  io.pos=()=>position
+  io.move=p=>{position=clampToMonitor(p);io.moves.push(position)}
+  io.clamp=clampToMonitor
+  await perform(
+   io,
+   {id:1,bounds:edgeBounds,targetPoint:targetPt,plan:{action:'click',x:0,y:0,reply:'Edge click'}},
+   new AbortController().signal
+  )
+  assert.deepEqual(io.events,[true,false])
+  assert.deepEqual(io.pos(),targetPt)
+  assert(io.moves.length>=8,'Expected smooth intermediate edge trajectory steps')
+ }
+})
+
+test('native bounds DWMWA_CLOAKED rejection, GetWindowRect fallback, and AttachThreadInput focus cleanup',()=>{
+ const koffiPath=require.resolve('koffi')
+ const controlPath=require.resolve('./control.cjs')
+ const origKoffi=require.cache[koffiPath]
+ const origControl=require.cache[controlPath]
+ const state={
+  cloaked:0,
+  dwmRectHr:0,
+  dwmRect:[10,20,310,220],
+  winRect:[100,200,500,400],
+  visible:1,
+  iconic:0,
+  fg:900,
+  fgAfterAttach:900,
+  currThread:11,
+  fgThread:22,
+  targetThread:33,
+  attachFail:false,
+  throwOnFocus:false,
+  attachCalls:[],
+  setFgCalls:[],
+  bringCalls:[],
+  className:'Windows.UI.Core.CoreWindow'
+ }
+ const writeRect=(buf,r)=>{
+  if(!buf)return
+  buf.writeInt32LE(r[0],0)
+  buf.writeInt32LE(r[1],4)
+  buf.writeInt32LE(r[2],8)
+  buf.writeInt32LE(r[3],12)
+ }
+ const fakeFns={
+  DwmGetWindowAttribute:(hwnd,attr,buf)=>{
+   if(attr===14){
+    if(buf)buf.writeUInt32LE(state.cloaked,0)
+    return 0
+   }
+   if(attr===9){
+    if(state.dwmRectHr!==0)return state.dwmRectHr
+    writeRect(buf,state.dwmRect)
+    return 0
+   }
+   return -1
+  },
+  GetWindowRect:(hwnd,buf)=>{writeRect(buf,state.winRect);return 1},
+  IsWindowVisible:()=>state.visible,
+  IsIconic:()=>state.iconic,
+  GetWindowThreadProcessId:(hwnd,pidBuf)=>{
+   if(pidBuf&&typeof pidBuf.writeUInt32LE==='function')pidBuf.writeUInt32LE(4242,0)
+   if(hwnd===state.fg)return state.fgThread
+   if(hwnd===777)return state.targetThread
+   return state.currThread
+  },
+  GetForegroundWindow:()=>state.fg,
+  GetCurrentThreadId:()=>state.currThread,
+  AttachThreadInput:(a,b,attach)=>{
+   state.attachCalls.push([a,b,Boolean(attach)])
+   if(state.attachFail)return 0
+   if(attach)state.fg=state.fgAfterAttach
+   return 1
+  },
+  BringWindowToTop:hwnd=>{state.bringCalls.push(hwnd);return 1},
+  SetForegroundWindow:hwnd=>{
+   state.setFgCalls.push(hwnd)
+   if(state.throwOnFocus)throw Error('focus boom')
+   return state.fg===hwnd?1:0
+  },
+  GetClassNameW:(hwnd,buf,max)=>{
+   const txt=state.className.slice(0,Math.max(0,(max||256)-1))
+   if(Buffer.isBuffer(buf))buf.write(txt+'\0',0,'utf16le')
+   else if(ArrayBuffer.isView(buf)){
+    for(let i=0;i<txt.length;i++)buf[i]=txt.charCodeAt(i)
+    buf[txt.length]=0
+   }
+   return txt.length
+  },
+  SetWindowPos:()=>1,
+  WindowFromPoint:()=>0,
+  GetAncestor:h=>h,
+  SetCursorPos:()=>1,
+  GetCursorPos:()=>1,
+  GetAsyncKeyState:()=>0,
+  SendInput:count=>count
+ }
+ try{
+  require.cache[koffiPath]={
+   id:koffiPath,filename:koffiPath,loaded:true,
+   exports:{load:()=>({func:sig=>{
+    const m=/\b([A-Za-z0-9_]+)\s*\(/.exec(sig)
+    const fnName=m?m[1]:''
+    return fakeFns[fnName]||( ()=>0 )
+   }})}
+  }
+  delete require.cache[controlPath]
+  const mockedIo=require('./control.cjs').native()
+
+  // 1. DWMWA_CLOAKED !== 0 rejects even when IsWindowVisible === 1
+  state.cloaked=2
+  assert.throws(()=>mockedIo.bounds(777),/Unavailable window/)
+
+  // 2. Uncloaked shell window falls back to GetWindowRect when DwmGetWindowAttribute(9) fails
+  state.cloaked=0
+  state.dwmRectHr=-2147467259
+  assert.deepEqual(mockedIo.bounds(777),{x:100,y:200,width:400,height:200,pid:4242})
+  assert.equal(mockedIo.isShell(777),true)
+
+  // 3. focus(id) attaches curr->fg and curr->target threads and detaches both in finally
+  state.fg=900
+  state.fgAfterAttach=777
+  mockedIo.focus(777)
+  assert.deepEqual(state.setFgCalls,[777,777])
+  assert.deepEqual(state.bringCalls,[777])
+  assert.equal(state.attachCalls.length,4)
+  assert.deepEqual(state.attachCalls.slice(0,2).sort((a,b)=>a[1]-b[1]),[[11,22,true],[11,33,true]])
+  assert.deepEqual(state.attachCalls.slice(2,4).sort((a,b)=>a[1]-b[1]),[[11,22,false],[11,33,false]])
+
+  // 4. UIPI/AttachThreadInput failure or BringWindowToTop error tolerates cleanup without throwing
+  state.attachCalls.length=0
+  state.fg=900
+  state.attachFail=true
+  assert.doesNotThrow(()=>mockedIo.focus(777))
+ }finally{
+  if(origKoffi)require.cache[koffiPath]=origKoffi
+  else delete require.cache[koffiPath]
+  if(origControl)require.cache[controlPath]=origControl
+  else delete require.cache[controlPath]
+ }
+
+ if(process.platform==='win32'){
+  const realIo=native()
+  assert.equal(typeof realIo.raise,'function')
+  assert.equal(typeof realIo.className,'function')
+  assert.equal(typeof realIo.isShell,'function')
+  assert.equal(typeof realIo.clamp,'function')
+  const curPos=realIo.pos()
+  assert.deepEqual(realIo.clamp(curPos),curPos)
+  const clampedFar=realIo.clamp({x:-50000,y:-50000})
+  assert(Number.isFinite(clampedFar.x)&&Number.isFinite(clampedFar.y))
+  assert(clampedFar.x>-50000&&clampedFar.y>-50000)
+  assert.throws(()=>realIo.bounds(0),/Unavailable window/)
+  const koffi=require('koffi')
+  const findWin=koffi.load('user32.dll').func('uintptr_t FindWindowW(str16, str16)')
+  const tb=findWin('Shell_TrayWnd',null)
+  if(tb){
+   assert.equal(realIo.className(tb),'Shell_TrayWnd')
+   assert.equal(realIo.isShell(tb),true)
+   const b=realIo.bounds(tb)
+   assert(b.width>0&&b.height>0&&b.pid>0)
+  }
+ }
 })
 
 test('interrupted drag releases button even if cursor restore throws',async()=>{

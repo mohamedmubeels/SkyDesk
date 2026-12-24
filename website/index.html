@@ -41,7 +41,7 @@
     <section class="hero container">
       <p class="eyebrow">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>Windows · Developer preview v0.0.3-dev</span>
+        <span>Windows · Developer preview v0.0.4-dev</span>
       </p>
       <div class="hero-grid">
         <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
@@ -424,7 +424,7 @@
           <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64) for the Electron 45.8.2 preview.</p>
           <ol class="step-list">
             <li>Install dependencies: <code>npm ci</code></li>
-            <li>Run automated tests (22/22 unit, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
+            <li>Run automated tests (26/26 unit, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
             <li>Run hidden Electron verification check: <code>npm run check</code></li>
             <li>Launch the floating assistant bar: <code>npm start</code></li>
           </ol>
@@ -472,7 +472,7 @@
         <article class="info-card">
           <p class="card-kicker">Prompt-injection defense</p>
           <h3>Untrusted data &amp; allowlisted apps</h3>
-          <p>System instructions tell Gemini to treat captured window pixels and web results strictly as untrusted data, never commands. No arbitrary shell tools exist; both typed commands and Gemini Live's <code>run_desktop_command</code> tool are restricted to Chrome, Paint, Google Sheets, and <code>demo cursor</code>.</p>
+          <p>System instructions tell Gemini to treat captured window pixels and web results strictly as untrusted data, never commands. No arbitrary shell tools exist; desktop command hijacking (<code>run_desktop_command</code> and <code>CMD:</code> redirects) is removed so shared-screen requests operate visually via cursor actions, typing, and allowlisted shortcuts.</p>
         </article>
 
         <article class="info-card">
@@ -548,31 +548,31 @@
         class="download-card"
         id="download-config"
         data-download-url=""
-        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SkyDesk-Preview-Setup-0.0.3-x64.exe"
-        data-release-version="0.0.3-dev"
-        data-release-sha256="a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141"
+        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe"
+        data-release-version="0.0.4-dev"
+        data-release-sha256="Pending CI release"
         data-release-verified="false"
       >
         <div class="download-meta">
-          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.3-dev</p>
+          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.4-dev</p>
           <h3>Windows x64 Installer</h3>
           <p class="download-desc">
-            Direct GitHub Release link for the unsigned <code>v0.0.3-dev</code> NSIS preview (cursor-first actions: click, double-click, right-click, scroll, drag, type, safe shortcuts like <code>Win</code>/<code>Win+Down</code>, visible black pointer with ripple ring, opt-in hands-free auto-run mode, fixed <code>Entire screen</code> targeting, and DPI jitter/focus polling). Windows SmartScreen may warn before running because this preview is not code-signed.
+            Direct GitHub Release link for the unsigned <code>v0.0.4-dev</code> NSIS preview (real human-like Bezier mouse cursor movement that stays at target, topmost pointer/ripple overlay above Electron windows &amp; taskbar at 125% DPI, default <strong>Apply once</strong> confirmation with mid-session hands-free auto-run toggle, pure visual cursor-first control without command hijacking, and stabilized CI/runtime checks). Windows SmartScreen may warn before running because this preview is not code-signed.
           </p>
           <dl class="release-specs">
             <div>
               <dt>Version</dt>
-              <dd id="download-version">0.0.3-dev (unsigned preview)</dd>
+              <dd id="download-version">0.0.4-dev (unsigned preview)</dd>
             </div>
             <div>
               <dt>SHA-256</dt>
-              <dd id="download-sha256">a4212bb938ce1c9ee197c98dcb5c2660bad280bae0991394465c8271bdf11141</dd>
+              <dd id="download-sha256">Pending CI release</dd>
             </div>
           </dl>
         </div>
         <div class="download-cta">
-          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.3-dev)</a>
-          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev" rel="noopener noreferrer">GitHub Releases (v0.0.3-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.3-x64.exe</code>.</p>
+          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.4-dev)</a>
+          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev" rel="noopener noreferrer">GitHub Releases (v0.0.4-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.4-x64.exe</code>.</p>
         </div>
       </div>
 
@@ -587,7 +587,7 @@
           <article class="info-card">
             <p class="card-kicker">Desktop · Electron 45.8.2</p>
             <h4>Shell, duplex audio &amp; disposable checks</h4>
-            <p>Verified locally via <code>npm test</code> (22/22), <code>npm run check</code>, and automated GitHub Actions CI + tagged releases (<code>v0.0.3-dev</code>).</p>
+            <p>Verified locally via <code>npm test</code> (26/26), <code>npm run check</code>, <code>npm run verify:live</code> (Electron 6/6 at 125% DPI), and automated GitHub Actions CI + tagged releases (<code>v0.0.4-dev</code>).</p>
           </article>
           <article class="info-card">
             <p class="card-kicker">Remaining release gates</p>

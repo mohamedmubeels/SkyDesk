@@ -123,7 +123,8 @@ function panel(id,triggerId){
  $(id).hidden=!open
  lastTrigger=open&&triggerId?$(triggerId):null
  syncPanelsAria()
- message('')
+ if(liveActive)renderLiveOutput()
+ else message('')
 }
 $('screen').onclick=async()=>{
  if(busy)return
@@ -168,15 +169,24 @@ $('accept').onclick=async()=>{
   const result=await desk.approve()
   if(id===version)message(result)
  }catch{if(id===version)message('Action stopped.')}
- finally{if(id===version)working(false)}
+ finally{if(id===version)working(liveActive)}
 }
 function preview(plan){
+ clearTimeout(reviewTimer)
  message('')
  $('proposal').textContent=plan.action.toUpperCase()+' · '+plan.window
  $('detail').textContent=plan.reply+(plan.text?'\nInsert: '+plan.text:'')
  $('review').hidden=false
- $('accept').focus()
- reviewTimer=setTimeout(()=>desk.stop(),20000)
+ if(!plan.shellTarget)$('accept').focus()
+ reviewTimer=setTimeout(()=>{
+  $('review').hidden=true
+  if(liveActive){
+   desk.clearReview?.()
+   message('Preview expired.')
+  }else{
+   desk.stop()
+  }
+ },20000)
 }
 $('monitor').onclick=()=>desk.monitor()
 $('pin').checked=localStorage.getItem('stay')==='true'
@@ -189,7 +199,21 @@ if($('autoScreen')){
 }
 if($('autoAct')){
  $('autoAct').checked=localStorage.getItem('autoAct')==='true'
- $('autoAct').onchange=()=>{localStorage.setItem('autoAct',String($('autoAct').checked))}
+ $('autoAct').onchange=()=>{
+  const enabled=Boolean($('autoAct').checked)
+  localStorage.setItem('autoAct',String(enabled))
+  desk.setAutoAct?.(enabled)
+ }
+}
+for(const id of ['prompt','secret','gear']){
+ $(id)?.addEventListener('pointerdown',()=>{
+  if(!$('review').hidden)desk.focusBar?.()
+ })
+}
+for(const id of ['prompt','secret']){
+ $(id)?.addEventListener('focus',()=>{
+  if(!$('review').hidden)desk.focusBar?.()
+ })
 }
 desk.on('shortcuts',keys=>{
  $('shortcuts').textContent=(keys?.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys?.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
@@ -221,7 +245,12 @@ $('secret').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveKey()}}
 $('quit').onclick=desk.quit
 function working(v){
  busy=v
- for(const id of ['screen','history','gear'])$(id).disabled=v
+ $('screen').disabled=v
+ $('history').disabled=v
+ $('gear').disabled=v&&!liveActive
+ for(const id of ['secret','save','autoScreen','duplex']){
+  if($(id))$(id).disabled=liveActive
+ }
  setActionRunning(v||speaking||liveActive)
 }
 function bytesToBase64(bytes){
@@ -290,6 +319,12 @@ function commitLiveTurn(){
 function teardownLive(notifyMain=false){
  const wasActive=liveActive||Boolean(liveState)
  liveActive=false
+ clearTimeout(reviewTimer)
+ reviewTimer=0
+ $('review').hidden=true
+ for(const id of ['secret','save','autoScreen','duplex']){
+  if($(id))$(id).disabled=false
+ }
  clearPlaybackQueue()
  if(liveState){
   if(liveState.workletNode){
@@ -419,7 +454,7 @@ async function send(text,audio){
  try{
   $('picker').hidden=true
   syncPanelsAria()
-  const answer=await desk.ask({text,audio,source,search:!source&&$('web').checked})
+  const answer=await desk.ask({text,audio,source,search:!source&&$('web').checked,autoAct:Boolean($('autoAct')?.checked)})
   if(id!==version)return
   if(answer?.review){preview(answer);return}
   if(!answer){message('');return}
@@ -546,6 +581,7 @@ $('voice').onclick=async()=>{
    silentGain.connect(captureCtx.destination)
    liveState={captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
    liveActive=true
+   working(true)
    userTranscript=''
    modelTranscript=''
    liveSources=[]
@@ -604,7 +640,7 @@ $('voice').onclick=async()=>{
   media.onstop=()=>{if(id===version)finish()}
   $('settings').hidden=$('past').hidden=$('picker').hidden=true
   syncPanelsAria()
-  media.start()
+  media.start(100)
   if($('automatic').checked||conversation){
    const analyser=rec.ctx.createAnalyser()
    rec.ctx.createMediaStreamSource(stream).connect(analyser)

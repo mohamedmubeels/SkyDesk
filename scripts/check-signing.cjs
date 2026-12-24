@@ -4,8 +4,9 @@ const path = require('node:path')
 const { execFileSync } = require('node:child_process')
 
 const ROOT = path.resolve(__dirname, '..')
+const { version } = require(path.join(ROOT, 'package.json'))
 const ARTIFACTS = [
-  path.join(ROOT, 'out', 'SkyDesk Preview Setup 0.0.1.exe'),
+  path.join(ROOT, 'out', `SkyDesk Preview Setup ${version}.exe`),
   path.join(ROOT, 'out', 'win-unpacked', 'SkyDesk Preview.exe')
 ]
 const CODE_SIGNING_EKU = '1.3.6.1.5.5.7.3.3'

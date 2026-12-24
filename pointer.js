@@ -24,13 +24,13 @@
   }
 
   function tx(x, y) {
-    return `translate3d(${Math.round(x - HOTSPOT_X)}px, ${Math.round(y - HOTSPOT_Y)}px, 0)`;
+    return `translate3d(${(x - HOTSPOT_X).toFixed(2)}px, ${(y - HOTSPOT_Y).toFixed(2)}px, 0)`;
   }
 
   function triggerRipple(x, y, delayMs, isDouble) {
     ripple.getAnimations().forEach((anim) => anim.cancel());
-    const rx = Math.round(x - RIPPLE_HALF);
-    const ry = Math.round(y - RIPPLE_HALF);
+    const rx = (x - RIPPLE_HALF).toFixed(2);
+    const ry = (y - RIPPLE_HALF).toFixed(2);
     if (reduceMotion.matches) {
       ripple.style.transform = `translate3d(${rx}px, ${ry}px, 0) scale(0.85)`;
       ripple.style.opacity = '0.75';
@@ -51,6 +51,7 @@
     ripple.getAnimations().forEach((anim) => anim.cancel());
     ripple.style.opacity = '0';
     clearDrag();
+    arrow.hidden = point?.hideArrow === true;
 
     const w = Math.max(window.innerWidth, 100);
     const h = Math.max(window.innerHeight, 100);
@@ -60,11 +61,17 @@
       if (point.to && Number.isFinite(point.to.x) && Number.isFinite(point.to.y)) {
         showDrag(point, point.to);
       }
+      if (point.immediate === true) {
+        lastPos = { x: point.x, y: point.y };
+        if (!arrow.hidden) arrow.style.transform = end;
+        if (point.pulse === true) triggerRipple(point.x, point.y, 0, point.double === true);
+        return;
+      }
       const from = lastPos || { x: w * 0.25, y: h * 0.65 };
       lastPos = { x: point.x, y: point.y };
       if (reduceMotion.matches) {
         arrow.style.transform = end;
-        if (point.pulse !== false) triggerRipple(point.x, point.y, 0, false);
+        if (point.pulse !== false) triggerRipple(point.x, point.y, 0, point.double === true);
         return;
       }
       const start = tx(from.x, from.y);

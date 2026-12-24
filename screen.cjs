@@ -1,7 +1,6 @@
 const {desktopCapturer,screen}=require('electron')
 const {ask,target}=require('./agent.cjs')
 const {native,perform,same,isGlobalKey,normalizeKey}=require('./control.cjs')
-const {setTimeout:wait}=require('node:timers/promises')
 const SELF_TITLES=new Set(['SkyDesk','SkyDesk Pointer','SkyDesk Preview'])
 
 function formatScreenName(rawName){
@@ -40,11 +39,33 @@ function frameSignature(buf){
 
 function session(bar,pointer){
  const io=native()
- let pending,timeout,choices=new Map()
+ const hwndBuf=pointer?.getNativeWindowHandle?.()
+ const pointerHwnd=hwndBuf?(hwndBuf.length>=8?Number(hwndBuf.readBigUInt64LE(0)):hwndBuf.readUInt32LE(0)):0
+ let pending,timeout,showTimer=0,choices=new Map(),lastExternalHwnd=0
+ function trackExternalHwnd(){
+  try{
+   const hwnd=io.active?.()
+   if(!hwnd)return
+   const b=io.bounds(hwnd)
+   if(b&&b.pid!==process.pid)lastExternalHwnd=hwnd
+  }catch{}
+ }
+ if(bar&&typeof bar.on==='function'){
+  bar.on('blur',trackExternalHwnd)
+ }
+ function raisePointer(){
+  if(pointer.isDestroyed())return
+  pointer.setAlwaysOnTop(true,'screen-saver',1)
+  if(pointerHwnd)io.raise?.(pointerHwnd)
+ }
+ function hidePointer(){
+  clearTimeout(timeout)
+  clearTimeout(showTimer)
+  if(!pointer.isDestroyed())pointer.hide()
+ }
  function clear(){
   pending=null
-  clearTimeout(timeout)
-  if(!pointer.isDestroyed())pointer.hide()
+  hidePointer()
  }
  function validWindow(s){
   return /^window:\d+:/.test(s.id)&&s.name&&!SELF_TITLES.has(s.name)
@@ -53,6 +74,7 @@ function session(bar,pointer){
   return /^screen:\d+:/.test(s.id)&&s.name
  }
  async function list(){
+  trackExternalHwnd()
   const [screens,windows]=await Promise.all([
    desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0}}),
    desktopCapturer.getSources({types:['window'],thumbnailSize:{width:0,height:0}})
@@ -77,6 +99,7 @@ function session(bar,pointer){
   return entry
  }
  async function capture(source,signal,maxSize={width:1600,height:1000}){
+  trackExternalHwnd()
   if(typeof source!=='string')throw Error('Select window')
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
@@ -119,28 +142,79 @@ function session(bar,pointer){
    pointer.setBounds(area)
   }
  }
+ function toLocalDip(physicalPt,refDisplay){
+  const dip=screen.screenToDipPoint(physicalPt)
+  const display=refDisplay||screen.getDisplayNearestPoint(dip)
+  const area=display.bounds
+  if(!refDisplay)ensurePointerBounds(area)
+  const physArea=displayBoundsPhysical(display)
+  const sx=physArea.width>0?area.width/physArea.width:(1/(display.scaleFactor||1))
+  const sy=physArea.height>0?area.height/physArea.height:(1/(display.scaleFactor||1))
+  return {
+   display,
+   x:Number(((physicalPt.x-physArea.x)*sx).toFixed(2)),
+   y:Number(((physicalPt.y-physArea.y)*sy).toFixed(2))
+  }
+ }
  function local(bounds,plan){
-  const p=screen.screenToDipPoint(target(bounds,plan.x,plan.y))
-  const area=screen.getDisplayNearestPoint(p).bounds
-  ensurePointerBounds(area)
-  const payload={x:p.x-area.x,y:p.y-area.y,pulse:true,double:plan.action==='double_click'}
+  const startPhys=target(bounds,plan.x,plan.y)
+  const startDip=toLocalDip(startPhys)
+  const payload={x:startDip.x,y:startDip.y,pulse:true,double:plan.action==='double_click'}
   if(plan.action==='drag'){
-   const end=screen.screenToDipPoint(target(bounds,plan.toX,plan.toY))
-   payload.to={x:end.x-area.x,y:end.y-area.y}
+   const endPhys=target(bounds,plan.toX,plan.toY)
+   const endDip=toLocalDip(endPhys,startDip.display)
+   payload.to={x:endDip.x,y:endDip.y}
   }
   return payload
  }
- function indicate(point,ms){
+ function indicate(point,ms,keepPending=false){
   clearTimeout(timeout)
+  clearTimeout(showTimer)
   if(pointer.isDestroyed())return
   const wasHidden=!pointer.isVisible()
-  pointer.setAlwaysOnTop(true,'screen-saver')
+  pointer.setAlwaysOnTop(true,'screen-saver',1)
   pointer.showInactive()
   if(typeof pointer.moveTop==='function')pointer.moveTop()
+  if(pointerHwnd)io.raise?.(pointerHwnd)
   const send=()=>{if(!pointer.isDestroyed())pointer.webContents.send('move',point)}
-  if(wasHidden)setTimeout(send,24)
+  if(wasHidden)showTimer=setTimeout(send,24)
   else send()
-  timeout=setTimeout(clear,ms)
+  timeout=setTimeout(keepPending?hidePointer:clear,ms)
+ }
+ function sendPointerImmediate(payload){
+  clearTimeout(showTimer)
+  if(pointer.isDestroyed())return
+  if(!pointer.isVisible()){
+   pointer.setAlwaysOnTop(true,'screen-saver',1)
+   pointer.showInactive()
+   if(typeof pointer.moveTop==='function')pointer.moveTop()
+   if(pointerHwnd)io.raise?.(pointerHwnd)
+  }else{
+   raisePointer()
+  }
+  pointer.webContents.send('move',payload)
+ }
+ function makeHooks(plan,targetBounds,endPoint){
+  const dragToPhys=plan.action==='drag'?(endPoint||target(targetBounds,plan.toX,plan.toY)):null
+  return {
+   onStep(pt){
+    clearTimeout(timeout)
+    const mapped=toLocalDip(pt)
+    const payload={x:mapped.x,y:mapped.y,immediate:true,pulse:false,hideArrow:true}
+    if(dragToPhys){
+     const endMapped=toLocalDip(dragToPhys,mapped.display)
+     payload.to={x:endMapped.x,y:endMapped.y}
+    }
+    sendPointerImmediate(payload)
+   },
+   onClick(pt,action){
+    clearTimeout(timeout)
+    const mapped=toLocalDip(pt)
+    sendPointerImmediate({x:mapped.x,y:mapped.y,immediate:true,pulse:true,double:action==='double_click',hideArrow:true})
+    raisePointer()
+    timeout=setTimeout(clear,1600)
+   }
+  }
  }
  function assertNotUnderBar(physicalPoint){
   if(!bar||bar.isDestroyed()||!bar.isVisible())return
@@ -151,20 +225,34 @@ function session(bar,pointer){
   }
  }
  async function resolveTarget(source,plan,signal){
+  trackExternalHwnd()
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
   if(plan.action==='key'||plan.action==='type_text'){
    const global=plan.action==='key'&&isGlobalKey(plan.key)
-   const hwnd=io.active()
+   let hwnd=io.active()
    if(global){
     const bounds=hwnd?(()=>{try{return io.bounds(hwnd)}catch{return null}})():null
-    return {entry,frame:null,targetId:hwnd||0,targetBounds:bounds,normalizedPlan:{...plan,key:normalizeKey(plan.key)},isGlobal:true}
+    return {entry,frame:null,targetId:hwnd||0,targetBounds:bounds,normalizedPlan:{...plan,key:normalizeKey(plan.key)},isGlobal:true,shellTarget:false}
+   }
+   let targetBounds=hwnd?(()=>{try{return io.bounds(hwnd)}catch{return null}})():null
+   if(hwnd&&targetBounds&&targetBounds.pid!==process.pid){
+    lastExternalHwnd=hwnd
+   }else if(lastExternalHwnd){
+    try{
+     const extBounds=io.bounds(lastExternalHwnd)
+     if(extBounds&&extBounds.pid!==process.pid){
+      hwnd=lastExternalHwnd
+      targetBounds=extBounds
+     }
+    }catch{lastExternalHwnd=0}
    }
    if(!hwnd)throw Error('Click a target window first.')
-   const targetBounds=io.bounds(hwnd)
+   if(!targetBounds)targetBounds=io.bounds(hwnd)
    if(targetBounds.pid===process.pid)throw Error('Click the target window first — SkyDesk is currently focused.')
    const normalizedPlan=plan.action==='key'?{...plan,key:normalizeKey(plan.key)}:plan
-   return {entry,frame:null,targetId:hwnd,targetBounds,normalizedPlan,isGlobal:false}
+   const shellTarget=Boolean(io.isShell?.(hwnd))
+   return {entry,frame:null,targetId:hwnd,targetBounds,normalizedPlan,isGlobal:false,shellTarget}
   }
   const frame=await capture(source,signal)
   signal?.throwIfAborted()
@@ -172,27 +260,21 @@ function session(bar,pointer){
   assertNotUnderBar(pt)
   let targetId=frame.id
   let targetBounds=frame.bounds
-  let normalizedPlan=plan
+  let targetPoint,endPoint,shellTarget=false
   if(frame.type==='screen'){
    const hwnd=io.hit(pt)
    if(!hwnd)throw Error('No window at target')
    targetId=hwnd
    targetBounds=io.bounds(hwnd)
-   const mapAxis=(v,orig,len)=>Math.max(0,Math.min(999,Math.round((v-orig)*999/Math.max(1,len-1))))
-   normalizedPlan={
-    ...plan,
-    x:mapAxis(pt.x,targetBounds.x,targetBounds.width),
-    y:mapAxis(pt.y,targetBounds.y,targetBounds.height),
-    ...(plan.action==='drag'?{
-     toX:mapAxis(target(frame.bounds,plan.toX,plan.toY).x,targetBounds.x,targetBounds.width),
-     toY:mapAxis(target(frame.bounds,plan.toX,plan.toY).y,targetBounds.y,targetBounds.height)
-    }:{})
-   }
+   shellTarget=Boolean(io.isShell?.(targetId))
+   targetPoint=pt
+   if(plan.action==='drag')endPoint=target(frame.bounds,plan.toX,plan.toY)
   }
   if(!same(targetBounds,io.bounds(targetId)))throw Error('Select window')
-  return {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal:false}
+  return {entry,frame,targetId,targetBounds,normalizedPlan:plan,isGlobal:false,targetPoint,endPoint,shellTarget}
  }
  async function pointVisual(source,x,y,signal){
+  trackExternalHwnd()
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
   if(!Number.isInteger(x)||x<0||x>999||!Number.isInteger(y)||y<0||y>999)throw Error('Invalid target')
@@ -208,7 +290,7 @@ function session(bar,pointer){
   }
   signal?.throwIfAborted()
   const point=local(bounds,{action:'point',x,y})
-  indicate(point,4000)
+  indicate(point,4000,true)
   return true
  }
  function describeAction(plan){
@@ -221,25 +303,28 @@ function session(bar,pointer){
   return 'Clicked.'
  }
  async function stageReview(source,plan,signal){
-  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal}=await resolveTarget(source,plan,signal)
+  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal)
   const hasPoint=frame&&Number.isInteger(plan.x)&&Number.isInteger(plan.y)
   const point=hasPoint?local(frame.bounds,plan):null
-  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,expires:Date.now()+20000}
+  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,targetPoint,endPoint,shellTarget:Boolean(shellTarget),expires:Date.now()+20000}
   if(point)indicate(point,20000)
-  return {review:true,action:plan.action,reply:plan.reply,text:plan.text||plan.key,window:entry.name}
+  return {review:true,action:plan.action,reply:plan.reply,text:plan.text||plan.key,window:entry.name,shellTarget:Boolean(shellTarget)}
  }
  async function executeNow(source,plan,signal){
-  const {frame,targetId,targetBounds,normalizedPlan}=await resolveTarget(source,plan,signal)
-  if(frame&&Number.isInteger(plan.x)&&Number.isInteger(plan.y)){
-   const point=local(frame.bounds,plan)
-   indicate(point,2400)
-   await wait(260,null,{signal})
+  clearTimeout(timeout)
+  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal)
+  const hooks=makeHooks(normalizedPlan,targetBounds,endPoint)
+  try{
+   await perform(io,{id:targetId,bounds:targetBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget},signal,hooks)
+  }catch(err){
+   clear()
+   throw err
   }
-  await perform(io,{id:targetId,bounds:targetBounds,plan:normalizedPlan},signal)
   return describeAction(normalizedPlan)
  }
- async function analyze({source,text,audio,key,signal,history}){
+ async function analyze({source,text,audio,key,signal,history,autoAct}){
   clear()
+  trackExternalHwnd()
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
   const frame=await capture(source,signal)
@@ -252,38 +337,41 @@ function session(bar,pointer){
    indicate(point,4000)
    return plan.reply
   }
+  if(autoAct===true)return executeNow(source,plan,signal)
   return stageReview(source,plan,signal)
  }
  async function approve(signal){
   const item=pending
   pending=null
   clearTimeout(timeout)
+  clearTimeout(showTimer)
   if(!item||Date.now()>item.expires){
    if(!pointer.isDestroyed())pointer.hide()
    return 'Preview expired. Ask again.'
   }
-  if(!item.isGlobal){
-   if(item.type==='window'){
-    const fresh=await capture(item.source,signal)
-    if(!same(fresh.bounds,item.bounds)||!unchanged(item.image,fresh.image,item.rawPlan||item.plan)){
-     if(!pointer.isDestroyed())pointer.hide()
-     return 'Window changed. No action sent.'
+  try{
+   if(!item.isGlobal){
+    if(item.type==='window'){
+     const fresh=await capture(item.source,signal)
+     if(!same(fresh.bounds,item.bounds)||!unchanged(item.image,fresh.image,item.rawPlan||item.plan)){
+      hidePointer()
+      return 'Window changed. No action sent.'
+     }
+    }else if(!same(item.bounds,io.bounds(item.id))){
+     hidePointer()
+     return 'Target window closed or moved. No action sent.'
     }
-   }else if(!same(item.bounds,io.bounds(item.id))){
-    if(!pointer.isDestroyed())pointer.hide()
-    return 'Target window closed or moved. No action sent.'
    }
+   const hooks=makeHooks(item.plan,item.bounds,item.endPoint)
+   await perform(io,item,signal,hooks)
+   return describeAction(item.plan)
+  }catch(err){
+   clear()
+   if(err?.message==='Unavailable window')return 'Target window closed or moved. No action sent.'
+   throw err
   }
-  if(item.frameBounds&&Number.isInteger((item.rawPlan||item.plan).x)){
-   const point=local(item.frameBounds,item.rawPlan||item.plan)
-   indicate(point,2400)
-   await wait(240,null,{signal})
-  }
-  await perform(io,item,signal)
-  await wait(200,null,{signal})
-  return describeAction(item.plan)
  }
- return {clear,list,analyze,approve,captureLiveFrame,pointVisual,stageReview,executeNow}
+ return {clear,list,analyze,approve,captureLiveFrame,pointVisual,stageReview,executeNow,hasPending:()=>Boolean(pending)}
 }
 function unchanged(a,b,plan){
  const size=a.getSize(),other=b.getSize()
