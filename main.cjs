@@ -5,17 +5,19 @@ const {execFile}=require('node:child_process')
 const {once}=require('node:events')
 const fs=require('node:fs')
 const path=require('node:path')
-const {place,intent}=require('./logic.cjs')
+const {place,clampBounds,intent}=require('./logic.cjs')
 const {MAX_TEXT,MAX_AUDIO_BASE64}=require('./agent.cjs')
 const {MAX_LIVE_AUDIO_CHUNK_BASE64,createLiveSession,redactSecrets}=require('./live.cjs')
 
-let bar,pointer,request,desktop,timer,tempUserData,liveSession,liveVideoTimer
+let bar,pointer,request,desktop,timer,tempUserData,liveSession,liveVideoTimer,customPos=null,dragOrigin=null
 let liveGen=0
 let liveCapturing=false
 let lastLiveSig=''
 let key=process.env.GEMINI_API_KEY?.trim()||''
 let keySource=key?'env':'none'
-let size=[580,104]
+const BAR_WIDTH=490
+const ORB_SIZE=82
+let size=[BAR_WIDTH,98]
 
 function cleanupTemp(){
  if(!tempUserData)return
@@ -29,8 +31,12 @@ function sendKeyStatus(){
 }
 function position(syncPointer=true){
  if(!alive(bar))return
- const area=screen.getDisplayMatching(bar.getBounds()).workArea
- bar.setBounds(place(area,...size))
+ const current=bar.getBounds()
+ const anchor=customPos||current
+ const area=screen.getDisplayNearestPoint({x:anchor.x+Math.floor(current.width/2),y:anchor.y+Math.floor(current.height/2)}).workArea
+ const next=customPos?clampBounds(area,customPos.x,customPos.y,...size):place(area,...size)
+ if(customPos)customPos={x:next.x,y:next.y}
+ bar.setBounds(next)
  if(syncPointer&&alive(pointer)&&!pointer.isVisible())pointer.setBounds(area)
 }
 function show(){
@@ -236,6 +242,7 @@ if(!app.requestSingleInstanceLock()){
    const displays=screen.getAllDisplays()
    if(displays.length<2)return
    const index=displays.findIndex(d=>d.id===screen.getDisplayMatching(bar.getBounds()).id)
+   customPos=null
    bar.setBounds(place(displays[(index+1)%displays.length].workArea,...size))
    position()
   })
@@ -256,7 +263,8 @@ if(!app.requestSingleInstanceLock()){
     if(Date.now()-lastCrash<10000){app.quit();return}
     lastCrash=Date.now()
     if(w===bar){
-     size=[580,104]
+     size=[BAR_WIDTH,98]
+     customPos=null
      w.webContents.once('did-finish-load',show)
     }else if(alive(bar))bar.webContents.send('stop')
     if(alive(w))w.reload()
@@ -273,8 +281,33 @@ if(!app.requestSingleInstanceLock()){
   let history=[],context=null
   ipcMain.on('size',(e,h)=>{
    if(!alive(bar)||e.sender!==bar.webContents||!Number.isFinite(h))return
-   size=[h===0?92:580,h===0?92:Math.min(500,Math.max(96,Math.ceil(h)))]
+   const prevW=size[0]
+   const nextW=h===0?ORB_SIZE:BAR_WIDTH
+   const nextH=h===0?ORB_SIZE:Math.min(520,Math.max(88,Math.ceil(h)))
+   if(customPos&&prevW!==nextW){
+    customPos={x:Math.round(customPos.x+(prevW-nextW)/2),y:customPos.y}
+   }
+   size=[nextW,nextH]
    position(false)
+  })
+  ipcMain.on('drag-start',e=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   const b=bar.getBounds()
+   dragOrigin={x:b.x,y:b.y}
+  })
+  ipcMain.on('drag-move',(e,dx,dy)=>{
+   if(!alive(bar)||e.sender!==bar.webContents||!dragOrigin)return
+   if(!Number.isFinite(dx)||!Number.isFinite(dy))return
+   const rawX=Math.round(dragOrigin.x+dx)
+   const rawY=Math.round(dragOrigin.y+dy)
+   const area=screen.getDisplayNearestPoint({x:rawX+Math.floor(size[0]/2),y:rawY+Math.floor(size[1]/2)}).workArea
+   const next=clampBounds(area,rawX,rawY,...size)
+   customPos={x:next.x,y:next.y}
+   bar.setPosition(next.x,next.y)
+  })
+  ipcMain.on('drag-end',e=>{
+   if(!alive(bar)||e.sender!==bar.webContents)return
+   dragOrigin=null
   })
   ipcMain.on('stop',stop)
   ipcMain.on('quit',()=>app.quit())

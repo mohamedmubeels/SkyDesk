@@ -3,6 +3,13 @@ function place(area,w,h){
  const height=Math.max(1,Math.min(area.height,h))
  return {width,height,x:area.x+Math.floor((area.width-width)/2),y:area.y+Math.min(12,area.height-height)}
 }
+function clampBounds(area,x,y,w,h){
+ const width=Math.max(1,Math.min(area.width,w))
+ const height=Math.max(1,Math.min(area.height,h))
+ const cx=Math.max(area.x,Math.min(area.x+area.width-width,Math.round(x)))
+ const cy=Math.max(area.y,Math.min(area.y+area.height-height,Math.round(y)))
+ return {width,height,x:cx,y:cy}
+}
 function intent(input){
  if(typeof input!=='string') return 'ask'
  const text=input.trim().toLowerCase().replace(/\s+/g,' ').replace(/[.!?]+$/,'')
@@ -22,4 +29,4 @@ function intent(input){
  if(/^(?:please )?(?:open|launch) (?:dark mode|theme|personalization) settings$/.test(text)) return 'theme-settings'
  return 'ask'
 }
-module.exports={place,intent}
+module.exports={place,clampBounds,intent}

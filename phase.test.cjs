@@ -1,13 +1,15 @@
 const test=require('node:test'),assert=require('node:assert/strict')
-const {intent,place}=require('./logic.cjs')
+const {intent,place,clampBounds}=require('./logic.cjs')
 const {pathToFileURL}=require('node:url')
 const http=require('node:http')
 const fs=require('node:fs')
 const path=require('node:path')
 
 test('windows and commands',()=>{
- assert.deepEqual(place({x:-900,y:0,width:900,height:600},580,100),{x:-740,y:12,width:580,height:100})
- assert.deepEqual(place({x:0,y:0,width:400,height:8},580,100),{x:0,y:0,width:400,height:8})
+ assert.deepEqual(place({x:-900,y:0,width:900,height:600},490,98),{x:-695,y:12,width:490,height:98})
+ assert.deepEqual(place({x:0,y:0,width:400,height:8},490,98),{x:0,y:0,width:400,height:8})
+ assert.deepEqual(clampBounds({x:0,y:0,width:1280,height:720},1200,700,490,98),{x:790,y:622,width:490,height:98})
+ assert.deepEqual(clampBounds({x:-1000,y:0,width:1000,height:720},-1400,-30,82,82),{x:-1000,y:0,width:82,height:82})
  for(const [q,a] of [
   ['open google chrome','chrome'],
   ['open   Paint','paint'],
@@ -52,6 +54,9 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
    window.desk={
     on:(k,f)=>{events[k]=f;return()=>{delete events[k]}},
     size:()=>{},quit:()=>{},monitor:()=>{},
+    dragStart:()=>{window.dragLog=(window.dragLog||[]).concat('start')},
+    dragMove:(dx,dy)=>{window.dragLog=(window.dragLog||[]).concat([[dx,dy]])},
+    dragEnd:()=>{window.dragLog=(window.dragLog||[]).concat('end')},
     key:k=>{window.savedKey=k;events['key-status']?.({source:k.trim()?'session':'none'})},
     stop:()=>events.stop?.(),
     ask:async data=>{window.last=data;return 'Simulated **reply**'}
@@ -67,6 +72,24 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   assert(await page.locator('#prompt').isHidden())
   await page.click('#orb')
   assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
+
+  // Double-click bar background collapses/expands once (and orb dblclick doesn't triple-toggle)
+  await page.locator('#command-form').dblclick({position:{x:120,y:4}})
+  assert.equal(await page.getAttribute('#orb','aria-expanded'),'false')
+  await page.locator('#command-form').dblclick({position:{x:26,y:4}})
+  assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
+
+  // Dragging #orb moves the bar without triggering accidental collapse
+  const orbBox=await page.locator('#orb').boundingBox()
+  await page.mouse.move(orbBox.x+orbBox.width/2,orbBox.y+orbBox.height/2)
+  await page.mouse.down()
+  await page.mouse.move(orbBox.x+orbBox.width/2+60,orbBox.y+orbBox.height/2+40,{steps:4})
+  await page.mouse.up()
+  assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
+  const dragLog=await page.evaluate(()=>window.dragLog||[])
+  assert.equal(dragLog[0],'start')
+  assert.equal(dragLog.at(-1),'end')
+  assert(dragLog.length>=3)
 
   // Settings key status + Enter-to-save
   await page.click('#gear')
@@ -307,7 +330,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   assert(firstChunk.length>0&&firstChunk.length%2===0,'Expected even-byte PCM16 chunk')
   assert.equal(firstChunk.length,3200)
 
-  // 4. !liveActive guard prevents #orb from collapsing
+  // 4. !liveActive guard prevents #orb from collapsing (while dragging remains active)
   await page.click('#orb')
   assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
   assert.equal(await page.evaluate(()=>document.body.classList.contains('mini')),false)

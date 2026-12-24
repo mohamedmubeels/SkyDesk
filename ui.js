@@ -44,13 +44,64 @@ function setActionRunning(running){
  $('action').title=running?'Stop':'Send'
  $('action').setAttribute('aria-label',running?'Stop':'Send')
 }
-const resize=()=>desk.size(document.body.classList.contains('mini')?0:document.querySelector('main').offsetHeight+36)
+const resize=()=>desk.size(document.body.classList.contains('mini')?0:document.querySelector('main').offsetHeight+30)
 new ResizeObserver(resize).observe(document.querySelector('main'))
 function compact(value){
  document.body.classList.toggle('mini',value)
  $('orb').setAttribute('aria-expanded',String(!value))
  resize()
 }
+function toggleCompact(){
+ if(!liveActive&&!busy&&!rec&&!source)compact(!document.body.classList.contains('mini'))
+}
+let drag=null,suppressOrbClick=false
+function canStartDrag(target){
+ if(target.closest('#orb'))return true
+ return !target.closest('button,input,select,a,section,output,#sharing')
+}
+form.addEventListener('pointerdown',e=>{
+ if(e.button!==0||!canStartDrag(e.target))return
+ drag={pointerId:e.pointerId,startX:e.screenX,startY:e.screenY,moved:false,captured:false,fromOrb:Boolean(e.target.closest('#orb'))}
+})
+form.addEventListener('pointermove',e=>{
+ if(!drag||e.pointerId!==drag.pointerId)return
+ const dx=e.screenX-drag.startX
+ const dy=e.screenY-drag.startY
+ if(!drag.moved){
+  if(Math.hypot(dx,dy)<5)return
+  drag.moved=true
+  form.classList.add('is-dragging')
+  try{form.setPointerCapture(e.pointerId);drag.captured=true}catch{}
+  desk.dragStart?.()
+ }
+ desk.dragMove?.(dx,dy)
+})
+function endDrag(e){
+ if(!drag||(e&&e.pointerId!==undefined&&e.pointerId!==drag.pointerId))return
+ const wasMoved=drag.moved
+ const wasCaptured=drag.captured
+ const fromOrb=drag.fromOrb
+ if(wasCaptured&&e?.pointerId!==undefined){
+  try{form.releasePointerCapture(e.pointerId)}catch{}
+ }
+ drag=null
+ form.classList.remove('is-dragging')
+ if(wasMoved){
+  desk.dragEnd?.()
+  if(fromOrb){
+   suppressOrbClick=true
+   setTimeout(()=>{suppressOrbClick=false},80)
+  }
+ }
+}
+form.addEventListener('pointerup',endDrag)
+form.addEventListener('pointercancel',endDrag)
+window.addEventListener('blur',()=>endDrag())
+form.addEventListener('dblclick',e=>{
+ if(e.target.closest('input,select,button,section,output,#sharing'))return
+ e.preventDefault()
+ toggleCompact()
+})
 function resetIdle(){
  clearTimeout(idle)
  idle=setTimeout(()=>{
@@ -132,7 +183,10 @@ desk.on('key-status',status=>{
  badge.classList.toggle('is-set',src!=='none')
  badge.textContent=src==='session'?'Key: Session (in memory)':src==='env'?'Key: GEMINI_API_KEY':'Key: Not set'
 })
-$('orb').onclick=()=>{if(!liveActive&&!busy&&!rec&&!source)compact(!document.body.classList.contains('mini'))}
+$('orb').onclick=()=>{
+ if(suppressOrbClick){suppressOrbClick=false;return}
+ toggleCompact()
+}
 $('gear').onclick=()=>panel('settings','gear')
 $('history').onclick=()=>{renderLog();panel('past','history')}
 $('clear-past').onclick=()=>{log.length=0;renderLog();$('history').focus()}

@@ -41,13 +41,13 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.1-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.1-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,125,177` bytes (`~116.5 MiB`) |
+| **File Size** | `122,126,175` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c` |
+| **Installer SHA-256** | `63242db0338933dbfe26bf56df12a4d980a14f7c71f845f0f2911834f09ef450` |
 | **Unpacked App SHA-256** | `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `63242db0338933dbfe26bf56df12a4d980a14f7c71f845f0f2911834f09ef450`.
 
 **Verify the download in PowerShell:**
 
@@ -121,7 +121,7 @@ flowchart LR
 SkyDesk runs **three isolated contexts** under Electron `45.8.2` (`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, blocked popups/navigation/redirects, audio-only `media` permission check restricted to `bar.html`):
 
 - **Main process (`main.cjs`):** Holds the Gemini API key in RAM, owns the global shortcuts, single-instance lock, detached app launchers, `desktopCapturer`, `koffi` Win32 calls, and the Gemini Live WebSocket.
-- **Bar renderer (`bar.html`, `ui.js`, `ui.css`):** Renders the translucent pill (`580 px` expanded, `92×92 px` compact orb), microphone capture (`AudioWorklet` / `MediaRecorder`), 24 kHz playback queue, session log, and Settings. Never sees the raw API key.
+- **Bar renderer (`bar.html`, `ui.js`, `ui.css`):** Renders the sleek translucent pill (`490 px` expanded, `82×82 px` compact orb), smooth drag-to-move from the orb or pill bar (`drag-start` / `drag-move` / `drag-end` with deferred pointer capture), double-click bar padding or single-click orb resize, microphone capture (`AudioWorklet` / `MediaRecorder`), 24 kHz playback queue, session log, and Settings. Never sees the raw API key.
 - **Pointer overlay (`pointer.html`, `pointer.js`, `pointer.css`):** `focusable: false`, `skipTaskbar: true`, `setIgnoreMouseEvents(true)`, `alwaysOnTop('screen-saver')` click-through window rendering GPU-composited `transform: translate3d(...)` arrow glides with `(3, 3)` hotspot alignment and dashed drag-preview lines.
 
 | IPC Channel | Direction | Pattern | Purpose & Validation |
@@ -130,7 +130,7 @@ SkyDesk runs **three isolated contexts** under Electron `45.8.2` (`contextIsolat
 | `windows` / `approve` | Renderer → Main | `invoke` | Enumerates non-SkyDesk windows (`desktopCapturer`) / executes the single expiring reviewed action |
 | `live-start` / `live-stop` | Renderer → Main | `invoke` / `send` | Starts or tears down a `gemini-3.8-live` WebSocket session with generation counter (`liveGen`) to drop stale frames |
 | `live-audio` / `live-audio-end` / `live-text` | Renderer → Main | `send` | Streams base64 16 kHz PCM16 chunks (`<= 262,144` chars), signals `audioStreamEnd`, or sends mid-session text steering |
-| `size` / `monitor` / `key` / `stop` / `quit` | Renderer → Main | `send` | Resizes bar within work area, cycles displays, updates in-memory key (`keySource`: `env` / `session` / `none`), aborts all active work, or exits |
+| `size` / `drag-*` / `monitor` / `key` / `stop` / `quit` | Renderer → Main | `send` | Resizes bar within work area, drags smoothly across displays (`clampBounds`), cycles displays, updates in-memory key (`keySource`: `env` / `session` / `none`), aborts all active work, or exits |
 | `expand` / `stop` / `move` / `shortcuts` / `key-status` / `live-event` | Main → Renderer | `on` (with unsubscribe) | Pushes lifecycle events, shortcut availability, key-source badge state, pointer coordinates, and Live transcripts/audio |
 
 Crash recovery listens on `render-process-gone` for both windows (reloads once per 10s window, resets bar size, aborts requests, and clears pending previews; quits if crash-looping within 10s). Global shortcuts unregister on `will-quit`.
@@ -242,7 +242,7 @@ flowchart TD
 | **`Ctrl+Space`** | Restore, reposition, and focus the floating command bar (if available on your OS) |
 | **`Ctrl+Shift+Space`** | **Emergency stop** — aborts active requests, closes live voice, clears pending previews, hides pointer |
 | **`Esc`** | Cancel current request / live session, close open panels, and restore focus to the trigger button |
-| **Blue Orb (left)** | Toggle compact icon mode (disabled during active requests, live voice, or window sharing) |
+| **Blue Orb (left) / Bar drag** | **Drag** the orb or pill padding to move anywhere across displays; **single-click** the orb or **double-click** the pill padding to toggle compact mode (`82×82 px` ↔ `490 px`) |
 | **Waveform button** | Start / stop voice (Gemini Live duplex by default, or turn-based fallback) |
 | **`■` / `↑` button** | Send typed command, or stop an active request, recording, live session, or speech readout |
 | **Monitor icon** | Open the opt-in single-window picker (`Share a window with Gemini`) |
@@ -321,6 +321,7 @@ npm start
 | `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint & multi-monitor check | Disposable **4/4 PASS** · Live API **`BLOCKED/UNVERIFIED`** without key |
 | `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.1.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
 | `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
+| **Automated CI & tag releases** | `.github/workflows/ci-release.yml` runs `npm test` + `npm run check` on `main` and auto-builds/publishes `v*` GitHub Releases | **Enabled** |
 
 To run **strict live Gemini verification** in your own PowerShell shell:
 
@@ -347,7 +348,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `0746b3430d3c5ea3661c742467375b220d2e053081a0b4ec89d1a4bfcb28a12c`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.1-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `63242db0338933dbfe26bf56df12a4d980a14f7c71f845f0f2911834f09ef450`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
