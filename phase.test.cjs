@@ -151,12 +151,13 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   await page.click('#sharing')
   assert(await page.locator('#sharing').isHidden())
 
-  // Pointer transform animation + drag line preview
+  // Pointer transform animation, ripple ring + drag line preview
   await open('pointer.html')
   await page.evaluate(()=>{events.move();events.move()})
   assert.equal(await page.evaluate(()=>document.getElementById('arrow').getAnimations().length),1)
-  await page.evaluate(()=>events.move({x:120,y:140,to:{x:280,y:220}}))
+  await page.evaluate(()=>events.move({x:120,y:140,pulse:true,double:true,to:{x:280,y:220}}))
   assert(await page.locator('#drag-line').isVisible())
+  assert.equal(await page.evaluate(()=>document.getElementById('ripple').getAnimations().length),1)
 
   // Reduced motion pointer snap
   const rm=await browser.newContext({reducedMotion:'reduce',viewport:{width:800,height:600}})
@@ -258,8 +259,9 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
    window.desk={
     on:(k,f)=>{events[k]=f;return()=>{delete events[k]}},
     size:()=>{},quit:()=>{},monitor:()=>{},key:()=>{},
-    windows:async()=>[{id:'screen:1:0',name:'Entire screen · Display 1',type:'screen'},{id:'window:9:0',name:'Notes',type:'window'}],
+    windows:async()=>[{id:'screen:1:0',name:'Entire screen',type:'screen'},{id:'window:9:0',name:'Notes',type:'window'}],
     approve:async()=>'Applied',
+    clearReview:()=>{window.reviewCleared=(window.reviewCleared||0)+1},
     stop:()=>events.stop?.(),
     ask:async data=>{window.askCalls.push(data);return 'Turn reply'},
     liveStart:async opts=>{window.liveStartCalls.push(opts);return {ok:true}},
@@ -295,29 +297,39 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.waitForSelector('#voice.live')
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
   assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
-  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen · Display 1',reply:'Proposed live click'}))
+  await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Proposed live click'}))
   await page.waitForSelector('#review')
   assert.match(await page.innerText('#proposal'),/CLICK · Entire screen/)
+  await page.click('#reject')
+  await page.waitForSelector('#review',{state:'hidden'})
+  assert.equal(await page.evaluate(()=>window.reviewCleared),1)
+  assert.equal(await page.evaluate(()=>window.liveStopCount),0)
+  assert(await page.locator('#voice.live').isVisible())
   await page.click('#sharing')
   await page.waitForSelector('#sharing',{state:'hidden'})
   await page.waitForSelector('#voice.live',{state:'hidden'})
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 
-  // 2a. #autoScreen defaults false; when enabled it auto-attaches the primary screen on live voice
+  // 2a. #autoScreen and #autoAct default false; when enabled they persist and pass into liveStart
   await page.click('#gear')
   assert.equal(await page.isChecked('#autoScreen'),false)
+  assert.equal(await page.isChecked('#autoAct'),false)
   await page.check('#autoScreen')
+  await page.check('#autoAct')
   assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'true')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'true')
   await page.click('#gear')
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
   assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),true)
   await page.waitForSelector('#sharing')
   await page.click('#sharing')
   await page.waitForSelector('#voice.live',{state:'hidden'})
   await page.click('#gear')
   await page.uncheck('#autoScreen')
+  await page.uncheck('#autoAct')
   await page.click('#gear')
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 

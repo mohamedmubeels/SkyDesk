@@ -1,4 +1,11 @@
-const allowed=new Set(['answer','point','click','type','drag'])
+const allowed=new Set(['answer','point','click','double_click','right_click','type','type_text','drag','scroll','key'])
+const SAFE_KEYS=new Map([
+ 'enter','escape','tab','shift+tab','backspace','delete','space',
+ 'arrowup','arrowdown','arrowleft','arrowright','home','end','pageup','pagedown',
+ 'win','win+d','win+down','win+up','win+left','win+right','alt+tab',
+ 'ctrl+a','ctrl+c','ctrl+v','ctrl+x','ctrl+z','ctrl+y','ctrl+f','ctrl+l','ctrl+t','ctrl+w','ctrl+s',
+ 'ctrl+tab','ctrl+shift+tab','ctrl+shift+esc'
+].map(k=>[k,k]))
 const MAX_TEXT=4000
 const MAX_AUDIO_BASE64=2500000
 function stripFence(raw){
@@ -11,6 +18,18 @@ function parsePlan(raw){
  if(!plan||!allowed.has(plan.action)||typeof plan.reply!=='string') throw Error('Invalid action')
  const result={action:plan.action,reply:plan.reply.slice(0,1600)}
  if(plan.action==='answer')return result
+ if(plan.action==='key'){
+  const norm=typeof plan.key==='string'?plan.key.trim().replace(/\s*\+\s*/g,'+').toLowerCase():''
+  if(!SAFE_KEYS.has(norm))throw Error('Invalid key')
+  result.key=plan.key.trim().replace(/\s*\+\s*/g,'+')
+  return result
+ }
+ if(plan.action==='type_text'){
+  if(typeof plan.text!=='string'||!plan.text.length||plan.text.length>500||/[\p{Cc}\p{Cf}]/u.test(plan.text)) throw Error('Invalid text')
+  result.text=plan.text
+  if(plan.submit===true)result.submit=true
+  return result
+ }
  for(const key of plan.action==='drag'?['x','y','toX','toY']:['x','y']){
   const n=plan[key]
   if(!Number.isInteger(n)||n<0||n>999)throw Error('Invalid target')
@@ -19,6 +38,12 @@ function parsePlan(raw){
  if(plan.action==='type'){
   if(typeof plan.text!=='string'||!plan.text.length||plan.text.length>500||/[\p{Cc}\p{Cf}]/u.test(plan.text)) throw Error('Invalid text')
   result.text=plan.text
+  if(plan.submit===true)result.submit=true
+ }
+ if(plan.action==='scroll'){
+  const d=plan.deltaY
+  if(!Number.isInteger(d)||d===0||d<-1200||d>1200)throw Error('Invalid scroll')
+  result.deltaY=d
  }
  return result
 }

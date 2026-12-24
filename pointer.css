@@ -18,16 +18,31 @@ body {
   stroke-width: 3;
   stroke-dasharray: 8 6;
   stroke-linecap: round;
-  opacity: 0.9;
+  opacity: 0.92;
+}
+
+.ripple {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 3px solid #2563eb;
+  background: rgba(37, 99, 235, 0.2);
+  opacity: 0;
+  transform: translate3d(-100px, -100px, 0) scale(0.35);
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 .arrow {
   position: fixed;
   top: 0;
   left: 0;
-  width: 34px;
-  height: 40px;
-  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.38));
+  width: 36px;
+  height: 42px;
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.45));
   transform: translate3d(-60px, -60px, 0);
   will-change: transform;
 }
@@ -36,5 +51,10 @@ body {
   .arrow path {
     fill: CanvasText;
     stroke: Canvas;
+  }
+
+  .ripple {
+    border-color: Highlight;
+    background: transparent;
   }
 }

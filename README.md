@@ -7,13 +7,13 @@
 **A lightweight, always-on-top floating voice & screen assistant for Windows 10/11 — talk or type, inspect a chosen window, preview every action, and stop instantly.**
 
 <p>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.2-dev/SkyDesk-Preview-Setup-0.0.2-x64.exe">
-    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.2--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SkyDesk-Preview-Setup-0.0.3-x64.exe">
+    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.3--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
   </a>
   <a href="https://mohamedmubeels.github.io/SkyDesk/">
     <img src="https://img.shields.io/badge/Live%20Website-Interactive%20Demo-12151f?style=for-the-badge&logo=githubpages&logoColor=white" alt="Live Website" />
   </a>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.2-dev">
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev">
     <img src="https://img.shields.io/badge/Release-Pre--release%20(Unsigned)-b45309?style=for-the-badge" alt="Pre-release Unsigned" />
   </a>
 </p>
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Tests-21%2F21%20Passing-15803d" alt="21/21 Passing" />
+  <img src="https://img.shields.io/badge/Tests-22%2F22%20Passing-15803d" alt="22/22 Passing" />
 </p>
 
 [One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
@@ -33,26 +33,26 @@
 
 ## ⚡ One-Click Download & Install
 
-Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.2-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
+Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.3-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
 
 | Item | Details |
 | :--- | :--- |
-| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.2-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.2-dev/SkyDesk-Preview-Setup-0.0.2-x64.exe)** |
-| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.2-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.2-dev) |
+| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.3-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SkyDesk-Preview-Setup-0.0.3-x64.exe)** |
+| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.3-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
-| **Version / Channel** | `v0.0.2-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,128,968` bytes (`~116.5 MiB`) |
+| **Version / Channel** | `v0.0.3-dev` · Pre-release (`Electron 45.8.2`) |
+| **File Size** | Pending CI release |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.2-dev/SHA256SUMS.txt)) |
-| **Unpacked App SHA-256** | `0f6ff6ad86fca3d983933964bda9acf55c7fe40bc036f5a816cfe02b4f250222` |
+| **Installer SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt) |
+| **Unpacked App SHA-256** | See [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum below matches `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum against [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt).
 
 **Verify the download in PowerShell:**
 
 ```powershell
-Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.2-x64.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.3-x64.exe" -Algorithm SHA256
 ```
 
 **Requirements:** Windows 10 or Windows 11 (x64), microphone (optional, for voice), and your own **Google Gemini API key** (no key is bundled inside SkyDesk).
@@ -109,7 +109,7 @@ flowchart LR
 
 ### Dual Voice Modes
 
-- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). Uses `contextWindowCompression: { slidingWindow: {} }` for longer live sessions. When you choose **Entire screen** or a single window (or enable **`Share entire screen automatically with live voice`** in Settings), SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, searches & opens safe files (`search_user_files`, `open_user_file` for PDFs/docs/images/media/HTML in Chrome or default app — scripts/executables blocked), opens validated `https://` URLs (`open_url`), launches allowlisted apps & Windows Settings (`run_desktop_command`), points immediately with `point_on_screen`, and surfaces 20s expiring **Apply once** previews for `click_on_screen`, `type_on_screen`, and `drag_on_screen`.
+- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). Uses `contextWindowCompression: { slidingWindow: {} }` for longer live sessions. When you choose **Entire screen** or a single window (or enable **`Share entire screen automatically with live voice`** in Settings), SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, and drives Windows **cursor-first like a human** using the visible black pointer overlay with expanding click ripples: `click_on_screen`, `double_click_on_screen`, `right_click_on_screen`, `scroll_on_screen`, `drag_on_screen`, `type_on_screen`, `type_text`, and safe `press_key` shortcuts (`Win`, `Win+Down`, `Win+D`, `Alt+Tab`, `Enter`, `Tab`, `Ctrl+L/T/W/C/V/A/F`, etc. — `Win+R` and `Alt+F4` blocked). Turn on **`Auto-run clicks & typing (hands-free mode)`** in Settings (`⚙`) to run cursor/keyboard steps immediately without per-click `Apply once` prompts (emergency stop, `> 4 px` mouse takeover abort, and no unrestricted `cmd`/`powershell`/script execution stay enforced). Also includes `search_user_files`, `open_user_file` (PDFs/docs/images/media/HTML in Chrome or default app), `open_url` (`https://` only), `run_desktop_command`, and `point_on_screen`.
 - **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used when `#duplex` is unchecked or for standalone typed questions (WAV audio up to 20s, optional RMS pause-to-send, `speechSynthesis` reply with active `■` Stop button, and single-snapshot JSON action previews).
 
 ---
@@ -297,7 +297,7 @@ SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](http
 | `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
 | `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint & multi-monitor verification script (`npm run verify:live`) |
 | `scripts/check-signing.cjs` | Code-signing certificate, Authenticode & SHA-256 verification script (`npm run verify:signing`) |
-| `control.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, loopback `AudioWorklet`, UI, pointer & website test suite (`17/17`) |
+| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, file-safety, loopback `AudioWorklet`, UI, pointer & website test suite (`22/22`) |
 | `docs/visual-audit.md` | 13-dimension visual & UX audit comparing OpenAI Skydive vs. SkyDesk |
 | `docs/release-checklist.md` | Pre-release live check, code-signing, SHA-256, and website publishing checklist |
 
@@ -317,7 +317,7 @@ npm start
 | Command | What It Checks / Builds | Latest Result |
 | :--- | :--- | :--- |
 | `npm start` | Launches the SkyDesk desktop app locally | Ready |
-| `npm test` | Runs `17` unit + Playwright checks (`control.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html`, and `website/` at `360/768/1280/1920` px | **17/17 PASS** |
+| `npm test` | Runs `22` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering cursor-first actions, safe key allowlist, DPI jitter & focus polling, file safety, `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html` ripple, and `website/` at `360/768/1280/1920` px | **22/22 PASS** |
 | `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
 | `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint & multi-monitor check | Disposable **4/4 PASS** · Live API **`BLOCKED/UNVERIFIED`** without key |
 | `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.1.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
@@ -349,7 +349,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.2-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `199c4d4fdacc42ca62627bfcbfb4c3e0de92904843aa6f1441ba2b4a8afe4cae`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.3-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.3-dev/SHA256SUMS.txt), then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>

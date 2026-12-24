@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('desk',{
  monitor:()=>ipc.send('monitor'),
  windows:()=>ipc.invoke('windows'),
  approve:()=>ipc.invoke('approve'),
+ clearReview:()=>ipc.send('clear-review'),
  size:h=>ipc.send('size',h),
  dragStart:()=>ipc.send('drag-start'),
  dragMove:(dx,dy)=>ipc.send('drag-move',dx,dy),

@@ -147,7 +147,17 @@ $('share').onclick=()=>{
  syncPanelsAria()
 }
 $('sharing').onclick=()=>{source='';$('sharing').hidden=true;desk.stop()}
-$('reject').onclick=()=>{desk.stop();if(lastTrigger)lastTrigger.focus()}
+$('reject').onclick=()=>{
+ clearTimeout(reviewTimer)
+ $('review').hidden=true
+ if(liveActive){
+  desk.clearReview?.()
+  message('Action cancelled.')
+  return
+ }
+ desk.stop()
+ if(lastTrigger)lastTrigger.focus()
+}
 $('accept').onclick=async()=>{
  clearTimeout(reviewTimer)
  $('review').hidden=true
@@ -176,6 +186,10 @@ $('duplex').onchange=()=>{localStorage.setItem('duplex',String($('duplex').check
 if($('autoScreen')){
  $('autoScreen').checked=localStorage.getItem('autoScreen')==='true'
  $('autoScreen').onchange=()=>{localStorage.setItem('autoScreen',String($('autoScreen').checked))}
+}
+if($('autoAct')){
+ $('autoAct').checked=localStorage.getItem('autoAct')==='true'
+ $('autoAct').onchange=()=>{localStorage.setItem('autoAct',String($('autoAct').checked))}
 }
 desk.on('shortcuts',keys=>{
  $('shortcuts').textContent=(keys?.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys?.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
@@ -363,7 +377,7 @@ desk.on('live-event',ev=>{
  if(ev.type==='interrupted'){clearPlaybackQueue();return}
  if(ev.type==='input-transcript'){if(ev.text){userTranscript+=ev.text;renderLiveOutput()}return}
  if(ev.type==='output-transcript'){if(ev.text){modelTranscript+=ev.text;renderLiveOutput()}return}
- if(ev.type==='status'){if(ev.text){modelTranscript=modelTranscript?modelTranscript+'\n'+ev.text:ev.text;renderLiveOutput()}return}
+ if(ev.type==='status'){if(ev.text){modelTranscript=modelTranscript?modelTranscript+'\n\n'+ev.text:ev.text;renderLiveOutput()}return}
  if(ev.type==='review'){preview(ev);return}
  if(ev.type==='sources'){
   if(Array.isArray(ev.urls)&&ev.urls.length){
@@ -513,7 +527,7 @@ $('voice').onclick=async()=>{
      }
     }catch{}
    }
-   const res=await desk.liveStart({search:$('web').checked,source})
+   const res=await desk.liveStart({search:$('web').checked,source,autoAct:Boolean($('autoAct')?.checked)})
    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return}
    if(!res?.ok){
     if(autoAttached){source='';$('sharing').hidden=true}
