@@ -569,8 +569,11 @@ async function runElectronRunner() {
     }
 
     // 3. Disposable Paint (mspaint.exe) verification
-    const paintExe = findPaint()
-    if (!paintExe) {
+    const skipPaint = process.argv.includes('--skip-paint')
+    const paintExe = skipPaint ? null : findPaint()
+    if (skipPaint) {
+      results.push({ name: 'disposable_paint', status: 'SKIPPED', detail: '--skip-paint set' })
+    } else if (!paintExe) {
       results.push({ name: 'disposable_paint', status: 'SKIPPED', detail: 'mspaint.exe not found' })
     } else {
       const prePaint = await snapshotWindows()
@@ -862,13 +865,15 @@ async function runElectronRunner() {
   }
 }
 
-function runElectronStage(tempRoot) {
+function runElectronStage(tempRoot, { skipPaint = false } = {}) {
   const electronExe = require('electron')
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
+  const args = [__filename, '--electron-runner', '--temp-root', tempRoot]
+  if (skipPaint) args.push('--skip-paint')
 
   return new Promise((resolve, reject) => {
-    const child = spawn(electronExe, [__filename, '--electron-runner', '--temp-root', tempRoot], {
+    const child = spawn(electronExe, args, {
       cwd: ROOT,
       env,
       stdio: ['ignore', 'pipe', 'pipe']
@@ -898,6 +903,7 @@ async function main() {
   }
 
   const requireLive = process.argv.includes('--require-live')
+  const skipPaint = process.argv.includes('--skip-paint')
   const tempRoot = fs.mkdtempSync(path.join(__dirname, '.tmp-verify-'))
 
   try {
@@ -909,7 +915,7 @@ async function main() {
       console.log(`  [${c.status}] ${c.name}: ${c.detail}`)
     }
 
-    const electronStage = await runElectronStage(tempRoot)
+    const electronStage = await runElectronStage(tempRoot, { skipPaint })
     console.log('')
     console.log(`Electron Stage (exit=${electronStage.code}${electronStage.signal ? `, signal=${electronStage.signal}` : ''}):`)
     if (Array.isArray(electronStage.results)) {
