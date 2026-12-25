@@ -29,4 +29,236 @@ function intent(input){
  if(/^(?:please )?(?:open|launch) (?:dark mode|theme|personalization) settings$/.test(text)) return 'theme-settings'
  return 'ask'
 }
-module.exports={place,clampBounds,intent}
+
+const DEFAULT_BLOCKED_ACCELERATORS=['Control+Shift+Space']
+
+const MOD_ORDER=['ctrl','alt','shift','win']
+const MOD_DISPLAY={ctrl:'Ctrl',alt:'Alt',shift:'Shift',win:'Win'}
+const MOD_VKS={
+ ctrl:{vk:0x11,extended:false},
+ alt:{vk:0x12,extended:false},
+ shift:{vk:0x10,extended:false},
+ win:{vk:0x5B,extended:true}
+}
+const MOD_ALIASES=new Map([
+ ['ctrl','ctrl'],
+ ['control','ctrl'],
+ ['cmdorctrl','ctrl'],
+ ['commandorcontrol','ctrl'],
+ ['alt','alt'],
+ ['option','alt'],
+ ['shift','shift'],
+ ['win','win'],
+ ['windows','win'],
+ ['meta','win'],
+ ['super','win'],
+ ['cmd','win'],
+ ['command','win'],
+ ['lwin','win']
+])
+
+const NAMED_PRIMARY_KEYS=new Map([
+ ['enter',{canonical:'enter',display:'Enter',vk:0x0D,extended:false}],
+ ['return',{canonical:'enter',display:'Enter',vk:0x0D,extended:false}],
+ ['esc',{canonical:'escape',display:'Escape',vk:0x1B,extended:false}],
+ ['escape',{canonical:'escape',display:'Escape',vk:0x1B,extended:false}],
+ ['tab',{canonical:'tab',display:'Tab',vk:0x09,extended:false}],
+ ['backspace',{canonical:'backspace',display:'Backspace',vk:0x08,extended:false}],
+ ['del',{canonical:'delete',display:'Delete',vk:0x2E,extended:true}],
+ ['delete',{canonical:'delete',display:'Delete',vk:0x2E,extended:true}],
+ ['ins',{canonical:'insert',display:'Insert',vk:0x2D,extended:true}],
+ ['insert',{canonical:'insert',display:'Insert',vk:0x2D,extended:true}],
+ ['space',{canonical:'space',display:'Space',vk:0x20,extended:false}],
+ ['spacebar',{canonical:'space',display:'Space',vk:0x20,extended:false}],
+ ['up',{canonical:'arrowup',display:'ArrowUp',modDisplay:'Up',vk:0x26,extended:true}],
+ ['arrowup',{canonical:'arrowup',display:'ArrowUp',vk:0x26,extended:true}],
+ ['down',{canonical:'arrowdown',display:'ArrowDown',modDisplay:'Down',vk:0x28,extended:true}],
+ ['arrowdown',{canonical:'arrowdown',display:'ArrowDown',vk:0x28,extended:true}],
+ ['left',{canonical:'arrowleft',display:'ArrowLeft',modDisplay:'Left',vk:0x25,extended:true}],
+ ['arrowleft',{canonical:'arrowleft',display:'ArrowLeft',vk:0x25,extended:true}],
+ ['right',{canonical:'arrowright',display:'ArrowRight',modDisplay:'Right',vk:0x27,extended:true}],
+ ['arrowright',{canonical:'arrowright',display:'ArrowRight',vk:0x27,extended:true}],
+ ['home',{canonical:'home',display:'Home',vk:0x24,extended:true}],
+ ['end',{canonical:'end',display:'End',vk:0x23,extended:true}],
+ ['pgup',{canonical:'pageup',display:'PageUp',vk:0x21,extended:true}],
+ ['pageup',{canonical:'pageup',display:'PageUp',vk:0x21,extended:true}],
+ ['pgdn',{canonical:'pagedown',display:'PageDown',vk:0x22,extended:true}],
+ ['pagedown',{canonical:'pagedown',display:'PageDown',vk:0x22,extended:true}],
+ ['prtsc',{canonical:'printscreen',display:'PrintScreen',vk:0x2C,extended:true}],
+ ['printsc',{canonical:'printscreen',display:'PrintScreen',vk:0x2C,extended:true}],
+ ['printscreen',{canonical:'printscreen',display:'PrintScreen',vk:0x2C,extended:true}],
+ ['pause',{canonical:'pause',display:'Pause',vk:0x13,extended:false}],
+ ['break',{canonical:'pause',display:'Pause',vk:0x13,extended:false}],
+ ['capslock',{canonical:'capslock',display:'CapsLock',vk:0x14,extended:false}],
+ ['apps',{canonical:'apps',display:'Apps',vk:0x5D,extended:true}],
+ ['contextmenu',{canonical:'apps',display:'Apps',vk:0x5D,extended:true}],
+ ['-',{canonical:'-',display:'-',vk:0xBD,extended:false}],
+ ['minus',{canonical:'-',display:'-',vk:0xBD,extended:false}],
+ ['=',{canonical:'=',display:'=',vk:0xBB,extended:false}],
+ ['equal',{canonical:'=',display:'=',vk:0xBB,extended:false}],
+ ['plus',{canonical:'=',display:'=',vk:0xBB,extended:false}],
+ ['+',{canonical:'=',display:'=',vk:0xBB,extended:false}],
+ ['[',{canonical:'[',display:'[',vk:0xDB,extended:false}],
+ ['bracketleft',{canonical:'[',display:'[',vk:0xDB,extended:false}],
+ [']',{canonical:']',display:']',vk:0xDD,extended:false}],
+ ['bracketright',{canonical:']',display:']',vk:0xDD,extended:false}],
+ ['\\',{canonical:'\\',display:'\\',vk:0xDC,extended:false}],
+ ['backslash',{canonical:'\\',display:'\\',vk:0xDC,extended:false}],
+ [';',{canonical:';',display:';',vk:0xBA,extended:false}],
+ ['semicolon',{canonical:';',display:';',vk:0xBA,extended:false}],
+ ["'",{canonical:"'",display:"'",vk:0xDE,extended:false}],
+ ['quote',{canonical:"'",display:"'",vk:0xDE,extended:false}],
+ [',',{canonical:',',display:',',vk:0xBC,extended:false}],
+ ['comma',{canonical:',',display:',',vk:0xBC,extended:false}],
+ ['.',{canonical:'.',display:'.',vk:0xBE,extended:false}],
+ ['period',{canonical:'.',display:'.',vk:0xBE,extended:false}],
+ ['/',{canonical:'/',display:'/',vk:0xBF,extended:false}],
+ ['slash',{canonical:'/',display:'/',vk:0xBF,extended:false}],
+ ['`',{canonical:'`',display:'`',vk:0xC0,extended:false}],
+ ['backquote',{canonical:'`',display:'`',vk:0xC0,extended:false}],
+ ['tilde',{canonical:'`',display:'`',vk:0xC0,extended:false}]
+])
+
+function splitKeyTokens(raw){
+ let str=String(raw).trim()
+ if(!str)return null
+ let trailingPlus=false
+ if(str==='+')return ['+']
+ if(/\+\s*\+$/.test(str)){
+  trailingPlus=true
+  str=str.replace(/\+\s*\+$/,'')
+ }
+ const parts=str.split('+').map(t=>t.trim())
+ if(parts.some(p=>p.length===0))return null
+ if(trailingPlus)parts.push('+')
+ return parts
+}
+
+function resolvePrimaryKey(token){
+ const lower=token.toLowerCase()
+ if(NAMED_PRIMARY_KEYS.has(lower))return NAMED_PRIMARY_KEYS.get(lower)
+ if(/^[a-z]$/i.test(token)){
+  const upper=token.toUpperCase()
+  return {canonical:lower,display:upper,vk:upper.charCodeAt(0),extended:false}
+ }
+ if(/^[0-9]$/.test(token)){
+  return {canonical:token,display:token,vk:token.charCodeAt(0),extended:false}
+ }
+ const fn=/^f([1-9]|1[0-9]|2[0-4])$/i.exec(token)
+ if(fn){
+  const num=Number(fn[1])
+  return {canonical:`f${num}`,display:`F${num}`,vk:0x6F+num,extended:false}
+ }
+ return null
+}
+
+function parseChordInternal(raw){
+ if(typeof raw!=='string')return null
+ const trimmed=raw.trim()
+ if(!trimmed||/[\u0000-\u001F\u007F]/.test(trimmed))return null
+ const tokens=splitKeyTokens(trimmed)
+ if(!tokens||!tokens.length)return null
+
+ const mods=new Set()
+ let primary=null
+ for(const tok of tokens){
+  const mod=MOD_ALIASES.get(tok.toLowerCase())
+  if(mod){
+   if(mods.has(mod))return null
+   mods.add(mod)
+   continue
+  }
+  const keyInfo=resolvePrimaryKey(tok)
+  if(!keyInfo||primary)return null
+  primary=keyInfo
+ }
+
+ // Allow standalone Win key
+ if(!primary){
+  if(mods.size===1&&mods.has('win')){
+   return {
+    canonical:'win',
+    key:'Win',
+    modifiers:['win'],
+    primaryCanonical:'win',
+    vks:[MOD_VKS.win],
+    global:true
+   }
+  }
+  return null
+ }
+
+ const orderedMods=MOD_ORDER.filter(m=>mods.has(m))
+ const canonical=[...orderedMods,primary.canonical].join('+')
+ const primaryDisplay=orderedMods.length&&primary.modDisplay?primary.modDisplay:primary.display
+ const display=[...orderedMods.map(m=>MOD_DISPLAY[m]),primaryDisplay].join('+')
+ const vks=[...orderedMods.map(m=>MOD_VKS[m]),{vk:primary.vk,extended:primary.extended}]
+ const global=
+  orderedMods.includes('win')||
+  canonical==='alt+tab'||
+  canonical==='alt+escape'||
+  canonical==='ctrl+shift+escape'||
+  canonical==='printscreen'
+
+ return {
+  canonical,
+  key:display,
+  modifiers:orderedMods,
+  primaryCanonical:primary.canonical,
+  vks,
+  global
+ }
+}
+
+function canonicalizeChord(raw){
+ const parsed=parseChordInternal(raw)
+ return parsed?parsed.canonical:''
+}
+
+function parseKeySpec(raw,{blockedAccelerators}={}){
+ const parsed=parseChordInternal(raw)
+ if(!parsed)return null
+ if(parsed.canonical==='ctrl+alt+delete'){
+  throw Error('Invalid key: Ctrl+Alt+Delete is reserved by Windows')
+ }
+
+ const blockList=blockedAccelerators===undefined
+  ?DEFAULT_BLOCKED_ACCELERATORS
+  :Array.isArray(blockedAccelerators)?blockedAccelerators:[]
+ const blockedSet=new Set(blockList.map(canonicalizeChord).filter(Boolean))
+ if(blockedSet.has(parsed.canonical)){
+  throw Error('Invalid key: shortcut is reserved for emergency stop')
+ }
+
+ return {
+  key:parsed.key,
+  canonical:parsed.canonical,
+  vks:parsed.vks.map(v=>({vk:v.vk,extended:v.extended})),
+  global:parsed.global
+ }
+}
+
+function normalizeKey(raw,opts){
+ try{
+  const spec=parseKeySpec(raw,opts)
+  return spec?spec.key:''
+ }catch{
+  return ''
+ }
+}
+
+function isGlobalKey(raw){
+ const parsed=parseChordInternal(raw)
+ return Boolean(parsed&&parsed.global)
+}
+
+module.exports={
+ place,
+ clampBounds,
+ intent,
+ DEFAULT_BLOCKED_ACCELERATORS,
+ canonicalizeChord,
+ parseKeySpec,
+ normalizeKey,
+ isGlobalKey
+}

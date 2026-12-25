@@ -4,16 +4,16 @@
 
 # SkyDesk for Windows
 
-**A lightweight, always-on-top floating voice & screen assistant for Windows 10/11 — talk or type, inspect a chosen window, preview every action, and stop instantly.**
+**A fast, hands-free floating voice &amp; screen assistant for Windows 10/11 — wake with &ldquo;SkyDesk&rdquo;, share your full screen automatically, run mouse, keyboard, file, app &amp; URL actions at low latency, customize global shortcuts, and stop instantly.**
 
 <p>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe">
-    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.4--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SkyDesk-Preview-Setup-0.0.5-x64.exe">
+    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.5--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
   </a>
   <a href="https://mohamedmubeels.github.io/SkyDesk/">
     <img src="https://img.shields.io/badge/Live%20Website-Interactive%20Demo-12151f?style=for-the-badge&logo=githubpages&logoColor=white" alt="Live Website" />
   </a>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev">
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev">
     <img src="https://img.shields.io/badge/Release-Pre--release%20(Unsigned)-b45309?style=for-the-badge" alt="Pre-release Unsigned" />
   </a>
 </p>
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Tests-26%2F26%20Passing-15803d" alt="26/26 Passing" />
+  <img src="https://img.shields.io/badge/Tests-39%2F39%20Passing-15803d" alt="39/39 Passing" />
 </p>
 
 [One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
@@ -33,25 +33,25 @@
 
 ## ⚡ One-Click Download & Install
 
-Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.4-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
+Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.5-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
 
 | Item | Details |
 | :--- | :--- |
-| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.4-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe)** |
-| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev) |
+| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.5-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SkyDesk-Preview-Setup-0.0.5-x64.exe)** |
+| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
-| **Version / Channel** | `v0.0.4-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,135,095` bytes (`~116.5 MiB`) |
+| **Version / Channel** | `v0.0.5-dev` · Pre-release (`Electron 45.8.2`) |
+| **File Size** | `Pending CI build` |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `c41886af4a5e486f59696b88a235cb90e1810e62aae3c2e904d28e6f2f1d2b6f` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SHA256SUMS.txt)) |
+| **Installer SHA-256** | `Pending CI build` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SHA256SUMS.txt)) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `c41886af4a5e486f59696b88a235cb90e1810e62aae3c2e904d28e6f2f1d2b6f`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches the release `SHA256SUMS.txt` (`Pending CI build`).
 
 **Verify the download in PowerShell:**
 
 ```powershell
-Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.4-x64.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.5-x64.exe" -Algorithm SHA256
 ```
 
 **Requirements:** Windows 10 or Windows 11 (x64), microphone (optional, for voice), and your own **Google Gemini API key** (no key is bundled inside SkyDesk).
@@ -62,14 +62,14 @@ Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.4-x64.exe" -A
 
 SkyDesk is an independent, clean-room Windows floating assistant inspired by the interaction goals of [OpenAI’s Meet Skydive](https://openai.com/index/meet-skydive/). It runs as a minimal translucent pill at the top of your display with:
 
-- **Compact & expanded floating bar** that stays on top without cluttering your screen.
-- **Continuous duplex voice** (Gemini Live API, `gemini-3.8-live`) with 16 kHz PCM16 capture, 24 kHz playback, instant barge-in interruption, and live transcripts.
-- **Turn-based & reviewed screen fallback** (`gemini-3.1-flash-lite`) for opt-in single-window inspection and typed Q&A.
-- **Separate click-through black pointer** (`pointer.html`) that glides to targets and previews straight drag paths while leaving your physical mouse free.
-- **Reviewed desktop control** (`control.cjs` via Koffi/Win32 `SendInput`) that waits for an explicit **Apply once** confirmation within 20 seconds and aborts instantly if focus changes, pixels move, or you touch your mouse.
-- **Instant Stop everywhere** via `Ctrl+Shift+Space`, `Esc`, or the bar’s `■` button.
+- **Compact & expanded floating bar** that stays on top without cluttering your screen, with persisted preferences in `skydesk-settings.json`.
+- **Hands-free operation & automatic full-screen Live feed (defaults ON):** Auto-run clicks/typing (`autoAct: true`) and automatic full-screen sharing (`autoScreen: true`) start enabled by default (toggleable in Settings) with `~350 ms` changed-frame updates (`~2.85 fps`) and `80 ms` post-action refresh.
+- **Continuous `"SkyDesk"` voice wake-up (`wake.cjs`):** Listens locally via Windows Speech Recognition for the configurable wake phrase (default `SkyDesk`, pauses automatically during active microphone capture or TTS) and opens straight into hands-free Live voice + full-screen sharing.
+- **Fast, unrestricted desktop control (`control.cjs` + `files.cjs`):** Low-latency `4 ms` Bezier cursor glides (`<= 20` steps) and `4 ms` drags (`<= 32` steps), unrestricted user file/app/URL launching (`launch_app`, `open_file`, `open_user_file`, `open_url` supporting `https://`, `http://`, `file://`, `ms-settings:`, `mailto:`), and full OS/window shortcuts (`Alt+F4`, `Win+R`, `F1`–`F24`, etc.).
+- **Customizable global shortcuts (`shortcuts.cjs`):** Customize both the bar-opening shortcut (default `Ctrl+Space`) and the emergency-stop shortcut (default `Ctrl+Shift+Space`) in Settings with syntax validation, atomic registration, OS conflict rollback, and emergency-stop reservation.
+- **Separate click-through black pointer (`pointer.html`):** Glides smoothly (`110–240 ms`) to targets and previews drag paths while leaving your physical mouse free, and **aborts immediately** on `> 4 px` physical mouse takeover or the emergency-stop shortcut.
 
-> This is an independent developer preview (`v0.0.4-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
+> This is an independent developer preview (`v0.0.5-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
 
 ---
 
@@ -77,12 +77,15 @@ SkyDesk is an independent, clean-room Windows floating assistant inspired by the
 
 | Feature | Status | Details |
 | :--- | :---: | :--- |
-| Floating always-on-top bar + compact orb | Verified locally | Transparent frameless Electron `45.8.2` bar with single-instance lock, crash recovery & monitor switching |
-| Separate click-through black pointer | Verified locally | GPU `transform: translate3d` motion, `(3, 3)` hotspot, dashed drag preview, reduced-motion snap |
-| Allowlisted app commands | Verified locally | `demo cursor`, `open Chrome`, `open Paint` (with Win11 `WindowsApps` fallback), `open Google Sheets` |
-| Continuous duplex voice (`gemini-3.8-live`) | Implemented · unit/loopback tested | `live.cjs` + `audio-worklet.js` (`ScriptProcessorNode` fallback), barge-in, grounding links, allowlisted tool calls |
+| Floating always-on-top bar + compact orb | Verified locally | Transparent frameless Electron `45.8.2` bar with single-instance lock, crash recovery, monitor switching & persisted `skydesk-settings.json` |
+| Hands-free defaults & automatic full-screen feed | Verified locally | `autoAct`, `autoScreen`, `duplex`, and `wakeWordEnabled` default to `true`; `350 ms` changed-frame stream (`toJPEG(60)`) and `80 ms` post-action refresh |
+| Continuous `"SkyDesk"` voice wake-up | Verified locally | `wake.cjs` Windows `System.Speech` matcher/listener with pause/resume around active voice/TTS, `2500 ms` cooldown, and auto-Live full-screen trigger |
+| Customizable global shortcuts | Verified locally | `shortcuts.cjs` atomic `ShortcutManager` with alias normalization, `Control+Alt+Delete` guard, conflict rollback, and emergency-stop reservation |
+| Unrestricted launchers & OS shortcuts | Verified locally | `files.cjs` (`resolveAnyFile`, `validateOpenUrl`, `resolveApplication`) + `logic.cjs` (`parseKeySpec`, `Alt+F4`, `Win+R`, `F1`–`F24`) |
+| Separate click-through black pointer | Verified locally | GPU `transform: translate3d` motion (`110–240 ms`), `(3, 3)` hotspot, `420 ms` click ripple, dashed drag preview, reduced-motion snap |
+| Continuous duplex voice (`gemini-3.8-live`) | Implemented · unit/loopback tested | `live.cjs` + `audio-worklet.js` (`ScriptProcessorNode` fallback), barge-in, grounding links, visual cursor/key & file/app/URL tool calls |
 | Turn-based voice & TTS fallback (`gemini-3.1-flash-lite`) | Verified locally (mocked) | Up to 20s WAV recording, optional pause-to-send, stereo downmix, markdown-stripped `speechSynthesis` with active `■` Stop |
-| Opt-in single-window capture & review | Verified locally (disposable Chrome/Paint) | Excludes SkyDesk windows, checks geometry/pixel diff, 20s expiring `Apply once` review, drag release guarantee |
+| Opt-in screen/window capture & safety guards | Verified locally (disposable Chrome/Paint) | Excludes SkyDesk windows, checks geometry/pixel diff, `> 4 px` mouse-takeover abort, drag release guarantee, optional 20s `Apply once` review |
 | Grounded web search | Verified locally (mocked) | Separated `google_search` tool calls; returns only verified `https://` source links |
 | Responsive website & 12-state simulation | Live | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) — tested `360px`–`1920px`, dark/light/forced-colors, reduced motion, 0 console errors |
 | Live Gemini API responses | Pending user key | `npm run verify:live` reports `BLOCKED/UNVERIFIED` until `GEMINI_API_KEY` is provided in your environment |
@@ -108,8 +111,8 @@ flowchart LR
 
 ### Dual Voice Modes
 
-- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` · `gemini-3.8-live`):** Active by default (`#duplex` checked). Uses `contextWindowCompression: { slidingWindow: {} }` for longer live sessions. When you choose **Entire screen** or a single window (or enable **`Share entire screen automatically with live voice`** in Settings), SkyDesk streams changed JPEG frames (`~1 fps`, `realtimeInput.video`) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, and drives Windows **visually cursor-first like a human** with no command-launcher hijacking (`run_desktop_command` and `CMD:` redirects removed): `click_on_screen`, `double_click_on_screen`, `right_click_on_screen`, `scroll_on_screen`, `drag_on_screen`, `type_on_screen`, `type_text`, and safe `press_key` shortcuts (`Win`, `Win+Down`, `Win+D`, `Alt+Tab`, `Enter`, `Tab`, `Ctrl+L/T/W/C/V/A/F`, etc. — `Win+R` and `Alt+F4` blocked). The real OS cursor glides along a smooth quadratic Bezier curve with synchronized click ripples and **stays at the clicked location** (no snap-back). **Apply once** / **Cancel** confirmation is **on by default**; toggle **`Auto-run clicks & typing (hands-free mode)`** in Settings (`⚙`, editable mid-session!) to run consecutive steps continuously (emergency stop, `> 4 px` mouse takeover abort, and no unrestricted `cmd`/`powershell`/script execution stay enforced). Also includes `search_user_files`, `open_user_file` (PDFs/docs/images/media/HTML in Chrome or default app), `open_url` (`https://` only), and `point_on_screen`.
-- **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used when `#duplex` is unchecked or for standalone typed questions (WAV audio up to 20s, optional RMS pause-to-send, `speechSynthesis` reply with active `■` Stop button, and single-snapshot JSON action previews).
+- **Continuous Duplex Voice + Live Screen (`live.cjs` + `audio-worklet.js` + `wake.cjs` · `gemini-3.8-live`):** Active by default (`#duplex`, `#autoScreen`, `#autoAct`, and `#wakeWord` all default to `true`, persisted in `skydesk-settings.json` and `localStorage`). Saying your wake phrase (default **`SkyDesk`**) expands/focuses the bar and starts Gemini Live with full-screen sharing and hands-free auto-run. SkyDesk streams changed JPEG frames (`350 ms` interval, `~2.85 fps`, `toJPEG(60)`, hash-deduped) alongside 16 kHz mono PCM16 audio into Gemini Live, plays back 24 kHz PCM16 audio with instant barge-in clearing on `interrupted`, and drives Windows **visually cursor-first like a human** (`click_on_screen`, `double_click_on_screen`, `right_click_on_screen`, `scroll_on_screen`, `drag_on_screen`, `type_on_screen`, `type_text`, and unrestricted `press_key` shortcuts including `Alt+F4`, `Win+R`, `F1`–`F24`, etc., reserving only `Ctrl+Alt+Delete` and the active emergency-stop shortcut). The real OS cursor glides along a fast `4 ms`-step quadratic Bezier curve with synchronized click ripples and **stays at the clicked location**. Hands-free auto-run executes immediately by default (toggle **`Auto-run clicks & typing (hands-free mode)`** off in Settings for 20s `Apply once` / `Cancel` review); emergency stop (`Ctrl+Shift+Space` or custom) and `> 4 px` physical mouse takeover abort remain active at all times. Also exposes `launch_app`, `open_file`, `open_user_file`, `list_user_folder`, `search_user_files`, `open_url` (`https://`, `http://`, `file://`, `ms-settings:`, `mailto:`), and `point_on_screen`.
+- **Turn-Based & Reviewed Screen Mode (`agent.cjs` · `gemini-3.1-flash-lite`):** Used when `#duplex` is unchecked or for standalone typed questions (WAV audio up to 20s, optional pause-to-send, `speechSynthesis` reply with active `■` Stop button, and single-snapshot JSON action execution or review).
 
 ---
 
@@ -127,10 +130,13 @@ SkyDesk runs **three isolated contexts** under Electron `45.8.2` (`contextIsolat
 | :--- | :---: | :---: | :--- |
 | `ask` | Renderer → Main | `invoke` | Routes text/WAV/window-inspection requests; validates object payload, `MAX_TEXT` (`4,000`), `MAX_AUDIO_BASE64` (`2,500,000`), and `e.sender === bar.webContents` |
 | `windows` / `approve` | Renderer → Main | `invoke` | Enumerates non-SkyDesk windows (`desktopCapturer`) / executes the single expiring reviewed action |
+| `get-settings` / `update-settings` | Renderer → Main | `invoke` | Loads or persists Settings (`skydesk-settings.json`), updates `autoAct` and `wakeListener` config, and broadcasts `settings-sync` |
+| `set-shortcuts` / `reset-shortcuts` | Renderer → Main | `invoke` | Validates, atomically registers via `ShortcutManager` (rolling back on OS conflict), persists, updates emergency-stop blocklist, and broadcasts `shortcuts` |
+| `wake-paused` / `wake-test` | Renderer → Main | `send` / `invoke` | Pauses/resumes `wake.cjs` during turn-based recording or TTS (`wake-paused`) / exercises wake trigger pipeline (`wake-test`) |
 | `live-start` / `live-stop` | Renderer → Main | `invoke` / `send` | Starts or tears down a `gemini-3.8-live` WebSocket session with generation counter (`liveGen`) to drop stale frames |
 | `live-audio` / `live-audio-end` / `live-text` | Renderer → Main | `send` | Streams base64 16 kHz PCM16 chunks (`<= 262,144` chars), signals `audioStreamEnd`, or sends mid-session text steering |
 | `size` / `drag-*` / `monitor` / `key` / `stop` / `quit` | Renderer → Main | `send` | Resizes bar within work area, drags smoothly across displays (`clampBounds`), cycles displays, updates in-memory key (`keySource`: `env` / `session` / `none`), aborts all active work, or exits |
-| `expand` / `stop` / `move` / `shortcuts` / `key-status` / `live-event` | Main → Renderer | `on` (with unsubscribe) | Pushes lifecycle events, shortcut availability, key-source badge state, pointer coordinates, and Live transcripts/audio |
+| `expand` / `stop` / `move` / `shortcuts` / `key-status` / `live-event` / `settings-sync` / `wake-status` / `wake-triggered` | Main → Renderer | `on` (with unsubscribe) | Pushes lifecycle events, active shortcuts, key-source badge, pointer coordinates, Live audio/transcripts, persisted settings sync, and wake-word events |
 
 Crash recovery listens on `render-process-gone` for both windows (reloads once per 10s window, resets bar size, aborts requests, and clears pending previews; quits if crash-looping within 10s). Global shortcuts unregister on `will-quit`.
 
@@ -226,7 +232,11 @@ flowchart TD
 | Live setup timeout / turn timeout | `15,000 ms` / `30,000 ms` | `live.cjs`, `agent.cjs` |
 | Turn-based limits | `MAX_TEXT = 4,000` chars, `MAX_AUDIO_BASE64 = 2,500,000` chars, `20 s` recording max | `agent.cjs`, `ui.js` |
 | History windows | `20` UI log entries · `8` chat context turns (reset on window switch) | `ui.js`, `main.cjs`, `agent.cjs` |
-| Action preview expiry / pointer durations | `20,000 ms` expiry · `480 ms` target glide · `1,700 ms` demo curve | `screen.cjs`, `ui.js`, `pointer.js` |
+| Live video frame interval / post-action refresh | `350 ms` (`~2.85 fps`, hash-deduped) · `80 ms` post-action · `toJPEG(60)` | `main.cjs`, `screen.cjs` |
+| Cursor glide / drag timings | `4 ms` step · `<= 20` glide steps · `<= 32` drag steps · `12 ms` pre-click | `control.cjs` (`TIMINGS`) |
+| Action preview expiry / pointer durations | `20,000 ms` expiry · `110–240 ms` target glide · `420 ms` click ripple · `1,700 ms` demo curve | `screen.cjs`, `ui.js`, `pointer.js` |
+| Wake-word cooldown / confidence | `2,500 ms` trigger cooldown · `400 ms` resume delay · `>= 0.55` SAPI confidence | `wake.cjs`, `main.cjs` |
+| Persisted settings store | `skydesk-settings.json` in `userData` (atomic write) + renderer `localStorage` | `settings.cjs`, `ui.js` |
 | Compact idle auto-collapse | `6,000 ms` (skipped if pinned, busy, recording, sharing, or panel open) | `ui.js` |
 | NSIS packaging | `asarUnpack: koffi`, `oneClick: true`, `perMachine: false`, `x64`, `out/` | `package.json` |
 | Static site deployment | Orphan `gh-pages` branch built from `website/` + `.nojekyll` (offline CSP, `~88 KB`) | `gh-pages` |
@@ -239,15 +249,15 @@ flowchart TD
 
 | Shortcut / Control | Action |
 | :--- | :--- |
-| **`Ctrl+Space`** | Restore, reposition, and focus the floating command bar (if available on your OS) |
-| **`Ctrl+Shift+Space`** | **Emergency stop** — aborts active requests, closes live voice, clears pending previews, hides pointer |
+| **`Ctrl+Space`** *(customizable)* | Restore, reposition, and focus the floating command bar (customizable in Settings) |
+| **`Ctrl+Shift+Space`** *(customizable)* | **Emergency stop** — aborts active requests, closes live voice, clears pending previews, hides pointer (reserved from AI `press_key`) |
 | **`Esc`** | Cancel current request / live session, close open panels, and restore focus to the trigger button |
 | **Blue Orb (left) / Bar drag** | **Drag** the orb or pill padding to move anywhere across displays; **single-click** the orb or **double-click** the pill padding to toggle compact mode (`82×82 px` ↔ `490 px`) |
-| **Waveform button** | Start / stop voice (Gemini Live duplex by default, or turn-based fallback) |
+| **Waveform button** | Start / stop voice (Gemini Live duplex + automatic full-screen by default, or turn-based fallback) |
 | **`■` / `↑` button** | Send typed command, or stop an active request, recording, live session, or speech readout |
-| **Monitor icon** | Open the opt-in single-window picker (`Share a window with Gemini`) |
+| **Monitor icon** | Open the screen/window picker (`Share your screen or a window with Gemini`) |
 | **History icon (`↺`)** | View last 20 in-memory session log items and `Clear` *(turn-based context sends latest 8 turns)* |
-| **Settings icon (`⚙`)** | Toggle bar pin, duplex voice, **auto-share entire screen with live voice**, pause-to-send, listen-after-reply, online search, `Next display`, API key, and `Quit SkyDesk` |
+| **Settings icon (`⚙`)** | Toggle bar pin, duplex voice, auto full-screen live share, hands-free auto-run, pause-to-send, listen-after-reply, online search, **continuous wake phrase** (`#wakeWord` / `#wakePhrase`), **customizable Open & Stop shortcuts**, `Next display`, API key, and `Quit SkyDesk` |
 
 ### Built-in Local Commands (No API Call Required)
 
@@ -283,21 +293,24 @@ SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](http
 
 | File / Directory | Purpose |
 | :--- | :--- |
-| `main.cjs` | Electron `45.8.2` main process, topmost windows, shortcuts, IPC guards, detached launchers, crash recovery |
-| `bridge.cjs` | Minimal validated `contextBridge` preload API with unsubscribe handles |
+| `main.cjs` | Electron `45.8.2` main process, topmost windows, settings/wake/shortcut lifecycle, IPC guards, app/file/URL launchers, crash recovery |
+| `bridge.cjs` | Minimal validated `contextBridge` preload API with settings, shortcut, wake-word, and unsubscribe handles |
+| `settings.cjs` | Atomic `skydesk-settings.json` persistence, validation, and hands-free defaults (`autoAct`, `autoScreen`, `duplex`, `wakeWordEnabled`) |
+| `shortcuts.cjs` | Accelerator validation, alias normalization, and atomic `ShortcutManager` with OS conflict rollback |
+| `wake.cjs` | Wake-phrase sanitization, token-boundary/compound matcher, and Windows `System.Speech` listener with cooldown & pause/resume |
 | `live.cjs` | Main-process Gemini Live WebSocket client (`gemini-3.8-live`) with `setupComplete` gating & secret redaction |
 | `audio-worklet.js` | 16 kHz mono PCM16 microphone capture processor for continuous duplex voice |
 | `agent.cjs` | Gemini `gemini-3.1-flash-lite` client for text, WAV, single-window JPEG plans, and `google_search` grounding |
-| `screen.cjs` | Opt-in `desktopCapturer` single-window session, DIP mapping, pixel-diff check, and 20s preview manager |
-| `control.cjs` | Koffi / Win32 `SendInput` input layer with focus, geometry, hit-target, and mouse-takeover protection |
-| `logic.cjs` | Multi-monitor window placement (`place()`, `clampBounds()`) and strict allowlisted command routing (`intent()`) |
-| `files.cjs` | Safe read-only recursive search (`searchUserFiles`), traversal/symlink-checked file open (`resolveSafeUserFile`), and `https://` URL validator (`validateHttpsUrl`) |
-| `bar.html`, `ui.css`, `ui.js`, `orb.svg` | Floating command bar UI, inline SVG icons, 5-bar waveform, ARIA live regions, Settings, History & Review panels |
+| `screen.cjs` | `desktopCapturer` screen/window session, DIP mapping, pixel-diff check, and optional 20s preview manager |
+| `control.cjs` | Fast (`4 ms` glide/drag) Koffi / Win32 `SendInput` input layer with focus, geometry, hit-target, and `> 4 px` mouse-takeover protection |
+| `logic.cjs` | Multi-monitor window placement (`place()`, `clampBounds()`), local `intent()` routing, and shared Win32 key chord parser (`parseKeySpec`, `canonicalizeChord`) |
+| `files.cjs` | Read-only recursive search (`searchUserFiles`), unrestricted path/extension file resolver (`resolveAnyFile`), app resolver (`resolveApplication`), and URL validator (`validateOpenUrl`) |
+| `bar.html`, `ui.css`, `ui.js`, `orb.svg` | Floating command bar UI, inline SVG icons, 5-bar waveform, ARIA live regions, wake/shortcut Settings, History & Review panels |
 | `pointer.html`, `pointer.css`, `pointer.js` | Click-through black pointer overlay with GPU `transform` animation, drag preview line & reduced motion |
 | `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
-| `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint & multi-monitor verification script (`npm run verify:live`) |
+| `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint, multi-monitor, R2/R3/R4 & 125% DPI verification script (`npm run verify:live`) |
 | `scripts/check-signing.cjs` | Code-signing certificate, Authenticode & SHA-256 verification script (`npm run verify:signing`) |
-| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs` | Automated Node + Playwright unit, file-safety, loopback `AudioWorklet`, UI, pointer & website test suite (`26/26`) |
+| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs` | Automated Node + Playwright unit, settings/wake/shortcut, file/app/URL, loopback `AudioWorklet`, UI, pointer & website test suite (`39/39`) |
 | `docs/visual-audit.md` | 13-dimension visual & UX audit comparing OpenAI Skydive vs. SkyDesk |
 | `docs/release-checklist.md` | Pre-release live check, code-signing, SHA-256, and website publishing checklist |
 
@@ -317,10 +330,10 @@ npm start
 | Command | What It Checks / Builds | Latest Result |
 | :--- | :--- | :--- |
 | `npm start` | Launches the SkyDesk desktop app locally | Ready |
-| `npm test` | Runs `26` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`) covering Bezier cursor trajectory, shell/taskbar Z-order, mid-session `#autoAct`, visual cursor-first routing, safe key allowlist, DPI jitter & focus polling, file safety, `bar.html`, loopback `AudioWorklet` duplex voice, `pointer.html` ripple, and `website/` at `360/768/1280/1920` px | **26/26 PASS** |
+| `npm test` | Runs `39` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs`) covering R1 defaults & persistence, R2 `4 ms` cursor/drag timings & unrestricted keys/files/apps/URLs, R3 wake matching/listener/trigger flow, R4 shortcut validation/conflict rollback, loopback `AudioWorklet`, `pointer.html`, and `website/` at `360/768/1280/1920` px | **39/39 PASS** |
 | `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
-| `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint, 125% DPI Z-order & visual cursor-first checks *(supports optional `--skip-paint`)* | Electron **6/6 PASS** (`1536×864@1.25`) · Live API **`BLOCKED/UNVERIFIED`** without key |
-| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.1.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
+| `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint, 125% DPI Z-order, visual cursor-first, R2/R3/R4 checks *(supports optional `--skip-paint`)* | Electron **8/8 PASS** (`1536×864@1.25`, `--skip-paint`) · Live API **`BLOCKED/UNVERIFIED`** without key |
+| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.5.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
 | `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
 | **Automated CI & tag releases** | `.github/workflows/ci-release.yml` runs `npm test` + `npm run check` on `main` and auto-builds/publishes `v*` GitHub Releases | **Enabled** |
 
@@ -349,13 +362,13 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.4-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `c41886af4a5e486f59696b88a235cb90e1810e62aae3c2e904d28e6f2f1d2b6f`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.5-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches the release `SHA256SUMS.txt` (`Pending CI build`), then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
 <summary><strong>"Show shortcut unavailable" or "Stop shortcut unavailable" in Settings</strong></summary>
 
-Another app (such as VS Code autocomplete or Windows IME switching) already registered `Ctrl+Space` or `Ctrl+Shift+Space`. Use the desktop/taskbar icon to restore the bar and click the `■` Stop button or press `Esc` inside the bar to cancel.
+Another app (such as VS Code autocomplete or Windows IME switching) already registered your chosen Open or Stop shortcut. Open Settings (`⚙`) to customize either shortcut (SkyDesk validates syntax and preserves working bindings if an OS conflict occurs), or use the `■` Stop button and `Esc` inside the bar to cancel.
 </details>
 
 <details>

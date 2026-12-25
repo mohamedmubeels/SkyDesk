@@ -57,11 +57,40 @@
       <div id="shortcuts">Ctrl+Space to show · Ctrl+Shift+Space to stop</div>
       <label><input id="pin" type="checkbox"> Keep bar expanded</label>
       <label><input id="duplex" type="checkbox" checked> Continuous duplex voice (Gemini Live)</label>
-      <label><input id="autoScreen" type="checkbox"> Share entire screen automatically with live voice</label>
-      <label><input id="autoAct" type="checkbox"> Auto-run clicks &amp; typing (hands-free mode)</label>
+      <label><input id="autoScreen" type="checkbox" checked> Share entire screen automatically with live voice</label>
+      <label><input id="autoAct" type="checkbox" checked> Auto-run clicks &amp; typing (hands-free mode)</label>
       <label><input id="automatic" type="checkbox"> Send after a pause in speech</label>
       <label><input id="conversation" type="checkbox"> Listen again after each spoken answer</label>
       <label><input id="web" type="checkbox"> Search online for voice and text questions</label>
+      <fieldset class="settings-group">
+        <legend>Voice wake-up</legend>
+        <label><input id="wakeWord" type="checkbox" checked> Listen continuously for wake phrase</label>
+        <div class="field-inline">
+          <label for="wakePhrase">Wake phrase</label>
+          <input id="wakePhrase" name="wakePhrase" type="text" value="SkyDesk" minlength="2" maxlength="48" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="wakeStatus">
+        </div>
+        <div id="wakeStatus" class="field-status" role="status" aria-live="polite"></div>
+      </fieldset>
+      <fieldset class="settings-group">
+        <legend>Keyboard shortcuts</legend>
+        <div class="shortcut-grid">
+          <div class="field-col">
+            <label for="shortcutShow">Open bar</label>
+            <input id="shortcutShow" name="shortcutShow" type="text" value="Control+Space" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="shortcutHint">
+          </div>
+          <div class="field-col">
+            <label for="shortcutStop">Emergency stop</label>
+            <input id="shortcutStop" name="shortcutStop" type="text" value="Control+Shift+Space" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="shortcutHint">
+          </div>
+        </div>
+        <span id="shortcutHint" class="field-hint">Use Ctrl, Alt, Shift, Win + key, or F1–F24.</span>
+        <div class="shortcut-actions">
+          <button id="shortcutSave" type="button">Save shortcuts</button>
+          <button id="shortcutReset" type="button">Reset defaults</button>
+        </div>
+        <div id="shortcutMsg" class="field-status" role="status" aria-live="polite" hidden></div>
+        <div id="shortcutError" class="field-error" role="alert" hidden></div>
+      </fieldset>
       <button id="monitor" type="button">Next display</button>
       <p>Gemini receives questions and recordings you submit. Your key stays in memory until you quit.</p>
       <div class="key-row">
@@ -73,7 +102,7 @@
 
     <section hidden id="picker" aria-label="Share screen or window">
       <strong>Share your screen or a window with Gemini</strong>
-      <p>Choose Entire screen or one window. Live voice streams ~1 frame/sec until you click × or Stop. Keep private information out of view.</p>
+      <p>Choose Entire screen or one window. Live voice streams live frames until you click × or Stop. Keep private information out of view.</p>
       <div class="picker-row">
         <select aria-label="Screen or window" id="windows"></select>
         <button id="share" type="button">Share</button>

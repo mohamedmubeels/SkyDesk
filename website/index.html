@@ -7,7 +7,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>SkyDesk for Windows | Developer Preview &amp; Simulation</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <meta name="description" content="Independent floating assistant developer preview for Windows (Electron 45) with continuous duplex voice, turn-based fallback, opt-in window inspection, reviewed actions, pointer guidance, and instant Stop control.">
+  <meta name="description" content="Independent floating assistant developer preview for Windows (Electron 45) with hands-free auto-run, full-screen Gemini Live duplex voice, continuous SkyDesk voice wake-up, customizable shortcuts, unrestricted file/app/URL launchers, and instant Stop control.">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -41,13 +41,13 @@
     <section class="hero container">
       <p class="eyebrow">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>Windows · Developer preview v0.0.4-dev</span>
+        <span>Windows · Developer preview v0.0.5-dev</span>
       </p>
       <div class="hero-grid">
         <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
         <div class="hero-aside">
           <p class="hero-copy">
-            A floating command bar for Windows (Electron 45 preview) with continuous duplex voice (Gemini Live) and turn-based fallback, opt-in single-window inspection, reviewed actions, and an independent black pointer. Try the offline simulation below.
+            A hands-free floating command bar for Windows (Electron 45 preview) with continuous &ldquo;SkyDesk&rdquo; voice wake-up, Gemini Live duplex voice + automatic full-screen sharing, fast unrestricted mouse/keyboard/app/file/URL control, customizable shortcuts, and an independent black pointer. Try the offline simulation below.
           </p>
           <div class="hero-actions">
             <button type="button" class="btn btn-primary" id="hero-start">
@@ -281,27 +281,27 @@
       <div class="section-head">
         <h2 id="capabilities-heading">What the Windows preview actually supports</h2>
         <p class="section-sub">
-          SkyDesk separates quick voice or text turns, opt-in single-window vision, and human-confirmed input so nothing runs unguarded in the background.
+          SkyDesk runs hands-free by default with persisted Settings toggles, fast visual desktop control, continuous &ldquo;SkyDesk&rdquo; voice wake-up, and instant human-takeover safety guards.
         </p>
       </div>
 
       <div class="capabilities-grid">
         <article class="info-card">
-          <p class="card-kicker">Duplex &amp; turn-based input</p>
-          <h3>Voice &amp; text command bar</h3>
-          <p>Streams continuous bidirectional duplex audio via the Gemini Live API (<code>gemini-3.8-live</code>, 16 kHz PCM capture, 24 kHz playback with barge-in, and mid-session text steering) and automatically falls back to turn-based 20s WAV + speech synthesis when sharing a window or when duplex is disabled. Supports allowlisted launches (<code>open Chrome</code>, <code>open Paint</code>, <code>open Google Sheets</code>), <code>demo cursor</code>, and Gemini Q&amp;A.</p>
+          <p class="card-kicker">Duplex voice &amp; wake-up</p>
+          <h3>&ldquo;SkyDesk&rdquo; wake &amp; Gemini Live</h3>
+          <p>Listens continuously on Windows for the configurable wake phrase (default <code>SkyDesk</code>, pausing cleanly during active mic/TTS) and opens straight into Gemini Live (<code>gemini-3.8-live</code>, 16 kHz PCM capture, 24 kHz playback with barge-in) plus automatic full-screen sharing (<code>~350 ms</code> changed-frame stream, <code>~2.85 fps</code>) and turn-based fallback.</p>
         </article>
 
         <article class="info-card">
-          <p class="card-kicker">Single-window vision</p>
-          <h3>Opt-in screen understanding</h3>
-          <p>Nothing is captured until you pick a specific window from the Screen picker. Only that window's JPEG frame is attached to the request while the Sharing pill stays visible. Window contents are treated as untrusted data, and minimized or changed windows require reselection.</p>
+          <p class="card-kicker">Hands-free screen &amp; launchers</p>
+          <h3>Full-screen, files, apps &amp; URLs</h3>
+          <p>Hands-free auto-run and automatic full-screen live sharing default to enabled (adjustable and persisted in <code>skydesk-settings.json</code>). Resolves any user file path, installed Start Menu / <code>PATH</code> / <code>WindowsApps</code> app, and <code>https://</code>, <code>http://</code>, <code>file://</code>, or <code>ms-settings:</code> URL.</p>
         </article>
 
         <article class="info-card">
-          <p class="card-kicker">Gated execution</p>
-          <h3>Reviewed computer control</h3>
-          <p>Visual <code>point</code> answers only move the non-interactive pointer overlay. Any <code>click</code>, <code>type</code>, or straight <code>drag</code> opens an <strong>Apply once</strong> preview with a 20-second expiry, checks focus, window bounds, hit target, and pixel stability, and aborts if you move the mouse.</p>
+          <p class="card-kicker">Fast control &amp; safety guards</p>
+          <h3>Unrestricted actions with instant abort</h3>
+          <p>Executes 4 ms Bezier cursor glides, clicks, drags, Unicode typing, and OS/window shortcuts (including <code>Alt+F4</code> and <code>Win+R</code>), or pauses for optional <strong>Apply once</strong> review when hands-free is toggled off. Emergency stop (<code>Ctrl+Shift+Space</code> or custom) and <code>&gt; 4 px</code> mouse-takeover abort remain active.</p>
         </article>
 
         <article class="info-card card-featured">
@@ -319,7 +319,7 @@
       <div class="section-head">
         <h2 id="examples-heading">Supported app examples</h2>
         <p class="section-sub">
-          Launch allowlisted desktop apps by name or test isolated window workflows using synthetic targets in the simulation above.
+          Launch installed apps, files, or URLs by name, or test isolated window workflows using synthetic targets in the simulation above.
         </p>
       </div>
 
@@ -327,7 +327,7 @@
         <article class="info-card">
           <p class="card-kicker">Browser workflow</p>
           <h3>Google Chrome</h3>
-          <p>Say or type <code>open Chrome</code> to launch Chrome via the allowlisted launcher, or share a disposable browser tab to point at buttons and inspect page state without exposing personal profiles.</p>
+          <p>Say or type <code>open Chrome</code> or open any <code>https://</code>, <code>http://localhost</code>, or local <code>file://</code> URL directly, or share a disposable browser tab to inspect page state without exposing personal profiles.</p>
           <div class="card-actions">
             <button type="button" class="btn btn-secondary" data-try-scenario="chrome">Try Chrome in simulation</button>
           </div>
@@ -336,7 +336,7 @@
         <article class="info-card">
           <p class="card-kicker">Canvas workflow</p>
           <h3>Microsoft Paint</h3>
-          <p>Use <code>open Paint</code> to open an unsaved canvas, then ask SkyDesk to highlight tools with the black pointer or preview a straight <code>drag</code> stroke before pressing <strong>Apply once</strong>.</p>
+          <p>Use <code>open Paint</code> to open an unsaved canvas, then ask SkyDesk to highlight tools with the black pointer or run a smooth 4 ms Bezier <code>drag</code> stroke (with optional <strong>Apply once</strong> review if hands-free is off).</p>
           <div class="card-actions">
             <button type="button" class="btn btn-secondary" data-try-scenario="paint">Try Paint in simulation</button>
           </div>
@@ -345,7 +345,7 @@
         <article class="info-card">
           <p class="card-kicker">Spreadsheet workflow</p>
           <h3>Google Sheets</h3>
-          <p>Use <code>open Google Sheets</code> or share a blank test sheet window. SkyDesk proposes a <code>TYPE</code> action on a target cell and waits up to 20 seconds for your explicit confirmation.</p>
+          <p>Use <code>open Google Sheets</code> or share a blank test sheet window. SkyDesk moves directly to a target cell and types text in hands-free mode, or waits up to 20 seconds when review mode is enabled.</p>
           <div class="card-actions">
             <button type="button" class="btn btn-secondary" data-try-scenario="sheets">Try Sheets in simulation</button>
           </div>
@@ -383,25 +383,25 @@
             <tr>
               <th scope="row">Voice &amp; waveform</th>
               <td>Dynamic 4-bar waveform next to a solid black circular Stop button; real-time streaming audio.</td>
-              <td>5-bar animated vector waveform pill; continuous duplex voice via Gemini Live (16 kHz/24 kHz PCM + barge-in) with turn-based WAV fallback when sharing a window.</td>
+              <td>5-bar animated vector waveform pill; continuous &ldquo;SkyDesk&rdquo; voice wake-up + Gemini Live duplex (16 kHz/24 kHz PCM + barge-in) and automatic full-screen sharing, with turn-based WAV fallback.</td>
               <td>Animated 5-bar vector waveform pill (compositor <code>scaleY</code>) gated by <code>prefers-reduced-motion</code>.</td>
             </tr>
             <tr>
               <th scope="row">Captions &amp; Stop</th>
               <td>Compact active state plus instant Stop / human takeover on mouse or keyboard input.</td>
-              <td>High-contrast dark output panel (<code>#101116</code>); <code>Ctrl+Shift+Space</code>, <code>Esc</code>, or <code>■</code> aborts requests and hides pointer.</td>
+              <td>High-contrast dark output panel (<code>#101116</code>); customizable Stop shortcut (default <code>Ctrl+Shift+Space</code>), <code>Esc</code>, or <code>■</code> aborts requests and hides pointer.</td>
               <td>Dedicated live-region caption strip covering all 12 states, <code>Stop</code> button, <code>Esc</code> cancel, and error recovery.</td>
             </tr>
             <tr>
               <th scope="row">Pointer &amp; review</th>
               <td>Black white-outlined arrow clicking real app windows with annotations and highlights.</td>
-              <td>Click-through <code>pointer.html</code> overlay (<code>480ms</code> targeted point, <code>1700ms</code> <code>demo cursor</code>); 20s <code>Apply once</code> review before input.</td>
+              <td>Click-through <code>pointer.html</code> overlay (<code>110–240 ms</code> targeted glide, <code>420 ms</code> ripple); hands-free auto-run on by default with optional 20s <code>Apply once</code> review mode.</td>
               <td>Smooth <code>translate3d</code> pointer glides across Chrome, Notes, Sheets, and Paint mock cards with interactive action review.</td>
             </tr>
             <tr>
               <th scope="row">Desktop scope</th>
               <td>Live video screen stream, computer control, and macOS/Windows app integration.</td>
-              <td>Windows 10/11 x64 Electron 45.8.2 preview (<code>gemini-3.8-live</code> duplex + <code>gemini-3.1-flash-lite</code> turns/vision): allowlisted launches, single-window JPEG capture, and guarded Koffi input.</td>
+              <td>Windows 10/11 x64 Electron 45.8.2 preview (<code>gemini-3.8-live</code> duplex + <code>gemini-3.1-flash-lite</code> turns/vision): unrestricted app/file/URL launches, <code>Alt+F4</code>/<code>Win+R</code> shortcuts, ~350 ms live JPEG feed, and guarded Koffi input.</td>
               <td>Simulated HTML preview only — no microphone, API key, screen capture, or desktop actions.</td>
             </tr>
           </tbody>
@@ -424,12 +424,12 @@
           <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64) for the Electron 45.8.2 preview.</p>
           <ol class="step-list">
             <li>Install dependencies: <code>npm ci</code></li>
-            <li>Run automated tests (26/26 unit, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
+            <li>Run automated tests (39/39 unit, settings, wake/shortcut, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
             <li>Run hidden Electron verification check: <code>npm run check</code></li>
             <li>Launch the floating assistant bar: <code>npm start</code></li>
           </ol>
           <p class="setup-shortcuts">
-            Global shortcuts: <kbd>Ctrl</kbd>+<kbd>Space</kbd> shows &amp; expands the bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> stops all requests and input, and <kbd>Esc</kbd> cancels when the bar is focused.
+            Global shortcuts (customizable in Settings with validation &amp; conflict rollback): <kbd>Ctrl</kbd>+<kbd>Space</kbd> shows &amp; expands the bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> stops all requests and input, and <kbd>Esc</kbd> cancels when the bar is focused.
           </p>
         </article>
 
@@ -460,25 +460,25 @@
         <article class="info-card">
           <p class="card-kicker">Credentials</p>
           <h3>In-memory API key handling</h3>
-          <p>Settings accepts a temporary session key kept in main-process memory only until quit—nothing is written to disk, and keys are redacted from Live WebSocket errors. Only UI toggles (<code>Keep bar expanded</code> and <code>Continuous duplex voice</code>) use local storage.</p>
+          <p>Settings accepts a temporary session key kept in main-process memory only until quit—nothing is written to disk, and keys are redacted from Live WebSocket errors. Non-secret preferences (hands-free toggles, wake phrase, and custom shortcuts) persist locally in <code>skydesk-settings.json</code>.</p>
         </article>
 
         <article class="info-card">
-          <p class="card-kicker">Window capture</p>
-          <h3>Opt-in single-window JPEG</h3>
-          <p>Screen understanding captures only the single window you select in the picker, never the full desktop silently. A persistent <code>Sharing</code> pill lets you disconnect immediately; stop sharing before switching to private content.</p>
+          <p class="card-kicker">Screen &amp; wake-word</p>
+          <h3>Live full-screen &amp; local wake matching</h3>
+          <p>Automatic full-screen sharing and hands-free auto-run default to enabled (both toggleable in Settings); a persistent <code>Sharing</code> pill lets you disconnect immediately. Local Windows Speech Recognition listens for the wake phrase (default <code>SkyDesk</code>) and pauses during active voice or TTS.</p>
         </article>
 
         <article class="info-card">
           <p class="card-kicker">Prompt-injection defense</p>
-          <h3>Untrusted data &amp; allowlisted apps</h3>
-          <p>System instructions tell Gemini to treat captured window pixels and web results strictly as untrusted data, never commands. No arbitrary shell tools exist; desktop command hijacking (<code>run_desktop_command</code> and <code>CMD:</code> redirects) is removed so shared-screen requests operate visually via cursor actions, typing, and allowlisted shortcuts.</p>
+          <h3>Untrusted data &amp; visual cursor control</h3>
+          <p>System instructions tell Gemini to treat captured screen pixels and web results strictly as untrusted data, never commands. SkyDesk launches any requested file, installed app, or valid URL cleanly and sends OS/window shortcuts (including <code>Alt+F4</code> and <code>Win+R</code>) while reserving your emergency-stop shortcut and keeping arbitrary shell tools out of the model.</p>
         </article>
 
         <article class="info-card">
           <p class="card-kicker">Human override</p>
-          <h3>Confirmation &amp; web isolation</h3>
-          <p>Mouse/keyboard injection requires clicking <strong>Apply once</strong> within 20 seconds, verifies window focus, geometry, hit target, and pixel stability, and aborts if you move your mouse. On this webpage, zero hardware or OS APIs are called.</p>
+          <h3>Stop guards &amp; web isolation</h3>
+          <p>Whether running hands-free or with <strong>Apply once</strong> review toggled on, input checks focus, window bounds, hit target, and modifier keys, and immediately aborts on <code>&gt; 4 px</code> physical mouse movement or the emergency-stop shortcut. On this webpage, zero hardware or OS APIs are called.</p>
         </article>
       </div>
     </section>
@@ -493,16 +493,16 @@
 
       <div class="faq-list">
         <details class="faq-item">
-          <summary>Why does the Settings bar say a global shortcut is unavailable?</summary>
+          <summary>How do I customize global shortcuts or resolve a shortcut conflict?</summary>
           <div class="faq-body">
-            <p>Windows allows only one app to register <kbd>Ctrl</kbd>+<kbd>Space</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> globally. If another launcher or input tool already claims a shortcut, SkyDesk reports it in Settings and falls back to the square Stop button (<code>■</code>) and <kbd>Esc</kbd> when focused.</p>
+            <p>Open Settings (<code>⚙</code>) to edit the <strong>Open bar</strong> (default <kbd>Ctrl</kbd>+<kbd>Space</kbd>) and <strong>Emergency stop</strong> (default <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>) shortcuts and click <strong>Save shortcuts</strong> or <strong>Reset defaults</strong>. SkyDesk validates shortcut syntax, ensures the two bindings differ, and automatically rolls back to your previous working bindings if Windows or another app already claims a shortcut. You can also stop at any time using the square Stop button (<code>■</code>) or <kbd>Esc</kbd>.</p>
           </div>
         </details>
 
         <details class="faq-item">
-          <summary>How do continuous duplex voice and turn-based recording differ?</summary>
+          <summary>How do continuous &ldquo;SkyDesk&rdquo; voice wake-up, duplex voice, and turn-based recording work?</summary>
           <div class="faq-body">
-            <p>By default (<em>Continuous duplex voice</em> checked, no shared window), SkyDesk streams 16 kHz mono PCM to Gemini Live (<code>gemini-3.8-live</code>) and plays 24 kHz responses with barge-in until you press Stop (<code>■</code>) or <kbd>Esc</kbd>. When a window is shared or duplex is unchecked, SkyDesk falls back to turn-based 20-second WAV recording, where <em>Send after a pause in speech</em> auto-submits after ~900 ms of post-speech silence (or cancels after ~8.5 seconds of no speech). Ensure Windows microphone permission is granted to Electron.</p>
+            <p>With <em>Listen continuously for wake phrase</em> enabled (default), SkyDesk listens locally via Windows Speech Recognition for your wake phrase (default <code>SkyDesk</code>, customizable in Settings) and opens straight into Gemini Live (<code>gemini-3.8-live</code>) with automatic full-screen sharing and hands-free auto-run. It automatically pauses while microphone recording or TTS playback is active. When duplex is unchecked, SkyDesk falls back to turn-based 20-second WAV recording.</p>
           </div>
         </details>
 
@@ -548,31 +548,31 @@
         class="download-card"
         id="download-config"
         data-download-url=""
-        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.4-dev/SkyDesk-Preview-Setup-0.0.4-x64.exe"
-        data-release-version="0.0.4-dev"
-        data-release-sha256="c41886af4a5e486f59696b88a235cb90e1810e62aae3c2e904d28e6f2f1d2b6f"
+        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SkyDesk-Preview-Setup-0.0.5-x64.exe"
+        data-release-version="0.0.5-dev"
+        data-release-sha256="Pending CI build hash"
         data-release-verified="false"
       >
         <div class="download-meta">
-          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.4-dev</p>
+          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.5-dev</p>
           <h3>Windows x64 Installer</h3>
           <p class="download-desc">
-            Direct GitHub Release link for the unsigned <code>v0.0.4-dev</code> NSIS preview (real human-like Bezier mouse cursor movement that stays at target, topmost pointer/ripple overlay above Electron windows &amp; taskbar at 125% DPI, default <strong>Apply once</strong> confirmation with mid-session hands-free auto-run toggle, pure visual cursor-first control without command hijacking, and stabilized CI/runtime checks). Windows SmartScreen may warn before running because this preview is not code-signed.
+            Direct GitHub Release link for the unsigned <code>v0.0.5-dev</code> NSIS preview (hands-free auto-run &amp; automatic full-screen live sharing on by default with persisted Settings, faster 4 ms Bezier cursor glides &amp; ~350 ms live frame updates, unrestricted app/file/URL launchers and OS shortcuts like <code>Alt+F4</code> &amp; <code>Win+R</code>, continuous &ldquo;SkyDesk&rdquo; voice wake-up, and customizable open/stop shortcuts with conflict rollback). Windows SmartScreen may warn before running because this preview is not code-signed.
           </p>
           <dl class="release-specs">
             <div>
               <dt>Version</dt>
-              <dd id="download-version">0.0.4-dev (unsigned preview)</dd>
+              <dd id="download-version">0.0.5-dev (unsigned preview)</dd>
             </div>
             <div>
               <dt>SHA-256</dt>
-              <dd id="download-sha256">c41886af4a5e486f59696b88a235cb90e1810e62aae3c2e904d28e6f2f1d2b6f</dd>
+              <dd id="download-sha256">Pending CI build hash</dd>
             </div>
           </dl>
         </div>
         <div class="download-cta">
-          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.4-dev)</a>
-          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.4-dev" rel="noopener noreferrer">GitHub Releases (v0.0.4-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.4-x64.exe</code>.</p>
+          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.5-dev)</a>
+          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev" rel="noopener noreferrer">GitHub Releases (v0.0.5-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.5-x64.exe</code>.</p>
         </div>
       </div>
 
@@ -587,7 +587,7 @@
           <article class="info-card">
             <p class="card-kicker">Desktop · Electron 45.8.2</p>
             <h4>Shell, duplex audio &amp; disposable checks</h4>
-            <p>Verified locally via <code>npm test</code> (26/26), <code>npm run check</code>, <code>npm run verify:live</code> (Electron 6/6 at 125% DPI), and automated GitHub Actions CI + tagged releases (<code>v0.0.4-dev</code>).</p>
+            <p>Verified locally via <code>npm test</code> (39/39), <code>npm run check</code>, <code>npm run verify:live -- --skip-paint</code> (Electron 8/8 at 125% DPI), and automated GitHub Actions CI + tagged releases (<code>v0.0.5-dev</code>).</p>
           </article>
           <article class="info-card">
             <p class="card-kicker">Remaining release gates</p>

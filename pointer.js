@@ -42,7 +42,7 @@
         { transform: `translate3d(${rx}px, ${ry}px, 0) scale(0.3)`, opacity: 0.95 },
         { transform: `translate3d(${rx}px, ${ry}px, 0) scale(1.3)`, opacity: 0 }
       ],
-      { duration: 640, delay: delayMs || 0, iterations: isDouble ? 2 : 1, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'none' }
+      { duration: 420, delay: delayMs || 0, iterations: isDouble ? 2 : 1, easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'none' }
     );
   }
 
@@ -75,7 +75,7 @@
         return;
       }
       const start = tx(from.x, from.y);
-      const duration = Math.min(520, Math.max(260, Math.round(Math.hypot(point.x - from.x, point.y - from.y) * 0.45)));
+      const duration = Math.min(240, Math.max(110, Math.round(Math.hypot(point.x - from.x, point.y - from.y) * 0.25)));
       const anim = arrow.animate(
         [{ transform: start }, { transform: end }],
         { duration, easing: 'cubic-bezier(.25,.1,.2,1)', fill: 'forwards' }
@@ -83,7 +83,7 @@
       anim.onfinish = () => {
         arrow.style.transform = end;
       };
-      if (point.pulse !== false) triggerRipple(point.x, point.y, Math.max(0, duration - 120), point.double === true);
+      if (point.pulse !== false) triggerRipple(point.x, point.y, Math.max(0, duration - 80), point.double === true);
       return;
     }
 

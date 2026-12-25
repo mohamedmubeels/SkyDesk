@@ -70,6 +70,8 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
     dragEnd:()=>{window.dragLog=(window.dragLog||[]).concat('end')},
     key:k=>{window.savedKey=k;events['key-status']?.({source:k.trim()?'session':'none'})},
     setAutoAct:v=>{window.autoActUpdates=(window.autoActUpdates||[]).concat(v)},
+    updateSettings:async patch=>({ok:true,settings:patch}),
+    setWakePaused:()=>{},
     clearReview:()=>{window.reviewCleared=(window.reviewCleared||0)+1},
     stop:()=>events.stop?.(),
     ask:async data=>{window.last=data;return 'Simulated **reply**'}
@@ -144,7 +146,7 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   assert.equal(wav.toString('ascii',36,40),'data')
   assert.equal(wav.readUInt32LE(40),wav.length-44)
 
-  // Window picker + action preview + reject/accept + #autoAct turn-based ask + sharing stop
+  // Window picker + #autoAct default true (no #review) + toggle off -> preview/reject/accept + sharing stop
   await page.evaluate(()=>{
    desk.windows=async()=>[{id:'window:1:0',name:'Sample window'}]
    desk.ask=async data=>{
@@ -154,8 +156,22 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
    }
    desk.approve=async()=>{window.applied=true;return 'Simulated action'}
   })
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoAct'),true)
+  assert.equal(await page.isChecked('#autoScreen'),true)
+  await page.click('#gear')
   await page.click('#screen')
   await page.click('#share')
+  await page.fill('#prompt','Click now')
+  await page.press('#prompt','Enter')
+  await page.waitForFunction(()=>window.lastAsk?.autoAct===true)
+  assert(await page.locator('#review').isHidden())
+  assert.equal(await page.innerText('output'),'Auto-executed click.')
+
+  await page.click('#gear')
+  await page.uncheck('#autoAct')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'false')
+  await page.click('#gear')
   await page.fill('#prompt','Click')
   await page.press('#prompt','Enter')
   await page.waitForSelector('#review')
@@ -167,19 +183,10 @@ test('isolated UI, synthetic microphone, cursor, reduced motion and merged site'
   await page.click('#accept')
   await page.waitForFunction(()=>window.applied)
   await page.click('#gear')
-  assert.equal(await page.isChecked('#autoAct'),false)
   await page.check('#autoAct')
   assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'true')
   await page.click('#gear')
-  await page.fill('#prompt','Click now')
-  await page.press('#prompt','Enter')
-  await page.waitForFunction(()=>window.lastAsk?.autoAct===true)
-  assert(await page.locator('#review').isHidden())
-  assert.equal(await page.innerText('output'),'Auto-executed click.')
-  await page.click('#gear')
-  await page.uncheck('#autoAct')
-  await page.click('#gear')
-  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[true,false])
+  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[false,true])
   await page.click('#sharing')
   assert(await page.locator('#sharing').isHidden())
 
@@ -333,7 +340,9 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
     liveAudioEnd:()=>{window.liveAudioEnds++},
     liveText:t=>{window.liveTexts.push(t)},
     liveStop:()=>{window.liveStopCount++},
-    setAutoAct:v=>{window.autoActUpdates.push(v)}
+    setAutoAct:v=>{window.autoActUpdates.push(v)},
+    updateSettings:async patch=>({ok:true,settings:patch}),
+    setWakePaused:()=>{}
    }
    speechSynthesis.speak=u=>setTimeout(()=>u.onend?.({type:'end'}),20)
   })
@@ -363,7 +372,7 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.waitForSelector('#voice.live')
   assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
   assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
-  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),false)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),true)
   await page.evaluate(()=>events['live-event']({type:'review',action:'click',window:'Entire screen',reply:'Proposed live click'}))
   await page.waitForSelector('#review')
   assert.match(await page.innerText('#proposal'),/CLICK · Entire screen/)
@@ -397,14 +406,10 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.waitForSelector('#voice.live',{state:'hidden'})
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 
-  // 2a. #autoScreen and #autoAct default false; when enabled they persist and pass into liveStart
+  // 2a. #autoScreen and #autoAct default true; auto-attach primary screen and pass autoAct=true, and disabling persists
   await page.click('#gear')
-  assert.equal(await page.isChecked('#autoScreen'),false)
-  assert.equal(await page.isChecked('#autoAct'),false)
-  await page.check('#autoScreen')
-  await page.check('#autoAct')
-  assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'true')
-  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'true')
+  assert.equal(await page.isChecked('#autoScreen'),true)
+  assert.equal(await page.isChecked('#autoAct'),true)
   await page.click('#gear')
   await page.click('#voice')
   await page.waitForSelector('#voice.live')
@@ -417,8 +422,10 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
   await page.click('#gear')
   await page.uncheck('#autoScreen')
   await page.uncheck('#autoAct')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'false')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'false')
   await page.click('#gear')
-  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[true,false])
+  assert.deepEqual(await page.evaluate(()=>window.autoActUpdates),[false])
   await page.evaluate(()=>{window.liveStartCalls.length=0;window.liveStopCount=0;window.audioPlayStarts.length=0;window.audioPlayStops=0})
 
   // 2b. Unchecked #duplex falls back to turn-based desk.ask
@@ -559,5 +566,28 @@ test('continuous duplex voice AudioWorklet pipeline, playback, barge-in, transcr
  }finally{
   await browser.close()
   await new Promise(r=>server.close(r))
+ }
+})
+
+test('package.json build.files includes all runtime modules and renderer assets',()=>{
+ const pkg=JSON.parse(fs.readFileSync(path.join(__dirname,'package.json'),'utf8'))
+ const files=pkg.build?.files||[]
+ const fileSet=new Set(files)
+ const required=[
+  'main.cjs','bridge.cjs','agent.cjs','live.cjs','control.cjs','files.cjs','screen.cjs','logic.cjs',
+  'settings.cjs','shortcuts.cjs','wake.cjs',
+  'ui.js','audio-worklet.js','ui.css','bar.html','pointer.html','pointer.css','pointer.js','orb.svg'
+ ]
+ for(const item of required){
+  assert(fileSet.has(item),`package.json build.files missing ${item}`)
+  assert(fs.existsSync(path.join(__dirname,item)),`Missing runtime file on disk: ${item}`)
+ }
+ for(const item of files){
+  if(!item.endsWith('.cjs'))continue
+  const src=fs.readFileSync(path.join(__dirname,item),'utf8')
+  for(const m of src.matchAll(/require\s*\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)){
+   const dep=m[1].replace(/^\.\//,'')
+   assert(fileSet.has(dep),`${item} requires ${dep}, which is missing from package.json build.files`)
+  }
  }
 })

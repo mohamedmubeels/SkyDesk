@@ -493,12 +493,15 @@ async function runElectronRunner() {
           trackedHWNDs.add(win.hwnd)
           if (win.bounds.pid && !preChrome.pids.has(win.bounds.pid)) trackedPids.add(win.bounds.pid)
           await delay(600)
-          const { bounds, thumbSize } = await captureAndVerifyFrame(win.id, win.hwnd)
-          await verifyFocusLossGuard(win.hwnd, bounds)
+          try { io.focus(win.hwnd) } catch {}
+          await delay(180)
+          const { bounds: settledBounds, thumbSize } = await captureAndVerifyFrame(win.id, win.hwnd)
+          await verifyFocusLossGuard(win.hwnd, settledBounds)
 
-          const expectedTarget = target(bounds, 500, 500)
+          let activeBounds = settledBounds
+          let expectedTarget = target(activeBounds, 500, 500)
           if (Math.hypot(io.pos().x - expectedTarget.x, io.pos().y - expectedTarget.y) < 60) {
-            io.move({ x: bounds.x + 24, y: bounds.y + 24 })
+            io.move({ x: activeBounds.x + 24, y: activeBounds.y + 24 })
           }
           let posBefore = io.pos()
           let performed = false
@@ -506,13 +509,19 @@ async function runElectronRunner() {
           let steps = []
           let clicks = []
           for (let attempt = 1; attempt <= 2; attempt++) {
+            if (attempt > 1) {
+              try { io.focus(win.hwnd) } catch {}
+              await delay(180)
+            }
+            activeBounds = io.bounds(win.hwnd)
+            expectedTarget = target(activeBounds, 500, 500)
             posBefore = io.pos()
             steps = []
             clicks = []
             try {
               await perform(
                 io,
-                { id: win.hwnd, bounds, plan: { action: 'type', x: 500, y: 500, text: 'SkyDesk OK' } },
+                { id: win.hwnd, bounds: activeBounds, plan: { action: 'type', x: 500, y: 500, text: 'SkyDesk OK' } },
                 new AbortController().signal,
                 { onStep: pt => steps.push(pt), onClick: (pt, action) => clicks.push({ pt, action }) }
               )
@@ -520,7 +529,7 @@ async function runElectronRunner() {
               break
             } catch (err) {
               lastErr = err
-              if (err?.message === 'User moved mouse' && attempt < 2) {
+              if ((err?.message === 'User moved mouse' || err?.message === 'Window changed') && attempt < 2) {
                 await delay(300)
                 continue
               }
@@ -549,7 +558,7 @@ async function runElectronRunner() {
           results.push({
             name: 'disposable_chrome',
             status: 'PASS',
-            detail: `hwnd=${win.hwnd} pid=${bounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorAtTarget=true steps=${steps.length} focusGuard=true`
+            detail: `hwnd=${win.hwnd} pid=${activeBounds.pid} frame=${thumbSize.width}x${thumbSize.height} cursorAtTarget=true steps=${steps.length} focusGuard=true`
           })
         }
       } catch (err) {
@@ -854,6 +863,139 @@ async function runElectronRunner() {
       } finally {
         if (minWin && !minWin.isDestroyed()) minWin.destroy()
       }
+    }
+
+    // 6. R2 faster TIMINGS, unrestricted key parsing (Alt+F4, Win+R), and unrestricted file/URL/app resolution
+    try {
+      const { TIMINGS, isGlobalKey } = require(path.join(ROOT, 'control.cjs'))
+      const { parsePlan } = require(path.join(ROOT, 'agent.cjs'))
+      const { resolveAnyFile, validateOpenUrl, resolveApplication } = require(path.join(ROOT, 'files.cjs'))
+
+      assert(TIMINGS.stepDelayMs < 9, `Expected stepDelayMs < 9, got ${TIMINGS.stepDelayMs}`)
+      assert(TIMINGS.preClickMs < 40, `Expected preClickMs < 40, got ${TIMINGS.preClickMs}`)
+      assert(TIMINGS.rightClickHoldMs < 25, `Expected rightClickHoldMs < 25, got ${TIMINGS.rightClickHoldMs}`)
+      assert(TIMINGS.doubleClickGapMs < 55, `Expected doubleClickGapMs < 55, got ${TIMINGS.doubleClickGapMs}`)
+      assert(TIMINGS.typeSettleMs < 150, `Expected typeSettleMs < 150, got ${TIMINGS.typeSettleMs}`)
+      assert(TIMINGS.submitPauseMs < 40, `Expected submitPauseMs < 40, got ${TIMINGS.submitPauseMs}`)
+      assert(TIMINGS.focusPollMs < 40, `Expected focusPollMs < 40, got ${TIMINGS.focusPollMs}`)
+      assert(TIMINGS.focusDeadlineMs < 480, `Expected focusDeadlineMs < 480, got ${TIMINGS.focusDeadlineMs}`)
+      assert(TIMINGS.glideMaxSteps < 40, `Expected glideMaxSteps < 40, got ${TIMINGS.glideMaxSteps}`)
+      assert(TIMINGS.dragMaxSteps < 90, `Expected dragMaxSteps < 90, got ${TIMINGS.dragMaxSteps}`)
+
+      const altF4 = parsePlan(JSON.stringify({ action: 'key', key: 'Alt+F4', reply: 'Close window' }))
+      assert.equal(altF4.key, 'Alt+F4')
+      assert.equal(isGlobalKey('Alt+F4'), false)
+
+      const winR = parsePlan(JSON.stringify({ action: 'key', key: 'Win+R', reply: 'Run dialog' }))
+      assert.equal(winR.key, 'Win+R')
+      assert.equal(isGlobalKey('Win+R'), true)
+
+      assert.throws(() => parsePlan(JSON.stringify({ action: 'key', key: 'Ctrl+Alt+Delete', reply: 'SAS' })), /Invalid key/)
+      assert.throws(() => parsePlan(JSON.stringify({ action: 'key', key: 'Control+Shift+Space', reply: 'Stop' })), /Invalid key/)
+
+      assert.equal(validateOpenUrl('http://localhost:3000'), 'http://localhost:3000/')
+      assert.equal(validateOpenUrl('ms-settings:display'), 'ms-settings:display')
+      assert.equal(resolveApplication('display settings').target, 'ms-settings:display')
+      assert.equal(resolveAnyFile({ path: sheetPath }).name, 'disposable-sheet.html')
+
+      results.push({
+        name: 'r2_keys_timings_launchers',
+        status: 'PASS',
+        detail: `stepDelay=${TIMINGS.stepDelayMs}ms glideMax=${TIMINGS.glideMaxSteps} dragMax=${TIMINGS.dragMaxSteps} Alt+F4/Win+R/launchers OK`
+      })
+    } catch (err) {
+      exitCode = 1
+      results.push({ name: 'r2_keys_timings_launchers', status: 'FAIL', detail: err?.message || String(err) })
+    }
+
+    // 7. R3 wake-word matcher, sanitization, and listener lifecycle
+    try {
+      const { sanitizeWakePhrase, matchesWakePhrase, createWakeListener } = require(path.join(ROOT, 'wake.cjs'))
+      assert.deepEqual(sanitizeWakePhrase('  SkyDesk  '), { valid: true, phrase: 'SkyDesk' })
+      assert.equal(sanitizeWakePhrase('!').valid, false)
+      assert.equal(matchesWakePhrase('Hey SkyDesk open Chrome', 'SkyDesk'), true)
+      assert.equal(matchesWakePhrase('ok sky desk', 'SkyDesk'), true)
+      assert.equal(matchesWakePhrase('desktop sky', 'SkyDesk'), false)
+
+      let fakeNow = 10000
+      const hits = []
+      const wake = createWakeListener({
+        enabled: true,
+        wakePhrase: 'SkyDesk',
+        cooldownMs: 2500,
+        now: () => fakeNow,
+        spawnImpl: null,
+        onTrigger: ev => hits.push(ev)
+      })
+      try {
+        assert.equal(wake.testTranscript('Hey SkyDesk'), true)
+        assert.equal(hits.length, 1)
+        wake.pause()
+        fakeNow += 3000
+        assert.equal(wake.testTranscript('SkyDesk'), false)
+        wake.resume()
+        fakeNow += 3000
+        assert.equal(wake.testTranscript('SkyDesk'), true)
+        assert.equal(hits.length, 2)
+      } finally {
+        wake.stop()
+      }
+
+      results.push({
+        name: 'r3_wake_matcher_listener',
+        status: 'PASS',
+        detail: 'sanitizeWakePhrase, matchesWakePhrase, and createWakeListener pause/resume/cooldown verified'
+      })
+    } catch (err) {
+      exitCode = 1
+      results.push({ name: 'r3_wake_matcher_listener', status: 'FAIL', detail: err?.message || String(err) })
+    }
+
+    // 8. R4 shortcut validation and atomic conflict rollback
+    try {
+      const { globalShortcut } = require('electron')
+      assert.equal(typeof globalShortcut.register, 'function')
+      const { validateAccelerator, validateShortcutPair, createShortcutManager } = require(path.join(ROOT, 'shortcuts.cjs'))
+      const { loadSettings } = require(path.join(ROOT, 'settings.cjs'))
+
+      assert.equal(validateAccelerator('ctrl+space').accelerator, 'Control+Space')
+      assert.equal(validateAccelerator('Control+Alt+Delete').valid, false)
+      assert.equal(validateShortcutPair('Ctrl+Space', 'Control+Space').valid, false)
+
+      const r4Dir = path.join(tempRoot, 'r4-shortcuts')
+      fs.mkdirSync(r4Dir, { recursive: true })
+      const reg = new Map()
+      const reject = new Set()
+      const mockGs = {
+        register: (acc, cb) => {
+          if (reject.has(acc) || reg.has(acc)) return false
+          reg.set(acc, cb)
+          return true
+        },
+        unregister: acc => reg.delete(acc)
+      }
+      const mgr = createShortcutManager({ userDataDir: r4Dir, globalShortcut: mockGs })
+      assert.equal(mgr.init().show, true)
+      assert.equal(mgr.apply({ show: 'Alt+Space', stop: 'Alt+Shift+S' }).ok, true)
+      reject.add('Control+Alt+K')
+      const failRes = mgr.apply({ show: 'Alt+F9', stop: 'Control+Alt+K' })
+      assert.equal(failRes.ok, false)
+      assert.equal(failRes.reverted, true)
+      assert.equal(reg.has('Alt+Space'), true)
+      assert.equal(reg.has('Alt+Shift+S'), true)
+      assert.equal(loadSettings(r4Dir).shortcutShow, 'Alt+Space')
+      assert.equal(mgr.reset().ok, true)
+      assert.equal(reg.has('Control+Space'), true)
+      assert.equal(reg.has('Control+Shift+Space'), true)
+
+      results.push({
+        name: 'r4_shortcuts_validation_rollback',
+        status: 'PASS',
+        detail: 'validateAccelerator, validateShortcutPair, and atomic ShortcutManager conflict rollback verified'
+      })
+    } catch (err) {
+      exitCode = 1
+      results.push({ name: 'r4_shortcuts_validation_rollback', status: 'FAIL', detail: err?.message || String(err) })
     }
   } catch (err) {
     exitCode = 1

@@ -1,5 +1,23 @@
 const {setTimeout:delay}=require('node:timers/promises')
 const {target}=require('./agent.cjs')
+const {canonicalizeChord,parseKeySpec,normalizeKey,isGlobalKey}=require('./logic.cjs')
+
+const TIMINGS=Object.freeze({
+ glideMaxSteps:20,
+ glideStepPx:40,
+ stepDelayMs:4,
+ preClickMs:12,
+ rightClickHoldMs:10,
+ doubleClickGapMs:25,
+ dragMaxSteps:32,
+ dragStepPx:22,
+ typeSettleMs:45,
+ submitPauseMs:15,
+ focusPollMs:15,
+ focusRetryMs:120,
+ focusDeadlineMs:360
+})
+
 const VK={
  Shift:{vk:0x10,extended:false},
  Ctrl:{vk:0x11,extended:false},
@@ -38,10 +56,10 @@ const KEY_SPECS={
  PageDown:{vks:[VK.PageDown]},
  Win:{vks:[VK.Win],global:true},
  'Win+D':{vks:[VK.Win,{vk:0x44,extended:false}],global:true},
- 'Win+Down':{vks:[VK.Win,VK.ArrowDown]},
- 'Win+Up':{vks:[VK.Win,VK.ArrowUp]},
- 'Win+Left':{vks:[VK.Win,VK.ArrowLeft]},
- 'Win+Right':{vks:[VK.Win,VK.ArrowRight]},
+ 'Win+Down':{vks:[VK.Win,VK.ArrowDown],global:true},
+ 'Win+Up':{vks:[VK.Win,VK.ArrowUp],global:true},
+ 'Win+Left':{vks:[VK.Win,VK.ArrowLeft],global:true},
+ 'Win+Right':{vks:[VK.Win,VK.ArrowRight],global:true},
  'Alt+Tab':{vks:[VK.Alt,VK.Tab],global:true},
  'Ctrl+A':{vks:[VK.Ctrl,{vk:0x41,extended:false}]},
  'Ctrl+C':{vks:[VK.Ctrl,{vk:0x43,extended:false}]},
@@ -58,16 +76,7 @@ const KEY_SPECS={
  'Ctrl+Shift+Tab':{vks:[VK.Ctrl,VK.Shift,VK.Tab]},
  'Ctrl+Shift+Esc':{vks:[VK.Ctrl,VK.Shift,VK.Escape],global:true}
 }
-const KEY_LOOKUP=new Map(Object.keys(KEY_SPECS).map(k=>[k.toLowerCase(),k]))
-function normalizeKey(raw){
- if(typeof raw!=='string')return ''
- const cleaned=raw.trim().replace(/\s*\+\s*/g,'+').toLowerCase()
- return KEY_LOOKUP.get(cleaned)||''
-}
-function isGlobalKey(raw){
- const norm=normalizeKey(raw)
- return Boolean(norm&&KEY_SPECS[norm]?.global)
-}
+
 const SHELL_CLASSES=new Set([
  'Shell_TrayWnd',
  'Shell_SecondaryTrayWnd',
@@ -201,28 +210,37 @@ function same(a,b){return Boolean(a&&b)&&['x','y','width','height','pid'].every(
 async function perform(io,item,signal,hooks){
  const {id,bounds,plan}=item
  const shellTarget=Boolean(item.shellTarget)
- const wait=ms=>delay(ms,null,{signal})
+ const delayFn=typeof hooks?.delay==='function'?hooks.delay:delay
+ const wait=async ms=>{
+  signal.throwIfAborted()
+  await delayFn(ms,null,{signal})
+  signal.throwIfAborted()
+ }
  signal.throwIfAborted()
  async function waitFocus(){
   if(io.active()===id)return
   if(shellTarget&&POINTER_ACTIONS.has(plan.action))return
-  const deadline=Date.now()+480
+  const deadline=Date.now()+TIMINGS.focusDeadlineMs
+  let waited=0
   try{io.focus(id)}catch{}
   if(shellTarget)return
   let retried=false
-  while(Date.now()<deadline){
+  while(waited<TIMINGS.focusDeadlineMs&&Date.now()<deadline){
    signal.throwIfAborted()
    if(io.active()===id)return
-   await wait(40)
-   if(!retried&&Date.now()>deadline-240){
+   await wait(TIMINGS.focusPollMs)
+   waited+=TIMINGS.focusPollMs
+   if(!retried&&(waited>=TIMINGS.focusDeadlineMs-TIMINGS.focusRetryMs||Date.now()>deadline-TIMINGS.focusRetryMs)){
     retried=true
     try{io.focus(id)}catch{}
    }
   }
  }
  if(plan.action==='key'){
-  const norm=normalizeKey(plan.key)
-  const spec=KEY_SPECS[norm]
+  const blockedAccelerators=item.blockedAccelerators!==undefined
+   ?item.blockedAccelerators
+   :hooks?.blockedAccelerators
+  const spec=parseKeySpec(plan.key,{blockedAccelerators})
   if(!spec)throw Error('Invalid key')
   if(!spec.global){
    if(!same(io.bounds(id),bounds))throw Error('Invalid request')
@@ -242,7 +260,7 @@ async function perform(io,item,signal,hooks){
   if(!io.clear())throw Error('Input busy')
   io.type(plan.text)
   if(plan.submit){
-   await wait(40)
+   await wait(TIMINGS.submitPauseMs)
    signal.throwIfAborted()
    io.key(KEY_SPECS.Enter.vks)
   }
@@ -294,7 +312,7 @@ async function perform(io,item,signal,hooks){
    moveStep(clampStep(to,from,to))
    return
   }
-  const steps=Math.min(40,Math.max(8,Math.round(dist/20)))
+  const steps=Math.min(TIMINGS.glideMaxSteps,Math.max(8,Math.round(dist/TIMINGS.glideStepPx)))
   const perpLen=Math.min(28,Math.max(0,dist*0.08))
   let sign=((from.x+from.y)&1)?1:-1
   const nxBase=(-dy/dist)*perpLen
@@ -313,7 +331,7 @@ async function perform(io,item,signal,hooks){
   const cx=midX+nxBase*sign
   const cy=midY+nyBase*sign
   for(let i=1;i<=steps;i++){
-   await wait(9)
+   await wait(TIMINGS.stepDelayMs)
    const t=i/steps
    const u=t*t*(3-2*t)
    const omt=1-u
@@ -323,14 +341,14 @@ async function perform(io,item,signal,hooks){
   }
  }
  await glide(origin,start)
- await wait(40)
+ await wait(TIMINGS.preClickMs)
  check()
  guard(start)
  if(!io.clear())throw Error('Input busy')
  if(plan.action==='right_click'){
   hooks?.onClick?.(start,plan.action)
   io.rightButton(true)
-  try{await wait(25)}finally{io.rightButton(false)}
+  try{await wait(TIMINGS.rightClickHoldMs)}finally{io.rightButton(false)}
  }else if(plan.action==='scroll'){
   hooks?.onClick?.(start,plan.action)
   io.wheel(plan.deltaY)
@@ -338,7 +356,7 @@ async function perform(io,item,signal,hooks){
   hooks?.onClick?.(start,plan.action)
   io.button(true)
   try{}finally{io.button(false)}
-  await wait(55)
+  await wait(TIMINGS.doubleClickGapMs)
   check()
   guard(start)
   io.button(true)
@@ -349,9 +367,9 @@ async function perform(io,item,signal,hooks){
   try{
    if(plan.action==='drag'){
     const dragDist=Math.hypot(end.x-start.x,end.y-start.y)
-    const count=Math.min(90,Math.max(12,Math.ceil(dragDist/8)))
+    const count=Math.min(TIMINGS.dragMaxSteps,Math.max(12,Math.ceil(dragDist/TIMINGS.dragStepPx)))
     for(let i=1;i<=count;i++){
-     await wait(9)
+     await wait(TIMINGS.stepDelayMs)
      const t=i/count
      const u=t*t*(3-2*t)
      const rawPt={x:Math.round(start.x+(end.x-start.x)*u),y:Math.round(start.y+(end.y-start.y)*u)}
@@ -367,17 +385,27 @@ async function perform(io,item,signal,hooks){
    }
   }finally{io.button(false)}
   if(plan.action==='type'){
-   await wait(150)
+   await wait(TIMINGS.typeSettleMs)
    check()
    guard(start)
    if(!io.clear())throw Error('Input busy')
    io.type(plan.text)
    if(plan.submit){
-    await wait(40)
+    await wait(TIMINGS.submitPauseMs)
     signal.throwIfAborted()
     io.key(KEY_SPECS.Enter.vks)
    }
   }
  }
 }
-module.exports={native,perform,same,KEY_SPECS,normalizeKey,isGlobalKey}
+module.exports={
+ native,
+ perform,
+ same,
+ KEY_SPECS,
+ TIMINGS,
+ canonicalizeChord,
+ parseKeySpec,
+ normalizeKey,
+ isGlobalKey
+}

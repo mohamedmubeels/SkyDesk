@@ -1,5 +1,8 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
+const fs=require('node:fs')
+const http=require('node:http')
+const path=require('node:path')
 const {
  LIVE_MODEL,
  MAX_LIVE_AUDIO_CHUNK_BASE64,
@@ -427,4 +430,323 @@ test('sendVideo sends realtimeInput.video only when ready, enforces mimeType and
  assert.equal(session.sendVideo(''),false)
  assert.equal(session.sendVideo('A'.repeat(MAX_LIVE_VIDEO_CHUNK_BASE64+1)),false)
  session.close()
+})
+
+async function launchTestBrowser(args=[]){
+ const {chromium}=require('playwright-core')
+ let lastErr
+ for(const opts of [
+  {channel:'chrome',headless:true,args},
+  {channel:'msedge',headless:true,args},
+  {headless:true,args}
+ ]){
+  try{return await chromium.launch(opts)}catch(err){lastErr=err}
+ }
+ throw lastErr
+}
+
+function startStaticUiServer(){
+ const mimeTypes={
+  '.html':'text/html; charset=utf-8',
+  '.js':'text/javascript; charset=utf-8',
+  '.css':'text/css; charset=utf-8',
+  '.svg':'image/svg+xml'
+ }
+ const allowed=new Set(['/bar.html','/ui.js','/ui.css','/audio-worklet.js','/orb.svg'])
+ const server=http.createServer((req,res)=>{
+  const reqPath=(req.url||'/').split('?')[0]
+  if(reqPath==='/favicon.ico'){res.writeHead(204);res.end();return}
+  if(!allowed.has(reqPath)){res.writeHead(404);res.end('Not found');return}
+  const filePath=path.join(__dirname,reqPath.slice(1))
+  fs.readFile(filePath,(err,data)=>{
+   if(err){res.writeHead(500);res.end('Error');return}
+   const ext=path.extname(reqPath)
+   res.writeHead(200,{'Content-Type':mimeTypes[ext]||'application/octet-stream'})
+   res.end(data)
+  })
+ })
+ return new Promise((resolve,reject)=>{
+  server.once('error',reject)
+  server.listen(0,'127.0.0.1',()=>{
+   const addr=server.address()
+   resolve({server,url:`http://127.0.0.1:${addr.port}`})
+  })
+ })
+}
+
+test('AC1/AC4/AC5 UI: defaults, persistence, wake-triggered flow, and shortcut customization/rollback',async()=>{
+ const {server,url}=await startStaticUiServer()
+ const browser=await launchTestBrowser(['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream'])
+ try{
+  const context=await browser.newContext({reducedMotion:'no-preference'})
+  const page=await context.newPage(),errors=[],consoleErrors=[]
+  page.setDefaultTimeout(12000)
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('console',m=>{if(m.type()==='error')consoleErrors.push(m.text())})
+  await page.route(/^https?:/,r=>r.request().url().startsWith(url)?r.continue():r.abort())
+
+  await page.addInitScript(()=>{
+   window.events={}
+   window.liveStartCalls=[]
+   window.liveStopCount=0
+   window.askCalls=[]
+   window.settingsPatches=[]
+   window.shortcutCalls=[]
+   window.resetShortcutCalls=0
+   window.wakePausedLog=[]
+   const savedMock=sessionStorage.getItem('__mockShortcuts')
+   window.__mockShortcuts=savedMock?JSON.parse(savedMock):{
+    showAccelerator:'Control+Space',
+    stopAccelerator:'Control+Shift+Space',
+    showKey:'Ctrl+Space',
+    stopKey:'Ctrl+Shift+Space',
+    rejectNext:null
+   }
+   function persistMockShortcuts(){
+    sessionStorage.setItem('__mockShortcuts',JSON.stringify(window.__mockShortcuts))
+   }
+
+   window.desk={
+    on:(k,f)=>{events[k]=f;return()=>{delete events[k]}},
+    size:()=>{},quit:()=>{},monitor:()=>{},key:()=>{},
+    windows:async()=>[{id:'screen:1:0',name:'Entire screen',type:'screen'},{id:'window:9:0',name:'Notes',type:'window'}],
+    approve:async()=>'Applied',
+    clearReview:()=>{},
+    stop:()=>events.stop?.(),
+    ask:async data=>{window.askCalls.push(data);return data.autoAct?'Executed directly.':{review:true,window:'Notes',action:'click',reply:'Preview'}},
+    liveStart:async opts=>{
+     window.liveStartCalls.push(opts)
+     if(window.__failNextLiveStart){
+      const msg=window.__failNextLiveStart
+      window.__failNextLiveStart=null
+      return {ok:false,error:msg}
+     }
+     return {ok:true}
+    },
+    liveAudio:()=>{},
+    liveAudioEnd:()=>{},
+    liveText:()=>{},
+    liveStop:()=>{window.liveStopCount++},
+    setAutoAct:()=>{},
+    getSettings:async()=>({}),
+    updateSettings:async patch=>{
+     window.settingsPatches.push(patch)
+     return {ok:true,settings:patch}
+    },
+    setWakePaused:p=>{window.wakePausedLog.push(Boolean(p))},
+    setShortcuts:async pair=>{
+     window.shortcutCalls.push(pair)
+     const st=window.__mockShortcuts
+     if(st.rejectNext){
+      const err=st.rejectNext
+      st.rejectNext=null
+      persistMockShortcuts()
+      return {
+       ok:false,
+       reverted:true,
+       show:true,
+       stop:true,
+       showAccelerator:st.showAccelerator,
+       stopAccelerator:st.stopAccelerator,
+       showKey:st.showKey,
+       stopKey:st.stopKey,
+       error:err
+      }
+     }
+     st.showAccelerator=pair.show
+     st.stopAccelerator=pair.stop
+     st.showKey=pair.show.replace(/Control/g,'Ctrl').replace(/Super/g,'Win')
+     st.stopKey=pair.stop.replace(/Control/g,'Ctrl').replace(/Super/g,'Win')
+     persistMockShortcuts()
+     const payload={
+      ok:true,
+      show:true,
+      stop:true,
+      showAccelerator:st.showAccelerator,
+      stopAccelerator:st.stopAccelerator,
+      showKey:st.showKey,
+      stopKey:st.stopKey
+     }
+     events.shortcuts?.(payload)
+     return payload
+    },
+    resetShortcuts:async()=>{
+     window.resetShortcutCalls++
+     const st=window.__mockShortcuts
+     st.showAccelerator='Control+Space'
+     st.stopAccelerator='Control+Shift+Space'
+     st.showKey='Ctrl+Space'
+     st.stopKey='Ctrl+Shift+Space'
+     persistMockShortcuts()
+     const payload={
+      ok:true,
+      show:true,
+      stop:true,
+      showAccelerator:st.showAccelerator,
+      stopAccelerator:st.stopAccelerator,
+      showKey:st.showKey,
+      stopKey:st.stopKey
+     }
+     events.shortcuts?.(payload)
+     return payload
+    }
+   }
+   speechSynthesis.speak=u=>setTimeout(()=>u.onend?.({type:'end'}),20)
+  })
+
+  await page.goto(`${url}/bar.html`)
+  await page.waitForFunction(()=>!!window.events['live-event'])
+
+  // 1. AC1: #autoScreen, #autoAct, #wakeWord default to true and persist across reload
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoScreen'),true)
+  assert.equal(await page.isChecked('#autoAct'),true)
+  assert.equal(await page.isChecked('#wakeWord'),true)
+  assert.equal(await page.inputValue('#wakePhrase'),'SkyDesk')
+  assert.match(await page.innerText('#shortcuts'),/Ctrl\+Space to show · Ctrl\+Shift\+Space to stop/)
+
+  // Uncheck and verify false persists across reload
+  await page.uncheck('#autoScreen')
+  await page.uncheck('#autoAct')
+  await page.uncheck('#wakeWord')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'false')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'false')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('wakeWordEnabled')),'false')
+
+  await page.reload()
+  await page.waitForFunction(()=>!!window.events['live-event'])
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoScreen'),false)
+  assert.equal(await page.isChecked('#autoAct'),false)
+  assert.equal(await page.isChecked('#wakeWord'),false)
+
+  // Re-check and verify true persists across reload + auto-attach screen + no #review on autoAct
+  await page.check('#autoScreen')
+  await page.check('#autoAct')
+  await page.check('#wakeWord')
+  await page.reload()
+  await page.waitForFunction(()=>!!window.events['live-event'])
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoScreen'),true)
+  assert.equal(await page.isChecked('#autoAct'),true)
+  assert.equal(await page.isChecked('#wakeWord'),true)
+  await page.click('#gear')
+
+  await page.click('#voice')
+  await page.waitForSelector('#voice.live')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),true)
+  assert(await page.locator('#sharing').isVisible())
+  await page.click('#sharing')
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+
+  // Multi-step ask with autoAct=true executes without #review
+  await page.fill('#prompt','Click item')
+  await page.press('#prompt','Enter')
+  await page.waitForFunction(()=>window.askCalls.length===1)
+  assert.equal(await page.evaluate(()=>window.askCalls[0].autoAct),true)
+  assert(await page.locator('#review').isHidden())
+  assert.equal(await page.innerText('output'),'Executed directly.')
+
+  // 2. AC4: #wakePhrase persistence and wake-triggered flow
+  await page.click('#gear')
+  await page.fill('#wakePhrase','Hey Nova')
+  await page.locator('#wakePhrase').dispatchEvent('change')
+  await page.reload()
+  await page.waitForFunction(()=>!!window.events['live-event'])
+  await page.click('#gear')
+  assert.equal(await page.inputValue('#wakePhrase'),'Hey Nova')
+
+  // Disable user preferences to verify wake-triggered does NOT overwrite persisted settings
+  await page.uncheck('#autoAct')
+  await page.uncheck('#autoScreen')
+  await page.uncheck('#duplex')
+  await page.click('#gear')
+
+  // Select a single window and collapse bar first
+  await page.click('#screen')
+  await page.selectOption('#windows','window:9:0')
+  await page.click('#share')
+  await page.evaluate(()=>{window.liveStartCalls.length=0})
+
+  // Emit wake-triggered -> expands bar, replaces single-window with primary screen, starts liveStart with autoAct: true
+  await page.evaluate(()=>events['wake-triggered']?.({phrase:'Hey Nova',transcript:'Hey Nova open Chrome'}))
+  await page.waitForSelector('#voice.live')
+  assert.equal(await page.getAttribute('#orb','aria-expanded'),'true')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls.length),1)
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].source),'screen:1:0')
+  assert.equal(await page.evaluate(()=>window.liveStartCalls[0].autoAct),true)
+  assert.match(await page.innerText('#sharing'),/Entire screen/)
+  assert(await page.locator('#review').isHidden())
+
+  // Persisted preferences must remain false (not overwritten by wake-triggered)
+  await page.click('#sharing')
+  await page.waitForSelector('#voice.live',{state:'hidden'})
+  await page.click('#gear')
+  assert.equal(await page.isChecked('#autoAct'),false)
+  assert.equal(await page.isChecked('#autoScreen'),false)
+  assert.equal(await page.isChecked('#duplex'),false)
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoAct')),'false')
+  assert.equal(await page.evaluate(()=>localStorage.getItem('autoScreen')),'false')
+
+  // 3. AC5: Shortcut customization, validation error, live #shortcuts label, conflict rollback, reset, and persistence
+  assert.equal(await page.inputValue('#shortcutShow'),'Control+Space')
+  assert.equal(await page.inputValue('#shortcutStop'),'Control+Shift+Space')
+
+  const saveBtn=page.locator('#shortcutSave')
+  const resetBtn=page.locator('#shortcutReset')
+
+  // Validation rejects identical pair and displays #shortcutError without calling setShortcuts
+  await page.fill('#shortcutShow','Alt+Space')
+  await page.fill('#shortcutStop','Alt+Space')
+  await saveBtn.click()
+  assert.equal(await page.evaluate(()=>window.shortcutCalls.length),0)
+  assert.equal(await page.locator('#shortcutError').isVisible(),true)
+  assert.match(await page.innerText('#shortcutError'),/different/i)
+  assert.equal(await page.inputValue('#shortcutShow'),'Control+Space')
+
+  await page.fill('#shortcutShow','Alt+Space')
+  await page.fill('#shortcutStop','Alt+Shift+S')
+  await saveBtn.click()
+
+  await page.waitForFunction(()=>window.shortcutCalls.length===1)
+  assert.equal(await page.locator('#shortcutError').isHidden(),true)
+  assert.match(await page.innerText('#shortcuts'),/Alt\+Space to show · Alt\+Shift\+S to stop/)
+
+  // Survives reload via persisted settings/localStorage
+  await page.reload()
+  await page.waitForFunction(()=>!!window.events['live-event'])
+  await page.click('#gear')
+  assert.equal(await page.inputValue('#shortcutShow'),'Alt+Space')
+  assert.equal(await page.inputValue('#shortcutStop'),'Alt+Shift+S')
+  assert.match(await page.innerText('#shortcuts'),/Alt\+Space to show · Alt\+Shift\+S to stop/)
+
+  // OS conflict rollback preserves prior working bindings & reverts inputs
+  await page.evaluate(()=>{window.__mockShortcuts.rejectNext='Shortcut already in use.'})
+  await page.fill('#shortcutShow','Alt+F9')
+  await page.fill('#shortcutStop','Control+Alt+K')
+  await saveBtn.click()
+
+  await page.waitForFunction(()=>window.shortcutCalls.length===1)
+  assert.equal(await page.locator('#shortcutError').isVisible(),true)
+  assert.match(await page.innerText('#shortcutError'),/already in use/i)
+  assert.equal(await page.inputValue('#shortcutShow'),'Alt+Space')
+  assert.equal(await page.inputValue('#shortcutStop'),'Alt+Shift+S')
+  assert.match(await page.innerText('#shortcuts'),/Alt\+Space to show · Alt\+Shift\+S to stop/)
+
+  // Reset restores defaults
+  await resetBtn.click()
+  await page.waitForFunction(()=>window.resetShortcutCalls===1)
+  assert.equal(await page.inputValue('#shortcutShow'),'Control+Space')
+  assert.equal(await page.inputValue('#shortcutStop'),'Control+Shift+Space')
+  assert.match(await page.innerText('#shortcuts'),/Ctrl\+Space to show · Ctrl\+Shift\+Space to stop/)
+
+  assert.deepEqual(errors,[],'Page errors: '+errors.join('; '))
+  assert.deepEqual(consoleErrors,[],'Console errors: '+consoleErrors.join('; '))
+  await context.close()
+ }finally{
+  await browser.close()
+  await new Promise(r=>server.close(r))
+ }
 })

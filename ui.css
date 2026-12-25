@@ -32,6 +32,9 @@ form.is-dragging #orb {
 
 input#prompt,
 input#secret,
+input#wakePhrase,
+input#shortcutShow,
+input#shortcutStop,
 select,
 output,
 section {
@@ -295,7 +298,8 @@ section button {
 
 .key-row,
 .picker-row,
-.review-actions {
+.review-actions,
+.shortcut-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -303,13 +307,109 @@ section button {
   margin-top: 6px;
 }
 
-#secret {
-  flex: 1 1 150px;
+.settings-group {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border: 1px solid #d5dceb;
+  border-radius: 12px;
   background: #ffffff;
-  border: 1px solid #bac7db;
+}
+
+.settings-group legend {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #273248;
+  padding: 0 4px;
+}
+
+.field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.field-inline label {
+  margin: 0;
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: #273248;
+}
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.field-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.field-col label {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #273248;
+}
+
+#wakePhrase,
+#shortcutShow,
+#shortcutStop,
+#secret {
+  flex: 1 1 140px;
+  background: #ffffff;
+  border: 1px solid #76859e;
   border-radius: 10px;
-  padding: 6px 10px;
+  padding: 5px 10px;
   height: 34px;
+  font-size: 13.5px;
+  min-width: 0;
+}
+
+#shortcutShow,
+#shortcutStop {
+  flex: none;
+  width: 100%;
+}
+
+:is(#wakePhrase, #shortcutShow, #shortcutStop):is(:user-invalid, [aria-invalid="true"]) {
+  border-color: #b91c1c;
+  background: #fef2f2;
+}
+
+.field-hint {
+  display: block;
+  font-size: 12px;
+  color: #475368;
+  margin-top: 4px;
+}
+
+.field-status {
+  font-size: 12.5px;
+  color: #1e3a8a;
+  margin-top: 4px;
+}
+
+.field-status[data-state="error"],
+.field-error {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #b91c1c;
+  margin-top: 4px;
+}
+
+#shortcutSave {
+  color: #ffffff;
+  background: #141925;
+}
+
+#shortcutSave:hover:not(:disabled) {
+  background: #232c40;
 }
 
 #windows {
@@ -414,10 +514,15 @@ section button {
 @media (forced-colors: active) {
   main,
   section,
+  .settings-group,
   output,
   #voice,
   #action,
   #sharing,
+  #wakePhrase,
+  #shortcutShow,
+  #shortcutStop,
+  #secret,
   .log-item {
     border: 1px solid CanvasText;
     box-shadow: none;

@@ -188,35 +188,363 @@ function preview(plan){
   }
  },20000)
 }
+let wakePausedSent=false
+function syncWakePause(){
+ const wantPaused=Boolean(rec||speaking)
+ if(wantPaused===wakePausedSent)return
+ wakePausedSent=wantPaused
+ desk.setWakePaused?.(wantPaused)
+}
+function sanitizeWakePhraseClient(raw){
+ if(typeof raw!=='string')return {valid:false,error:'Wake phrase must be text.'}
+ if(/[\u0000-\u001F\u007F]/.test(raw))return {valid:false,error:'Wake phrase contains invalid characters.'}
+ const phrase=raw.trim().replace(/\s+/g,' ')
+ if(phrase.length<2||phrase.length>48)return {valid:false,error:'Wake phrase must be 2 to 48 characters.'}
+ if(!/[\p{L}\p{N}]/u.test(phrase))return {valid:false,error:'Wake phrase must include a letter or number.'}
+ return {valid:true,phrase}
+}
+function setWakeStatus(text,isError=false){
+ const el=$('wakeStatus')
+ if(!el)return
+ el.textContent=text||''
+ if(isError)el.setAttribute('data-state','error')
+ else el.removeAttribute('data-state')
+ if($('wakePhrase'))$('wakePhrase').setAttribute('aria-invalid',isError?'true':'false')
+}
+const SHORTCUT_MOD_ORDER=['Control','Alt','Shift','Super']
+const SHORTCUT_MOD_ALIASES=new Map([
+ ['ctrl','Control'],['control','Control'],['cmdorctrl','Control'],['commandorcontrol','Control'],
+ ['alt','Alt'],['option','Alt'],
+ ['shift','Shift'],
+ ['win','Super'],['windows','Super'],['meta','Super'],['super','Super'],['cmd','Super'],['command','Super']
+])
+const SHORTCUT_KEY_ALIASES=new Map([
+ ['enter','Enter'],['return','Enter'],['esc','Escape'],['escape','Escape'],
+ ['tab','Tab'],['backspace','Backspace'],['del','Delete'],['delete','Delete'],
+ ['ins','Insert'],['insert','Insert'],['space','Space'],['spacebar','Space'],
+ ['up','Up'],['arrowup','Up'],['down','Down'],['arrowdown','Down'],
+ ['left','Left'],['arrowleft','Left'],['right','Right'],['arrowright','Right'],
+ ['home','Home'],['end','End'],['pgup','PageUp'],['pageup','PageUp'],
+ ['pgdn','PageDown'],['pagedown','PageDown'],['prtsc','PrintScreen'],
+ ['printsc','PrintScreen'],['printscreen','PrintScreen'],['pause','Pause'],
+ ['capslock','CapsLock'],['plus','Plus'],['+','Plus'],['=','Equal'],
+ ['equal','Equal'],['-','Minus'],['minus','Minus'],
+ ['[','['],[']',']'],['\\','\\'],[';',';'],["'","'"],[',',','],['.','.'],['/','/'],['`','`']
+])
+function formatShortcutDisplay(accel){
+ if(typeof accel!=='string'||!accel.trim())return ''
+ return accel.split('+').map(part=>{
+  const p=part.trim()
+  if(/^(control|ctrl|cmdorctrl|commandorcontrol)$/i.test(p))return 'Ctrl'
+  if(/^(super|win|windows|meta|cmd|command)$/i.test(p))return 'Win'
+  if(/^plus$/i.test(p))return '+'
+  if(/^equal$/i.test(p))return '='
+  if(/^minus$/i.test(p))return '-'
+  return p
+ }).join('+')
+}
+function splitShortcutTokens(raw){
+ let str=String(raw||'').trim()
+ if(!str)return null
+ let trailingPlus=false
+ if(str==='+')return ['+']
+ if(/\+\s*\+$/.test(str)){trailingPlus=true;str=str.replace(/\+\s*\+$/,'')}
+ const parts=str.split('+').map(t=>t.trim())
+ if(parts.some(p=>!p.length))return null
+ if(trailingPlus)parts.push('+')
+ return parts
+}
+function validateShortcutInput(raw){
+ if(typeof raw!=='string'||!raw.trim())return {valid:false,error:'Shortcut is required.'}
+ if(/[\u0000-\u001F\u007F]/.test(raw))return {valid:false,error:'Shortcut contains invalid characters.'}
+ const tokens=splitShortcutTokens(raw)
+ if(!tokens||!tokens.length)return {valid:false,error:'Invalid shortcut syntax.'}
+ const mods=new Set()
+ let primary=''
+ for(const tok of tokens){
+  const mod=SHORTCUT_MOD_ALIASES.get(tok.toLowerCase())
+  if(mod){
+   if(mods.has(mod))return {valid:false,error:`Duplicate modifier "${mod}" in shortcut.`}
+   mods.add(mod)
+   continue
+  }
+  const lower=tok.toLowerCase()
+  let key=SHORTCUT_KEY_ALIASES.get(lower)||''
+  if(!key&&/^[a-z]$/i.test(tok))key=tok.toUpperCase()
+  else if(!key&&/^[0-9]$/.test(tok))key=tok
+  else if(!key){
+   const fn=/^f([1-9]|1[0-9]|2[0-4])$/i.exec(tok)
+   if(fn)key=`F${fn[1]}`
+  }
+  if(!key)return {valid:false,error:`Unsupported key "${tok}" in shortcut.`}
+  if(primary)return {valid:false,error:'Shortcut can only have one primary key.'}
+  primary=key
+ }
+ if(!primary)return {valid:false,error:'Shortcut must include a primary key (e.g. Control+Space).'}
+ const isFn=/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(primary)
+ if(mods.size===0&&!isFn)return {valid:false,error:'Shortcut must include a modifier key (Ctrl, Alt, Shift, Win) or function key.'}
+ const accelerator=[...SHORTCUT_MOD_ORDER.filter(m=>mods.has(m)),primary].join('+')
+ if(accelerator==='Control+Alt+Delete')return {valid:false,error:'Control+Alt+Delete is reserved by Windows.'}
+ return {valid:true,accelerator,label:formatShortcutDisplay(accelerator)}
+}
+function validateShortcutPairClient(showRaw,stopRaw){
+ const s1=validateShortcutInput(showRaw)
+ if(!s1.valid)return {valid:false,error:`Open shortcut invalid: ${s1.error}`}
+ const s2=validateShortcutInput(stopRaw)
+ if(!s2.valid)return {valid:false,error:`Stop shortcut invalid: ${s2.error}`}
+ if(s1.accelerator===s2.accelerator)return {valid:false,error:'Open and Stop shortcuts must be different.'}
+ return {valid:true,show:s1.accelerator,stop:s2.accelerator,showKey:s1.label,stopKey:s2.label}
+}
+const activeShortcuts={
+ show:true,
+ stop:true,
+ showAccelerator:localStorage.getItem('shortcutShow')||'Control+Space',
+ stopAccelerator:localStorage.getItem('shortcutStop')||'Control+Shift+Space',
+ showKey:localStorage.getItem('shortcutShowKey')||'',
+ stopKey:localStorage.getItem('shortcutStopKey')||''
+}
+function applyShortcutsPayload(keys,persist=false){
+ if(!keys||typeof keys!=='object')return
+ if(typeof keys.showAccelerator==='string'&&keys.showAccelerator)activeShortcuts.showAccelerator=keys.showAccelerator
+ if(typeof keys.stopAccelerator==='string'&&keys.stopAccelerator)activeShortcuts.stopAccelerator=keys.stopAccelerator
+ if(typeof keys.showKey==='string'&&keys.showKey)activeShortcuts.showKey=keys.showKey
+ else activeShortcuts.showKey=formatShortcutDisplay(activeShortcuts.showAccelerator)
+ if(typeof keys.stopKey==='string'&&keys.stopKey)activeShortcuts.stopKey=keys.stopKey
+ else activeShortcuts.stopKey=formatShortcutDisplay(activeShortcuts.stopAccelerator)
+ if(typeof keys.show==='boolean')activeShortcuts.show=keys.show
+ if(typeof keys.stop==='boolean')activeShortcuts.stop=keys.stop
+ const showLabel=activeShortcuts.showKey||formatShortcutDisplay(activeShortcuts.showAccelerator)||'Ctrl+Space'
+ const stopLabel=activeShortcuts.stopKey||formatShortcutDisplay(activeShortcuts.stopAccelerator)||'Ctrl+Shift+Space'
+ $('shortcuts').textContent=(activeShortcuts.show?`${showLabel} to show`:'Show shortcut unavailable')+' · '+(activeShortcuts.stop?`${stopLabel} to stop`:'Stop shortcut unavailable. Use the square button.')
+ if($('shortcutShow')&&activeShortcuts.showAccelerator)$('shortcutShow').value=activeShortcuts.showAccelerator
+ if($('shortcutStop')&&activeShortcuts.stopAccelerator)$('shortcutStop').value=activeShortcuts.stopAccelerator
+ if(persist){
+  localStorage.setItem('shortcutShow',activeShortcuts.showAccelerator)
+  localStorage.setItem('shortcutStop',activeShortcuts.stopAccelerator)
+  localStorage.setItem('shortcutShowKey',showLabel)
+  localStorage.setItem('shortcutStopKey',stopLabel)
+ }
+}
+function showShortcutFeedback({error='',msg=''}={}){
+ const errEl=$('shortcutError')
+ const msgEl=$('shortcutMsg')
+ if(errEl){
+  errEl.textContent=error
+  errEl.hidden=!error
+ }
+ if(msgEl){
+  msgEl.textContent=error?'':msg
+  msgEl.hidden=Boolean(error)||!msg
+ }
+ if($('shortcutShow'))$('shortcutShow').setAttribute('aria-invalid',error?'true':'false')
+ if($('shortcutStop'))$('shortcutStop').setAttribute('aria-invalid',error?'true':'false')
+}
+async function saveShortcuts(){
+ const pair=validateShortcutPairClient($('shortcutShow')?.value,$('shortcutStop')?.value)
+ if(!pair.valid){
+  applyShortcutsPayload(activeShortcuts,false)
+  showShortcutFeedback({error:pair.error})
+  return
+ }
+ if(typeof desk.setShortcuts==='function'){
+  try{
+   const res=await desk.setShortcuts({show:pair.show,stop:pair.stop})
+   if(res&&res.ok===false){
+    applyShortcutsPayload({
+     show:typeof res.show==='boolean'?res.show:activeShortcuts.show,
+     stop:typeof res.stop==='boolean'?res.stop:activeShortcuts.stop,
+     showAccelerator:res.showAccelerator||activeShortcuts.showAccelerator,
+     stopAccelerator:res.stopAccelerator||activeShortcuts.stopAccelerator,
+     showKey:res.showKey,
+     stopKey:res.stopKey
+    },false)
+    showShortcutFeedback({error:res.error||'Could not update shortcuts.'})
+    return
+   }
+   applyShortcutsPayload(res||{show:true,stop:true,showAccelerator:pair.show,stopAccelerator:pair.stop,showKey:pair.showKey,stopKey:pair.stopKey},true)
+   showShortcutFeedback({msg:'Shortcuts updated.'})
+   return
+  }catch{
+   applyShortcutsPayload(activeShortcuts,false)
+   showShortcutFeedback({error:'Could not update shortcuts.'})
+   return
+  }
+ }
+ applyShortcutsPayload({show:true,stop:true,showAccelerator:pair.show,stopAccelerator:pair.stop,showKey:pair.showKey,stopKey:pair.stopKey},true)
+ showShortcutFeedback({msg:'Shortcuts updated.'})
+}
+async function resetShortcuts(){
+ if(typeof desk.resetShortcuts==='function'){
+  try{
+   const res=await desk.resetShortcuts()
+   if(res&&res.ok===false){
+    applyShortcutsPayload({
+     show:typeof res.show==='boolean'?res.show:activeShortcuts.show,
+     stop:typeof res.stop==='boolean'?res.stop:activeShortcuts.stop,
+     showAccelerator:res.showAccelerator||activeShortcuts.showAccelerator,
+     stopAccelerator:res.stopAccelerator||activeShortcuts.stopAccelerator,
+     showKey:res.showKey,
+     stopKey:res.stopKey
+    },false)
+    showShortcutFeedback({error:res.error||'Could not reset shortcuts.'})
+    return
+   }
+   applyShortcutsPayload(res||{show:true,stop:true,showAccelerator:'Control+Space',stopAccelerator:'Control+Shift+Space',showKey:'Ctrl+Space',stopKey:'Ctrl+Shift+Space'},true)
+   showShortcutFeedback({msg:'Shortcuts reset to defaults.'})
+   return
+  }catch{
+   showShortcutFeedback({error:'Could not reset shortcuts.'})
+   return
+  }
+ }
+ applyShortcutsPayload({show:true,stop:true,showAccelerator:'Control+Space',stopAccelerator:'Control+Shift+Space',showKey:'Ctrl+Space',stopKey:'Ctrl+Shift+Space'},true)
+ showShortcutFeedback({msg:'Shortcuts reset to defaults.'})
+}
+function applySettingsSync(s){
+ if(!s||typeof s!=='object')return
+ const boolMap=[
+  ['pin','stay'],
+  ['duplex','duplex'],
+  ['autoScreen','autoScreen'],
+  ['autoAct','autoAct'],
+  ['automatic','automatic'],
+  ['conversation','conversation'],
+  ['web','web'],
+  ['wakeWord','wakeWordEnabled']
+ ]
+ for(const [elId,keyName] of boolMap){
+  if(typeof s[keyName]==='boolean'){
+   if($(elId))$(elId).checked=s[keyName]
+   localStorage.setItem(keyName,String(s[keyName]))
+  }
+ }
+ if(typeof s.wakePhrase==='string'&&s.wakePhrase.trim()){
+  if($('wakePhrase'))$('wakePhrase').value=s.wakePhrase
+  localStorage.setItem('wakePhrase',s.wakePhrase)
+  setWakeStatus('')
+ }
+ if(typeof s.shortcutShow==='string'||typeof s.shortcutStop==='string'){
+  applyShortcutsPayload({
+   showAccelerator:typeof s.shortcutShow==='string'?s.shortcutShow:activeShortcuts.showAccelerator,
+   stopAccelerator:typeof s.shortcutStop==='string'?s.shortcutStop:activeShortcuts.stopAccelerator
+  },true)
+ }
+ resetIdle()
+}
+
 $('monitor').onclick=()=>desk.monitor()
 $('pin').checked=localStorage.getItem('stay')==='true'
-$('pin').onchange=()=>{localStorage.setItem('stay',String($('pin').checked));resetIdle()}
+$('pin').onchange=()=>{
+ const v=Boolean($('pin').checked)
+ localStorage.setItem('stay',String(v))
+ resetIdle()
+ desk.updateSettings?.({stay:v})
+}
 $('duplex').checked=localStorage.getItem('duplex')!=='false'
-$('duplex').onchange=()=>{localStorage.setItem('duplex',String($('duplex').checked))}
+$('duplex').onchange=()=>{
+ const v=Boolean($('duplex').checked)
+ localStorage.setItem('duplex',String(v))
+ desk.updateSettings?.({duplex:v})
+}
 if($('autoScreen')){
- $('autoScreen').checked=localStorage.getItem('autoScreen')==='true'
- $('autoScreen').onchange=()=>{localStorage.setItem('autoScreen',String($('autoScreen').checked))}
+ $('autoScreen').checked=localStorage.getItem('autoScreen')!=='false'
+ $('autoScreen').onchange=()=>{
+  const v=Boolean($('autoScreen').checked)
+  localStorage.setItem('autoScreen',String(v))
+  desk.updateSettings?.({autoScreen:v})
+ }
 }
 if($('autoAct')){
- $('autoAct').checked=localStorage.getItem('autoAct')==='true'
+ $('autoAct').checked=localStorage.getItem('autoAct')!=='false'
  $('autoAct').onchange=()=>{
   const enabled=Boolean($('autoAct').checked)
   localStorage.setItem('autoAct',String(enabled))
   desk.setAutoAct?.(enabled)
+  desk.updateSettings?.({autoAct:enabled})
  }
 }
-for(const id of ['prompt','secret','gear']){
+$('automatic').checked=localStorage.getItem('automatic')==='true'
+$('automatic').onchange=()=>{
+ const v=Boolean($('automatic').checked)
+ localStorage.setItem('automatic',String(v))
+ desk.updateSettings?.({automatic:v})
+}
+$('conversation').checked=localStorage.getItem('conversation')==='true'
+$('conversation').onchange=()=>{
+ const v=Boolean($('conversation').checked)
+ localStorage.setItem('conversation',String(v))
+ desk.updateSettings?.({conversation:v})
+}
+$('web').checked=localStorage.getItem('web')==='true'
+$('web').onchange=()=>{
+ const v=Boolean($('web').checked)
+ localStorage.setItem('web',String(v))
+ desk.updateSettings?.({web:v})
+}
+if($('wakeWord')){
+ $('wakeWord').checked=localStorage.getItem('wakeWordEnabled')!=='false'
+ $('wakeWord').onchange=()=>{
+  const v=Boolean($('wakeWord').checked)
+  localStorage.setItem('wakeWordEnabled',String(v))
+  setWakeStatus(v?'':'Wake word off')
+  desk.updateSettings?.({wakeWordEnabled:v})
+ }
+}
+async function saveWakePhrase(){
+ const el=$('wakePhrase')
+ if(!el)return
+ const check=sanitizeWakePhraseClient(el.value)
+ if(!check.valid){
+  setWakeStatus(check.error,true)
+  return
+ }
+ el.value=check.phrase
+ localStorage.setItem('wakePhrase',check.phrase)
+ setWakeStatus(`Wake phrase: "${check.phrase}"`)
+ if(typeof desk.updateSettings==='function'){
+  try{
+   const res=await desk.updateSettings({wakePhrase:check.phrase})
+   if(res&&res.ok===false)setWakeStatus(res.error||'Could not update wake phrase.',true)
+  }catch{
+   setWakeStatus('Could not update wake phrase.',true)
+  }
+ }
+}
+if($('wakePhrase')){
+ $('wakePhrase').value=localStorage.getItem('wakePhrase')||'SkyDesk'
+ $('wakePhrase').setAttribute('aria-invalid','false')
+ $('wakePhrase').oninput=()=>{if($('wakePhrase').getAttribute('aria-invalid')==='true')setWakeStatus('')}
+ $('wakePhrase').onchange=saveWakePhrase
+ $('wakePhrase').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveWakePhrase()}}
+}
+if($('shortcutSave'))$('shortcutSave').onclick=saveShortcuts
+if($('shortcutReset'))$('shortcutReset').onclick=resetShortcuts
+for(const id of ['shortcutShow','shortcutStop']){
+ $(id)?.addEventListener('input',()=>showShortcutFeedback({}))
+ $(id)?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveShortcuts()}})
+}
+applyShortcutsPayload(activeShortcuts,false)
+for(const id of ['prompt','secret','wakePhrase','shortcutShow','shortcutStop','gear']){
  $(id)?.addEventListener('pointerdown',()=>{
   if(!$('review').hidden)desk.focusBar?.()
  })
 }
-for(const id of ['prompt','secret']){
+for(const id of ['prompt','secret','wakePhrase','shortcutShow','shortcutStop']){
  $(id)?.addEventListener('focus',()=>{
   if(!$('review').hidden)desk.focusBar?.()
  })
 }
+desk.on('settings-sync',applySettingsSync)
 desk.on('shortcuts',keys=>{
- $('shortcuts').textContent=(keys?.show?'Ctrl+Space to show':'Show shortcut unavailable')+' · '+(keys?.stop?'Ctrl+Shift+Space to stop':'Stop shortcut unavailable. Use the square button.')
+ applyShortcutsPayload(keys,Boolean(keys&&(typeof keys.showAccelerator==='string'||typeof keys.stopAccelerator==='string')))
+})
+desk.on('wake-status',st=>{
+ if(!st||typeof st!=='object')return
+ if(st.state==='listening')setWakeStatus(`Listening for "${st.phrase||$('wakePhrase')?.value||'SkyDesk'}"`)
+ else if(st.state==='paused')setWakeStatus('Wake listener paused while voice is active')
+ else if(st.state==='disabled')setWakeStatus('Wake word off')
+ else if(st.state==='unavailable')setWakeStatus(st.reason||'Wake listener unavailable.',true)
+ else if(st.state==='starting')setWakeStatus('Starting wake listener…')
 })
 desk.on('key-status',status=>{
  const badge=$('key-status')
@@ -391,6 +719,7 @@ function release(closeCtx=true){
  }
  $('voice').classList.remove('live')
  $('voice').setAttribute('aria-pressed','false')
+ syncWakePause()
 }
 function cancel(){
  version++
@@ -402,6 +731,7 @@ function cancel(){
  release(true)
  working(false)
  speechSynthesis.cancel()
+ syncWakePause()
  message('')
 }
 desk.on('stop',cancel)
@@ -465,17 +795,20 @@ async function send(text,audio){
    const reply=new SpeechSynthesisUtterance(speakText(answer))
    reply.lang='en-US'
    speaking=true
+   syncWakePause()
    setActionRunning(true)
    reply.onend=reply.onerror=e=>{
     if(id!==version)return
     speaking=false
+    syncWakePause()
     working(false)
     if(e.type==='end'&&conversation&&!answer.startsWith('Gemini returned')&&!answer.includes('Settings')&&!answer.startsWith('Could not')&&!answer.startsWith('Screen request stopped'))$('voice').click()
    }
-   speechSynthesis.speak(reply)
+   try{speechSynthesis.speak(reply)}
+   catch{speaking=false;syncWakePause();working(false)}
   }
  }catch{if(id===version)message('Request failed.')}
- finally{if(id===version&&$('review').hidden){working(false)}}
+ finally{if(id===version&&$('review').hidden){working(false);syncWakePause()}}
 }
 form.onsubmit=e=>{
  e.preventDefault()
@@ -529,100 +862,127 @@ async function finish(){
  }catch{if(id===version){working(false);message('No audio captured. Try a longer recording.')}}
  finally{try{ctx.close()}catch{}}
 }
+async function startDuplexLive({autoScreen=false,autoAct=false,forceScreen=false}={}){
+ const id=++version
+ speaking=false
+ speechSynthesis.cancel()
+ syncWakePause()
+ working(true)
+ $('settings').hidden=$('past').hidden=$('picker').hidden=true
+ syncPanelsAria()
+ message(source||forceScreen?'Connecting live voice + screen…':'Connecting live voice…')
+ let stream,captureCtx,playCtx
+ try{
+  playCtx=new AudioContext({sampleRate:24000})
+  await playCtx.resume().catch(()=>{})
+  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
+  if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return false}
+  let autoAttached=false
+  if((forceScreen||(!source&&autoScreen))&&typeof desk.windows==='function'){
+   try{
+    const list=await desk.windows()
+    if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return false}
+    const primary=(list||[]).find(item=>item.type==='screen'||String(item.id||'').startsWith('screen:'))
+    if(primary){
+     source=primary.id
+     autoAttached=true
+     $('sharing').textContent='Sharing · '+primary.name+'  ×'
+     $('sharing').hidden=false
+    }
+   }catch{}
+  }
+  const res=await desk.liveStart({search:$('web').checked,source,autoAct:Boolean(autoAct)})
+  if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return false}
+  if(!res?.ok){
+   if(autoAttached&&!forceScreen){source='';$('sharing').hidden=true}
+   stream.getTracks().forEach(t=>t.stop())
+   try{playCtx.close()}catch{}
+   working(false)
+   message(res?.error||'Could not start live voice.')
+   if(forceScreen){wakePausedSent=false;desk.setWakePaused?.(false)}
+   return false
+  }
+  captureCtx=new AudioContext({sampleRate:16000})
+  await captureCtx.resume().catch(()=>{})
+  if(id!==version){stream.getTracks().forEach(t=>t.stop());try{captureCtx.close()}catch{};try{playCtx.close()}catch{};desk.liveStop?.();return false}
+  const srcNode=captureCtx.createMediaStreamSource(stream)
+  const silentGain=captureCtx.createGain()
+  silentGain.gain.value=0
+  silentGain.connect(captureCtx.destination)
+  liveState={captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
+  liveActive=true
+  working(true)
+  userTranscript=''
+  modelTranscript=''
+  liveSources=[]
+  liveWarning=''
+  const canWorklet=Boolean(captureCtx.audioWorklet)&&(window.location.protocol!=='file:'||navigator.userAgent.includes('Electron'))
+  if(canWorklet){
+   await captureCtx.audioWorklet.addModule('audio-worklet.js')
+   if(id!==version||!liveActive){teardownLive(true);working(false);return false}
+   const workletNode=new AudioWorkletNode(captureCtx,'pcm-capture-processor')
+   workletNode.port.onmessage=e=>{
+    if(!liveActive||!(e.data instanceof ArrayBuffer))return
+    desk.liveAudio?.(bytesToBase64(new Uint8Array(e.data)))
+   }
+   srcNode.connect(workletNode)
+   workletNode.connect(silentGain)
+   liveState.workletNode=workletNode
+  }else{
+   const processorNode=captureCtx.createScriptProcessor(4096,1,1)
+   processorNode.onaudioprocess=e=>{
+    if(!liveActive)return
+    const pcm=floatToPcm16(e.inputBuffer.getChannelData(0),captureCtx.sampleRate)
+    desk.liveAudio?.(bytesToBase64(new Uint8Array(pcm.buffer)))
+   }
+   srcNode.connect(processorNode)
+   processorNode.connect(silentGain)
+   liveState.processorNode=processorNode
+  }
+  $('voice').classList.add('live')
+  $('voice').setAttribute('aria-pressed','true')
+  renderLiveOutput()
+  return true
+ }catch(err){
+  stream?.getTracks().forEach(t=>t.stop())
+  try{captureCtx?.close()}catch{}
+  try{playCtx?.close()}catch{}
+  if(id===version){
+   teardownLive(true)
+   working(false)
+   const msg=err?.name==='NotAllowedError'?'Microphone permission denied.':err?.name==='NotFoundError'?'No microphone detected.':'Could not start live voice.'
+   message(msg)
+   if(forceScreen){wakePausedSent=false;desk.setWakePaused?.(false)}
+  }
+  return false
+ }
+}
+desk.on('wake-triggered',async()=>{
+ if(liveActive)return
+ clearTimeout(reviewTimer)
+ reviewTimer=0
+ if(!$('review').hidden){
+  $('review').hidden=true
+  desk.clearReview?.()
+ }
+ if(rec)release(true)
+ if(speaking){
+  speaking=false
+  speechSynthesis.cancel()
+ }
+ syncWakePause()
+ compact(false)
+ clearTimeout(idle)
+ $('prompt')?.focus()
+ await startDuplexLive({forceScreen:true,autoAct:true})
+})
 $('voice').onclick=async()=>{
  if(liveActive){cancel();return}
  if(rec){if(rec.media.state==='recording')rec.media.stop();return}
  if(busy)return
  const useDuplex=Boolean($('duplex')?.checked)&&typeof desk.liveStart==='function'
  if(useDuplex){
-  const id=++version
-  speaking=false
-  speechSynthesis.cancel()
-  working(true)
-  $('settings').hidden=$('past').hidden=$('picker').hidden=true
-  syncPanelsAria()
-  message(source?'Connecting live voice + screen…':'Connecting live voice…')
-  let stream,captureCtx,playCtx
-  try{
-   playCtx=new AudioContext({sampleRate:24000})
-   await playCtx.resume().catch(()=>{})
-   stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}})
-   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
-   let autoAttached=false
-   if(!source&&$('autoScreen')?.checked&&typeof desk.windows==='function'){
-    try{
-     const list=await desk.windows()
-     if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};return}
-     const primary=(list||[]).find(item=>item.type==='screen')
-     if(primary){
-      source=primary.id
-      autoAttached=true
-      $('sharing').textContent='Sharing · '+primary.name+'  ×'
-      $('sharing').hidden=false
-     }
-    }catch{}
-   }
-   const res=await desk.liveStart({search:$('web').checked,source,autoAct:Boolean($('autoAct')?.checked)})
-   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{playCtx.close()}catch{};if(res?.ok)desk.liveStop?.();return}
-   if(!res?.ok){
-    if(autoAttached){source='';$('sharing').hidden=true}
-    stream.getTracks().forEach(t=>t.stop())
-    try{playCtx.close()}catch{}
-    working(false)
-    message(res?.error||'Could not start live voice.')
-    return
-   }
-   captureCtx=new AudioContext({sampleRate:16000})
-   await captureCtx.resume().catch(()=>{})
-   if(id!==version){stream.getTracks().forEach(t=>t.stop());try{captureCtx.close()}catch{};try{playCtx.close()}catch{};desk.liveStop?.();return}
-   const srcNode=captureCtx.createMediaStreamSource(stream)
-   const silentGain=captureCtx.createGain()
-   silentGain.gain.value=0
-   silentGain.connect(captureCtx.destination)
-   liveState={captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
-   liveActive=true
-   working(true)
-   userTranscript=''
-   modelTranscript=''
-   liveSources=[]
-   liveWarning=''
-   const canWorklet=Boolean(captureCtx.audioWorklet)&&(window.location.protocol!=='file:'||navigator.userAgent.includes('Electron'))
-   if(canWorklet){
-    await captureCtx.audioWorklet.addModule('audio-worklet.js')
-    if(id!==version||!liveActive){teardownLive(true);working(false);return}
-    const workletNode=new AudioWorkletNode(captureCtx,'pcm-capture-processor')
-    workletNode.port.onmessage=e=>{
-     if(!liveActive||!(e.data instanceof ArrayBuffer))return
-     desk.liveAudio?.(bytesToBase64(new Uint8Array(e.data)))
-    }
-    srcNode.connect(workletNode)
-    workletNode.connect(silentGain)
-    liveState.workletNode=workletNode
-   }else{
-    const processorNode=captureCtx.createScriptProcessor(4096,1,1)
-    processorNode.onaudioprocess=e=>{
-     if(!liveActive)return
-     const pcm=floatToPcm16(e.inputBuffer.getChannelData(0),captureCtx.sampleRate)
-     desk.liveAudio?.(bytesToBase64(new Uint8Array(pcm.buffer)))
-    }
-    srcNode.connect(processorNode)
-    processorNode.connect(silentGain)
-    liveState.processorNode=processorNode
-   }
-   $('voice').classList.add('live')
-   $('voice').setAttribute('aria-pressed','true')
-   renderLiveOutput()
-  }catch(err){
-   stream?.getTracks().forEach(t=>t.stop())
-   try{captureCtx?.close()}catch{}
-   try{playCtx?.close()}catch{}
-   if(id===version){
-    teardownLive(true)
-    working(false)
-    const msg=err?.name==='NotAllowedError'?'Microphone permission denied.':err?.name==='NotFoundError'?'No microphone detected.':'Could not start live voice.'
-    message(msg)
-   }
-  }
+  await startDuplexLive({autoScreen:Boolean($('autoScreen')?.checked),autoAct:Boolean($('autoAct')?.checked)})
   return
  }
  conversation=$('conversation').checked
@@ -632,8 +992,10 @@ $('voice').onclick=async()=>{
  speechSynthesis.cancel()
  let stream
  try{
+  desk.setWakePaused?.(true)
+  wakePausedSent=true
   stream=await navigator.mediaDevices.getUserMedia({audio:true})
-  if(id!==version){stream.getTracks().forEach(t=>t.stop());return}
+  if(id!==version){stream.getTracks().forEach(t=>t.stop());syncWakePause();return}
   const media=new MediaRecorder(stream),chunks=[]
   rec={media,stream,chunks,ctx:new AudioContext({sampleRate:16000})}
   media.ondataavailable=e=>{if(e.data?.size)chunks.push(e.data)}
@@ -668,6 +1030,8 @@ $('voice').onclick=async()=>{
    const msg=err?.name==='NotAllowedError'?'Microphone permission denied.':err?.name==='NotFoundError'?'No microphone detected.':'Microphone unavailable.'
    message(msg)
   }
+ }finally{
+  if(!rec&&!speaking){wakePausedSent=false;desk.setWakePaused?.(false)}
  }
 }
 renderLog()

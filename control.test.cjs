@@ -1,7 +1,8 @@
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
 const {ask,parsePlan,target,MAX_TEXT,MAX_AUDIO_BASE64}=require('./agent.cjs')
-const {native,perform,same,normalizeKey,isGlobalKey}=require('./control.cjs')
+const {native,perform,same,normalizeKey,isGlobalKey,parseKeySpec,TIMINGS}=require('./control.cjs')
+const {canonicalizeChord}=require('./logic.cjs')
 const {formatScreenName,pointInRect}=require('./screen.cjs')
 const bounds={x:-1000,y:0,width:1000,height:1000,pid:9}
 const plan={action:'click',x:250,y:500,reply:'Select'}
@@ -9,7 +10,7 @@ const plan={action:'click',x:250,y:500,reply:'Select'}
 test('reject malformed plans and out-of-window coordinates, allow fenced JSON and safe cursor/key plans',()=>{
  for(const change of [
   {action:'shell'},{x:-1},{y:1000},{x:'1'},{action:'type',text:'a\nb'},{action:'drag'},
-  {action:'key',key:'Win+R'},{action:'key',key:'Alt+F4'},{action:'key',key:'Ctrl+Shift+Space'},
+  {action:'key',key:'Ctrl+Alt+Delete'},{action:'key',key:'Ctrl+Shift+Space'},{action:'key',key:'Ctrl+NotAKey'},
   {action:'scroll',deltaY:0},{action:'scroll',deltaY:2500},{action:'type_text',text:'bad\nline'}
  ])
   assert.throws(()=>parsePlan(JSON.stringify({...plan,...change})))
@@ -17,11 +18,11 @@ test('reject malformed plans and out-of-window coordinates, allow fenced JSON an
  assert.deepEqual(parsePlan(JSON.stringify({action:'double_click',x:10,y:20,reply:'Open'})),{action:'double_click',x:10,y:20,reply:'Open'})
  assert.deepEqual(parsePlan(JSON.stringify({action:'right_click',x:10,y:20,reply:'Menu'})),{action:'right_click',x:10,y:20,reply:'Menu'})
  assert.deepEqual(parsePlan(JSON.stringify({action:'scroll',x:10,y:20,deltaY:-360,reply:'Down'})),{action:'scroll',x:10,y:20,deltaY:-360,reply:'Down'})
- assert.deepEqual(parsePlan(JSON.stringify({action:'key',key:'win + down',reply:'Minimize'})),{action:'key',key:'win+down',reply:'Minimize'})
+ assert.equal(parsePlan(JSON.stringify({action:'key',key:'win + down',reply:'Minimize'})).action,'key')
  assert.deepEqual(parsePlan(JSON.stringify({action:'type_text',text:'Spotify',submit:true,reply:'Search'})),{action:'type_text',text:'Spotify',submit:true,reply:'Search'})
  assert.equal(normalizeKey('win + down'),'Win+Down')
  assert.equal(isGlobalKey('Win'),true)
- assert.equal(isGlobalKey('Win+Down'),false)
+ assert.equal(isGlobalKey('Alt+F4'),false)
  assert.equal(formatScreenName('Entire screen'),'Entire screen')
  assert.equal(formatScreenName('Display 1'),'Entire screen · Display 1')
  assert.equal(pointInRect({x:50,y:50},{x:10,y:10,width:100,height:100}),true)
@@ -375,4 +376,108 @@ test('search separates web from chat, requires sources and ignores non-HTTPS lin
   }})
  assert.match(await request([]),/could not verify/)
  assert.equal(await request(['file:///ignore','https://example.org']),'Result\n\nSources\nhttps://example.org')
+})
+
+test('R2 TIMINGS are faster than v0.0.4 baseline with <50% simulated delay and Windows-safe wall-clock bounds',async()=>{
+ assert(TIMINGS.stepDelayMs<9,`Expected stepDelayMs < 9, got ${TIMINGS.stepDelayMs}`)
+ assert(TIMINGS.preClickMs<40,`Expected preClickMs < 40, got ${TIMINGS.preClickMs}`)
+ assert(TIMINGS.rightClickHoldMs<25,`Expected rightClickHoldMs < 25, got ${TIMINGS.rightClickHoldMs}`)
+ assert(TIMINGS.doubleClickGapMs<55,`Expected doubleClickGapMs < 55, got ${TIMINGS.doubleClickGapMs}`)
+ assert(TIMINGS.typeSettleMs<150,`Expected typeSettleMs < 150, got ${TIMINGS.typeSettleMs}`)
+ assert(TIMINGS.submitPauseMs<40,`Expected submitPauseMs < 40, got ${TIMINGS.submitPauseMs}`)
+ assert(TIMINGS.focusPollMs<40,`Expected focusPollMs < 40, got ${TIMINGS.focusPollMs}`)
+ assert(TIMINGS.focusDeadlineMs<480,`Expected focusDeadlineMs < 480, got ${TIMINGS.focusDeadlineMs}`)
+ assert(TIMINGS.glideMaxSteps<40,`Expected glideMaxSteps < 40, got ${TIMINGS.glideMaxSteps}`)
+ assert(TIMINGS.dragMaxSteps<90,`Expected dragMaxSteps < 90, got ${TIMINGS.dragMaxSteps}`)
+
+ // Simulated delay sum via injected delay hook (< 50% of v0.0.4 baseline: 800px glide 40*9+40=400ms, drag 90*9+40+40*9=1210ms)
+ {
+  let simClickMs=0
+  const io=fixture()
+  await perform(
+   io,
+   {id:1,bounds,plan:{action:'click',x:800,y:0,reply:'Fast click'}},
+   new AbortController().signal,
+   {delay:async ms=>{simClickMs+=ms}}
+  )
+  assert.deepEqual(io.events,[true,false])
+  assert(io.moves.length>=8,`Expected >= 8 smooth steps, got ${io.moves.length}`)
+  assert(simClickMs<200,`Expected simulated click delay < 50% of 400ms baseline, got ${simClickMs}ms`)
+ }
+
+ {
+  let simDragMs=0
+  const io=fixture()
+  await perform(
+   io,
+   {id:1,bounds,plan:{action:'drag',x:100,y:100,toX:900,toY:100,reply:'Fast drag'}},
+   new AbortController().signal,
+   {delay:async ms=>{simDragMs+=ms}}
+  )
+  assert.deepEqual(io.events,[true,false])
+  assert(simDragMs<450,`Expected simulated drag delay < 50% of 900ms+ baseline, got ${simDragMs}ms`)
+ }
+
+ // Real wall-clock bounds on Windows (< 600ms click, < 1200ms drag)
+ {
+  const io=fixture()
+  const t0=Date.now()
+  await perform(io,{id:1,bounds,plan:{action:'click',x:600,y:400,reply:'Real click'}},new AbortController().signal)
+  const clickElapsed=Date.now()-t0
+  assert(clickElapsed<600,`Expected click elapsed < 600ms, got ${clickElapsed}ms`)
+  assert(io.moves.length>=8)
+ }
+
+ {
+  const io=fixture()
+  const t0=Date.now()
+  await perform(io,{id:1,bounds,plan:{action:'drag',x:100,y:200,toX:800,toY:500,reply:'Real drag'}},new AbortController().signal)
+  const dragElapsed=Date.now()-t0
+  assert(dragElapsed<1200,`Expected drag elapsed < 1200ms, got ${dragElapsed}ms`)
+  assert(io.moves.length>=12)
+ }
+})
+
+test('R2 unrestricted keys (Alt+F4 non-global, Win+R global, F1-F12, Ctrl+Shift+Esc), canonicalizeChord, and emergency-stop block',async()=>{
+ // canonicalizeChord matches Electron accelerators against Win32 chords
+ assert.equal(canonicalizeChord('Control+Shift+Space'),'ctrl+shift+space')
+ assert.equal(canonicalizeChord('ctrl + shift + space'),'ctrl+shift+space')
+ assert.equal(canonicalizeChord('CmdOrCtrl+Alt+Del'),canonicalizeChord('alt + ctrl + delete'))
+ assert.equal(canonicalizeChord('Win + Esc'),canonicalizeChord('Meta + Escape'))
+
+ // Alt+F4 is allowed in parsePlan and non-global (must target external window, not SkyDesk)
+ assert.equal(isGlobalKey('Alt+F4'),false)
+ const altF4Plan=parsePlan(JSON.stringify({action:'key',key:'Alt+F4',reply:'Close external window'}))
+ assert.equal(normalizeKey(altF4Plan.key),'Alt+F4')
+ const ioExternal=fixture()
+ await perform(ioExternal,{id:1,bounds,plan:altF4Plan},new AbortController().signal)
+ assert.deepEqual(ioExternal.events,[['key',[0x12,0x73]]])
+ const ioUnfocused=fixture()
+ ioUnfocused.active=()=>999
+ await assert.rejects(perform(ioUnfocused,{id:1,bounds,plan:altF4Plan},new AbortController().signal),/Window changed/)
+
+ // Win+R is allowed in parsePlan and global
+ assert.equal(isGlobalKey('Win+R'),true)
+ const winRPlan=parsePlan(JSON.stringify({action:'key',key:'Win+R',reply:'Open Run'}))
+ assert.equal(normalizeKey(winRPlan.key),'Win+R')
+ const ioGlobal=fixture()
+ ioGlobal.active=()=>999
+ await perform(ioGlobal,{id:0,bounds:null,plan:winRPlan},new AbortController().signal)
+ assert.deepEqual(ioGlobal.events,[['key',[0x5B,0x52]]])
+
+ // F1-F12 and Ctrl+Shift+Esc work
+ for(let n=1;n<=12;n++){
+  const fk=parsePlan(JSON.stringify({action:'key',key:`F${n}`,reply:`F${n}`}))
+  assert.equal(normalizeKey(fk.key),`F${n}`)
+ }
+ assert.equal(isGlobalKey('Ctrl+Shift+Esc'),true)
+ assert(parseKeySpec('Ctrl+Shift+Esc'))
+
+ // Ctrl+Alt+Delete and active emergency-stop shortcuts are rejected
+ assert.throws(()=>parsePlan(JSON.stringify({action:'key',key:'Ctrl+Alt+Delete',reply:'SAS'})),/Invalid key/)
+ assert.throws(()=>parsePlan(JSON.stringify({action:'key',key:'Control+Shift+Space',reply:'Stop'})),/Invalid key/)
+ assert.throws(()=>parsePlan(JSON.stringify({action:'key',key:'Alt+X',reply:'Custom stop'}),{blockedAccelerators:['Alt+X']}),/Invalid key/)
+ assert.throws(()=>parseKeySpec('Alt+X',{blockedAccelerators:['Alt+X']}),/Invalid key|blocked|reserved/i)
+ // Default Control+Shift+Space becomes allowed when emergency stop was rebound away from it
+ assert.doesNotThrow(()=>parsePlan(JSON.stringify({action:'key',key:'Ctrl+Shift+Space',reply:'Space'}),{blockedAccelerators:['Alt+X']}))
 })

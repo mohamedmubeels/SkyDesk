@@ -127,7 +127,7 @@ function session(bar,pointer){
  }
  async function captureLiveFrame(source,signal){
   const frame=await capture(source,signal,{width:1024,height:640})
-  const jpeg=frame.image.toJPEG(65)
+  const jpeg=frame.image.toJPEG(60)
   return {
    bounds:frame.bounds,
    type:frame.type,
@@ -177,7 +177,7 @@ function session(bar,pointer){
   if(typeof pointer.moveTop==='function')pointer.moveTop()
   if(pointerHwnd)io.raise?.(pointerHwnd)
   const send=()=>{if(!pointer.isDestroyed())pointer.webContents.send('move',point)}
-  if(wasHidden)showTimer=setTimeout(send,24)
+  if(wasHidden)showTimer=setTimeout(send,12)
   else send()
   timeout=setTimeout(keepPending?hidePointer:clear,ms)
  }
@@ -224,16 +224,23 @@ function session(bar,pointer){
    throw Error('SkyDesk bar is covering that spot. Drag the bar aside and try again.')
   }
  }
- async function resolveTarget(source,plan,signal){
+ async function resolveTarget(source,plan,signal,opts={}){
   trackExternalHwnd()
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
   if(plan.action==='key'||plan.action==='type_text'){
-   const global=plan.action==='key'&&isGlobalKey(plan.key)
+   const blockedAccelerators=opts?.blockedAccelerators
+   let normalizedPlan=plan
+   if(plan.action==='key'){
+    const normalizedKey=normalizeKey(plan.key,{blockedAccelerators})
+    if(!normalizedKey)throw Error('Invalid key')
+    normalizedPlan={...plan,key:normalizedKey}
+   }
+   const global=plan.action==='key'&&isGlobalKey(normalizedPlan.key)
    let hwnd=io.active()
    if(global){
     const bounds=hwnd?(()=>{try{return io.bounds(hwnd)}catch{return null}})():null
-    return {entry,frame:null,targetId:hwnd||0,targetBounds:bounds,normalizedPlan:{...plan,key:normalizeKey(plan.key)},isGlobal:true,shellTarget:false}
+    return {entry,frame:null,targetId:hwnd||0,targetBounds:bounds,normalizedPlan,isGlobal:true,shellTarget:false}
    }
    let targetBounds=hwnd?(()=>{try{return io.bounds(hwnd)}catch{return null}})():null
    if(hwnd&&targetBounds&&targetBounds.pid!==process.pid){
@@ -250,7 +257,6 @@ function session(bar,pointer){
    if(!hwnd)throw Error('Click a target window first.')
    if(!targetBounds)targetBounds=io.bounds(hwnd)
    if(targetBounds.pid===process.pid)throw Error('Click the target window first — SkyDesk is currently focused.')
-   const normalizedPlan=plan.action==='key'?{...plan,key:normalizeKey(plan.key)}:plan
    const shellTarget=Boolean(io.isShell?.(hwnd))
    return {entry,frame:null,targetId:hwnd,targetBounds,normalizedPlan,isGlobal:false,shellTarget}
   }
@@ -302,33 +308,33 @@ function session(bar,pointer){
   if(plan.action==='key')return `Pressed ${normalizeKey(plan.key)||plan.key}.`
   return 'Clicked.'
  }
- async function stageReview(source,plan,signal){
-  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal)
+ async function stageReview(source,plan,signal,opts={}){
+  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal,opts)
   const hasPoint=frame&&Number.isInteger(plan.x)&&Number.isInteger(plan.y)
   const point=hasPoint?local(frame.bounds,plan):null
-  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,targetPoint,endPoint,shellTarget:Boolean(shellTarget),expires:Date.now()+20000}
+  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,targetPoint,endPoint,shellTarget:Boolean(shellTarget),blockedAccelerators:opts?.blockedAccelerators,expires:Date.now()+20000}
   if(point)indicate(point,20000)
   return {review:true,action:plan.action,reply:plan.reply,text:plan.text||plan.key,window:entry.name,shellTarget:Boolean(shellTarget)}
  }
- async function executeNow(source,plan,signal){
+ async function executeNow(source,plan,signal,opts={}){
   clearTimeout(timeout)
-  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal)
+  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal,opts)
   const hooks=makeHooks(normalizedPlan,targetBounds,endPoint)
   try{
-   await perform(io,{id:targetId,bounds:targetBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget},signal,hooks)
+   await perform(io,{id:targetId,bounds:targetBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget,blockedAccelerators:opts?.blockedAccelerators},signal,hooks)
   }catch(err){
    clear()
    throw err
   }
   return describeAction(normalizedPlan)
  }
- async function analyze({source,text,audio,key,signal,history,autoAct}){
+ async function analyze({source,text,audio,key,signal,history,autoAct,blockedAccelerators}){
   clear()
   trackExternalHwnd()
   const entry=await ensureChoice(source)
   if(!entry)throw Error('Select window')
   const frame=await capture(source,signal)
-  const plan=await ask({key,text,audio,history,signal,image:frame.image.toJPEG(85).toString('base64')})
+  const plan=await ask({key,text,audio,history,signal,image:frame.image.toJPEG(85).toString('base64'),blockedAccelerators})
   signal.throwIfAborted()
   if(plan.action==='answer')return plan.reply
   if(plan.action==='point'){
@@ -337,10 +343,10 @@ function session(bar,pointer){
    indicate(point,4000)
    return plan.reply
   }
-  if(autoAct===true)return executeNow(source,plan,signal)
-  return stageReview(source,plan,signal)
+  if(autoAct===true)return executeNow(source,plan,signal,{blockedAccelerators})
+  return stageReview(source,plan,signal,{blockedAccelerators})
  }
- async function approve(signal){
+ async function approve(signal,opts={}){
   const item=pending
   pending=null
   clearTimeout(timeout)
@@ -363,7 +369,8 @@ function session(bar,pointer){
     }
    }
    const hooks=makeHooks(item.plan,item.bounds,item.endPoint)
-   await perform(io,item,signal,hooks)
+   const blockedAccelerators=opts?.blockedAccelerators!==undefined?opts.blockedAccelerators:item.blockedAccelerators
+   await perform(io,{...item,blockedAccelerators},signal,hooks)
    return describeAction(item.plan)
   }catch(err){
    clear()
