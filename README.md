@@ -41,12 +41,12 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.5-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `Pending CI build` |
+| **File Size** | `122,152,357` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `Pending CI build` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SHA256SUMS.txt)) |
+| **Installer SHA-256** | `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SHA256SUMS.txt)) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches the release `SHA256SUMS.txt` (`Pending CI build`).
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c`.
 
 **Verify the download in PowerShell:**
 
@@ -362,7 +362,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.5-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches the release `SHA256SUMS.txt` (`Pending CI build`), then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.5-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
