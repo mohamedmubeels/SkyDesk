@@ -1,6 +1,7 @@
 const {desktopCapturer,screen}=require('electron')
 const {ask,target}=require('./agent.cjs')
 const {native,perform,same,isGlobalKey,normalizeKey}=require('./control.cjs')
+const {safeResizeBitmap,evaluateActionVerification,runWithVerificationLoop}=require('./verify-action.cjs')
 const SELF_TITLES=new Set(['SkyDesk','SkyDesk Pointer','SkyDesk Preview'])
 
 function formatScreenName(rawName){
@@ -41,7 +42,7 @@ function session(bar,pointer){
  const io=native()
  const hwndBuf=pointer?.getNativeWindowHandle?.()
  const pointerHwnd=hwndBuf?(hwndBuf.length>=8?Number(hwndBuf.readBigUInt64LE(0)):hwndBuf.readUInt32LE(0)):0
- let pending,timeout,showTimer=0,choices=new Map(),lastExternalHwnd=0
+ let pending,timeout,showTimer=0,choices=new Map(),lastExternalHwnd=0,dodgeDepth=0,barHiddenByDodge=false
  function trackExternalHwnd(){
   try{
    const hwnd=io.active?.()
@@ -181,7 +182,7 @@ function session(bar,pointer){
   else send()
   timeout=setTimeout(keepPending?hidePointer:clear,ms)
  }
- function sendPointerImmediate(payload){
+ function sendPointerImmediate(payload,forceRaise=false){
   clearTimeout(showTimer)
   if(pointer.isDestroyed())return
   if(!pointer.isVisible()){
@@ -189,14 +190,15 @@ function session(bar,pointer){
    pointer.showInactive()
    if(typeof pointer.moveTop==='function')pointer.moveTop()
    if(pointerHwnd)io.raise?.(pointerHwnd)
-  }else{
+  }else if(forceRaise){
    raisePointer()
   }
   pointer.webContents.send('move',payload)
  }
- function makeHooks(plan,targetBounds,endPoint){
+ function makeHooks(plan,targetBounds,endPoint,holdMs=0){
   const dragToPhys=plan.action==='drag'?(endPoint||target(targetBounds,plan.toX,plan.toY)):null
   return {
+   holdMs,
    onStep(pt){
     clearTimeout(timeout)
     const mapped=toLocalDip(pt)
@@ -205,23 +207,41 @@ function session(bar,pointer){
      const endMapped=toLocalDip(dragToPhys,mapped.display)
      payload.to={x:endMapped.x,y:endMapped.y}
     }
-    sendPointerImmediate(payload)
+    sendPointerImmediate(payload,false)
    },
    onClick(pt,action){
     clearTimeout(timeout)
     const mapped=toLocalDip(pt)
-    sendPointerImmediate({x:mapped.x,y:mapped.y,immediate:true,pulse:true,double:action==='double_click',hideArrow:true})
-    raisePointer()
+    sendPointerImmediate({x:mapped.x,y:mapped.y,immediate:true,pulse:true,double:action==='double_click',hideArrow:true},true)
     timeout=setTimeout(clear,1600)
    }
   }
  }
- function assertNotUnderBar(physicalPoint){
-  if(!bar||bar.isDestroyed()||!bar.isVisible())return
+ function isPointUnderBar(physicalPoint){
+  if(!bar||bar.isDestroyed()||(!bar.isVisible()&&!barHiddenByDodge))return false
   const barDip=bar.getBounds()
   const barPhys=screen.dipToScreenRect?screen.dipToScreenRect(bar,barDip):barDip
-  if(pointInRect(physicalPoint,barPhys)){
-   throw Error('SkyDesk bar is covering that spot. Drag the bar aside and try again.')
+  return pointInRect(physicalPoint,barPhys)
+ }
+ async function withBarDodged(points,signal,fn){
+  const list=(Array.isArray(points)?points:[points]).filter(Boolean)
+  const hitBar=bar&&!bar.isDestroyed()&&(bar.isVisible()||barHiddenByDodge)&&list.some(isPointUnderBar)
+  if(!hitBar)return fn()
+  if(dodgeDepth===0&&bar.isVisible()){
+   barHiddenByDodge=true
+   bar.hide()
+  }
+  dodgeDepth++
+  try{
+   if(dodgeDepth===1)await new Promise(r=>setTimeout(r,35))
+   signal?.throwIfAborted()
+   return await fn()
+  }finally{
+   dodgeDepth=Math.max(0,dodgeDepth-1)
+   if(dodgeDepth===0&&barHiddenByDodge){
+    barHiddenByDodge=false
+    if(bar&&!bar.isDestroyed()&&!bar.isVisible())bar.showInactive()
+   }
   }
  }
  async function resolveTarget(source,plan,signal,opts={}){
@@ -263,21 +283,25 @@ function session(bar,pointer){
   const frame=await capture(source,signal)
   signal?.throwIfAborted()
   const pt=target(frame.bounds,plan.x,plan.y)
-  assertNotUnderBar(pt)
+  const plannedEnd=plan.action==='drag'?target(frame.bounds,plan.toX,plan.toY):null
+  const dodgePoints=[pt,plannedEnd].filter(Boolean)
   let targetId=frame.id
   let targetBounds=frame.bounds
   let targetPoint,endPoint,shellTarget=false
   if(frame.type==='screen'){
-   const hwnd=io.hit(pt)
+   const hwnd=await withBarDodged(dodgePoints,signal,async()=>io.hit(pt))
    if(!hwnd)throw Error('No window at target')
    targetId=hwnd
    targetBounds=io.bounds(hwnd)
    shellTarget=Boolean(io.isShell?.(targetId))
    targetPoint=pt
-   if(plan.action==='drag')endPoint=target(frame.bounds,plan.toX,plan.toY)
+   if(plan.action==='drag')endPoint=plannedEnd
+  }else{
+   targetPoint=pt
+   if(plan.action==='drag')endPoint=plannedEnd
   }
   if(!same(targetBounds,io.bounds(targetId)))throw Error('Select window')
-  return {entry,frame,targetId,targetBounds,normalizedPlan:plan,isGlobal:false,targetPoint,endPoint,shellTarget}
+  return {entry,frame,targetId,targetBounds,normalizedPlan:plan,isGlobal:false,targetPoint,endPoint,dodgePoints,shellTarget}
  }
  async function pointVisual(source,x,y,signal){
   trackExternalHwnd()
@@ -316,17 +340,73 @@ function session(bar,pointer){
   if(point)indicate(point,20000)
   return {review:true,action:plan.action,reply:plan.reply,text:plan.text||plan.key,window:entry.name,shellTarget:Boolean(shellTarget)}
  }
+ async function snapshotVerificationState(source,targetId,signal){
+  let activeHwnd=0,activeTitle='',targetBounds=null,frame=null,windowTitles=[]
+  try{activeHwnd=io.active?.()||0}catch{}
+  try{activeTitle=activeHwnd?(io.title?.(activeHwnd)||''):''}catch{}
+  if(targetId){
+   try{targetBounds=io.bounds(targetId)}catch{}
+  }
+  try{
+   const sources=await desktopCapturer.getSources({types:['window'],thumbnailSize:{width:0,height:0}})
+   windowTitles=sources.filter(validWindow).map(s=>s.name)
+  }catch{}
+  if(source){
+   try{
+    const cap=await capture(source,signal,{width:640,height:400})
+    frame=safeResizeBitmap(cap.image,96,60)
+   }catch{}
+  }
+  return {activeHwnd,activeTitle,targetBounds,frame,windowTitles}
+ }
+ async function verifyState(source,expectedTitle,signal){
+  const snap=await snapshotVerificationState(source,0,signal)
+  const wanted=String(expectedTitle||'').trim()
+  if(!wanted){
+   return {verified:true,reason:`Current active window: "${snap.activeTitle||'Desktop'}".`,activeTitle:snap.activeTitle,windowTitles:snap.windowTitles.slice(0,15)}
+  }
+  const verdict=evaluateActionVerification({action:'verify',before:{activeHwnd:snap.activeHwnd,activeTitle:'',windowTitles:[]},after:snap,expectedTitle:wanted})
+  return {...verdict,windowTitles:snap.windowTitles.slice(0,15)}
+ }
  async function executeNow(source,plan,signal,opts={}){
   clearTimeout(timeout)
-  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal,opts)
-  const hooks=makeHooks(normalizedPlan,targetBounds,endPoint)
+  const resolved=await resolveTarget(source,plan,signal,opts)
+  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,dodgePoints,shellTarget}=resolved
+  const isRetryableClick=['click','double_click','right_click','scroll'].includes(normalizedPlan.action)
+  const isRetryableKey=normalizedPlan.action==='key'
+  const maxAttempts=opts?.verify===false?1:(isRetryableClick?3:isRetryableKey?2:1)
+  const normPoint=Number.isInteger(normalizedPlan.x)&&Number.isInteger(normalizedPlan.y)?{x:normalizedPlan.x,y:normalizedPlan.y}:null
   try{
-   await perform(io,{id:targetId,bounds:targetBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget,blockedAccelerators:opts?.blockedAccelerators},signal,hooks)
+   const outcome=await withBarDodged(dodgePoints,signal,()=>runWithVerificationLoop({
+    signal,
+    maxAttempts,
+    settleMs:normalizedPlan.action==='scroll'?180:220,
+    retryBackoffMs:120,
+    onStatus:opts?.onVerify,
+    captureState:()=>snapshotVerificationState(source,targetId,signal),
+    execute:async attempt=>{
+     let curBounds=targetBounds
+     try{curBounds=io.bounds(targetId)}catch{}
+     const holdMs=attempt===1?0:attempt===2?45:65
+     const hooks=makeHooks(normalizedPlan,curBounds,endPoint,holdMs)
+     await perform(io,{id:targetId,bounds:curBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget,blockedAccelerators:opts?.blockedAccelerators},signal,hooks)
+    },
+    evaluate:(before,after)=>evaluateActionVerification({action:normalizedPlan.action,before,after,normPoint}),
+    shouldRetry:(verdict,attempt)=>{
+     if(verdict.verified||attempt>=maxAttempts)return false
+     if(normalizedPlan.action==='scroll')return true
+     return isRetryableClick||isRetryableKey
+    }
+   }))
+   const base=describeAction(normalizedPlan)
+   const note=outcome.verified
+    ?` (Verified${outcome.attempts>1?` on try ${outcome.attempts}/${outcome.maxAttempts}`:''}: ${outcome.reason})`
+    :` (Not verified after ${outcome.attempts} ${outcome.attempts===1?'attempt':'attempts'}: ${outcome.reason})`
+   return opts?.structured?{text:base+note,...outcome}:base+note
   }catch(err){
    clear()
    throw err
   }
-  return describeAction(normalizedPlan)
  }
  async function analyze({source,text,audio,key,signal,history,autoAct,blockedAccelerators}){
   clear()
@@ -370,7 +450,7 @@ function session(bar,pointer){
    }
    const hooks=makeHooks(item.plan,item.bounds,item.endPoint)
    const blockedAccelerators=opts?.blockedAccelerators!==undefined?opts.blockedAccelerators:item.blockedAccelerators
-   await perform(io,{...item,blockedAccelerators},signal,hooks)
+   await withBarDodged([item.targetPoint,item.endPoint],signal,()=>perform(io,{...item,blockedAccelerators},signal,hooks))
    return describeAction(item.plan)
   }catch(err){
    clear()
@@ -378,7 +458,7 @@ function session(bar,pointer){
    throw err
   }
  }
- return {clear,list,analyze,approve,captureLiveFrame,pointVisual,stageReview,executeNow,hasPending:()=>Boolean(pending)}
+ return {clear,list,analyze,approve,captureLiveFrame,pointVisual,stageReview,executeNow,verifyState,snapshotVerificationState,hasPending:()=>Boolean(pending)}
 }
 function unchanged(a,b,plan){
  const size=a.getSize(),other=b.getSize()

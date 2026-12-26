@@ -6,17 +6,26 @@ const TIMINGS=Object.freeze({
  glideMaxSteps:20,
  glideStepPx:40,
  stepDelayMs:4,
- preClickMs:12,
- rightClickHoldMs:10,
- doubleClickGapMs:25,
+ preClickMs:30,
+ leftClickHoldMs:22,
+ rightClickHoldMs:24,
+ doubleClickGapMs:45,
+ wheelNotchGapMs:10,
  dragMaxSteps:32,
  dragStepPx:22,
- typeSettleMs:45,
- submitPauseMs:15,
+ typeSettleMs:50,
+ submitPauseMs:20,
  focusPollMs:15,
  focusRetryMs:120,
  focusDeadlineMs:360
 })
+
+function normalizeWheelDelta(raw){
+ const n=Math.round(Number(raw))
+ if(!Number.isFinite(n)||n===0)return -360
+ if(Math.abs(n)<40)return Math.max(-1200,Math.min(1200,Math.sign(n)*Math.min(10,Math.abs(n))*120))
+ return Math.max(-1200,Math.min(1200,n))
+}
 
 const VK={
  Shift:{vk:0x10,extended:false},
@@ -100,6 +109,7 @@ function native(){
  const bringToTop=fn('int BringWindowToTop(uintptr_t)')
  const setWindowPos=fn('int SetWindowPos(uintptr_t,intptr_t,int,int,int,int,uint32_t)')
  const getClassName=fn('int GetClassNameW(uintptr_t,void *,int)')
+ const getWindowText=fn('int GetWindowTextW(uintptr_t,void *,int)')
  const isVisible=fn('int IsWindowVisible(uintptr_t)')
  const attachThread=fn('int AttachThreadInput(uint32_t,uint32_t,int)')
  const currThreadId=kernel.func('uint32_t GetCurrentThreadId()')
@@ -115,6 +125,12 @@ function native(){
   if(!hwnd)return ''
   const b=Buffer.alloc(512)
   const len=getClassName(hwnd,b,256)
+  return len>0?b.toString('utf16le',0,len*2):''
+ }
+ function title(hwnd){
+  if(!hwnd)return ''
+  const b=Buffer.alloc(1024)
+  const len=getWindowText(hwnd,b,512)
   return len>0?b.toString('utf16le',0,len*2):''
  }
  function focus(id){
@@ -168,6 +184,7 @@ function native(){
   focus,active,
   raise:hwnd=>hwnd?Boolean(setWindowPos(hwnd,-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040)):false,
   className,
+  title,
   isShell:hwnd=>SHELL_CLASSES.has(className(hwnd)),
   clear:()=>![1,2,4,16,17,18,91,92].some(key=>down(key)<0),
   hit:p=>root(hit(BigInt.asIntN(64,(BigInt(p.y)<<32n)|BigInt(p.x>>>0))),2),
@@ -186,7 +203,16 @@ function native(){
   pos(){const b=Buffer.alloc(8);if(!pos(b))throw Error('Pointer unavailable');return {x:b.readInt32LE(),y:b.readInt32LE(4)}},
   button(pressed){mouseFlag(pressed?2:4)},
   rightButton(pressed){mouseFlag(pressed?8:16)},
-  wheel(deltaY){mouseFlag(0x0800,Math.max(-1200,Math.min(1200,Math.round(deltaY))))},
+  wheel(deltaY){
+   const total=normalizeWheelDelta(deltaY)
+   const sign=Math.sign(total)
+   let rem=Math.abs(total)
+   while(rem>0){
+    const notch=Math.min(120,rem)
+    mouseFlag(0x0800,sign*notch)
+    rem-=notch
+   }
+  },
   key(vks){
    const pressed=[]
    try{
@@ -348,19 +374,32 @@ async function perform(io,item,signal,hooks){
  if(plan.action==='right_click'){
   hooks?.onClick?.(start,plan.action)
   io.rightButton(true)
-  try{await wait(TIMINGS.rightClickHoldMs)}finally{io.rightButton(false)}
+  try{await wait(Math.max(TIMINGS.rightClickHoldMs,Number(hooks?.holdMs)||0))}finally{io.rightButton(false)}
  }else if(plan.action==='scroll'){
   hooks?.onClick?.(start,plan.action)
-  io.wheel(plan.deltaY)
+  const total=normalizeWheelDelta(plan.deltaY)
+  const notches=Math.max(1,Math.min(10,Math.ceil(Math.abs(total)/120)))
+  const sign=Math.sign(total)
+  const stepDelta=Math.round(total/notches)
+  if(notches>1&&stepDelta!==0){
+   for(let i=0;i<notches;i++){
+    signal.throwIfAborted()
+    io.wheel(sign*Math.min(120,Math.max(1,Math.abs(stepDelta))))
+    if(i+1<notches)await wait(TIMINGS.wheelNotchGapMs)
+   }
+  }else{
+   io.wheel(total)
+  }
  }else if(plan.action==='double_click'){
+  const hold=Math.max(TIMINGS.leftClickHoldMs,Number(hooks?.holdMs)||0)
   hooks?.onClick?.(start,plan.action)
   io.button(true)
-  try{}finally{io.button(false)}
+  try{await wait(hold)}finally{io.button(false)}
   await wait(TIMINGS.doubleClickGapMs)
   check()
   guard(start)
   io.button(true)
-  try{}finally{io.button(false)}
+  try{await wait(hold)}finally{io.button(false)}
  }else{
   if(plan.action!=='drag')hooks?.onClick?.(start,plan.action)
   io.button(true)
@@ -382,6 +421,8 @@ async function perform(io,item,signal,hooks){
      hooks?.onStep?.(pt)
     }
     hooks?.onClick?.(end,plan.action)
+   }else{
+    await wait(Math.max(TIMINGS.leftClickHoldMs,Number(hooks?.holdMs)||0))
    }
   }finally{io.button(false)}
   if(plan.action==='type'){
@@ -402,6 +443,7 @@ module.exports={
  native,
  perform,
  same,
+ normalizeWheelDelta,
  KEY_SPECS,
  TIMINGS,
  canonicalizeChord,

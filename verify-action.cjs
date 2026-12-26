@@ -1,0 +1,236 @@
+const { setTimeout: delay } = require('node:timers/promises')
+
+const MAX_VERIFY_ATTEMPTS = 3
+
+function safeResizeBitmap(img, width = 96, height = 60) {
+  if (!img || typeof img.isEmpty === 'function' && img.isEmpty()) return null
+  if (typeof img.resize === 'function') {
+    const small = img.resize({ width, height, quality: 'fast' })
+    const sz = small.getSize()
+    const bmp = small.toBitmap()
+    if (!sz.width || !sz.height || !bmp?.length) return null
+    return { width: sz.width, height: sz.height, bitmap: bmp }
+  }
+  const sz = typeof img.getSize === 'function' ? img.getSize() : null
+  const bmp = typeof img.toBitmap === 'function' ? img.toBitmap() : null
+  if (!sz?.width || !sz?.height || !bmp?.length) return null
+  return { width: sz.width, height: sz.height, bitmap: bmp }
+}
+
+function computeFrameDiff(beforeSnap, afterSnap, normPoint = null, radiusNorm = 140) {
+  if (!beforeSnap || !afterSnap) {
+    return { valid: false, overallPct: 0, regionPct: 0 }
+  }
+  if (
+    beforeSnap.width !== afterSnap.width ||
+    beforeSnap.height !== afterSnap.height ||
+    beforeSnap.bitmap.length !== afterSnap.bitmap.length
+  ) {
+    return { valid: true, overallPct: 100, regionPct: 100 }
+  }
+  const { width, height } = beforeSnap
+  const a = beforeSnap.bitmap
+  const b = afterSnap.bitmap
+  const totalPixels = Math.max(1, width * height)
+  const hasRegion = Boolean(
+    normPoint &&
+    Number.isFinite(normPoint.x) &&
+    Number.isFinite(normPoint.y)
+  )
+  const cx = hasRegion ? (normPoint.x / 999) * (width - 1) : 0
+  const cy = hasRegion ? (normPoint.y / 999) * (height - 1) : 0
+  const rx = hasRegion ? Math.max(6, (radiusNorm / 999) * width) : 0
+  const ry = hasRegion ? Math.max(6, (radiusNorm / 999) * height) : 0
+
+  let overallChanged = 0
+  let regionTotal = 0
+  let regionChanged = 0
+
+  for (let i = 0, p = 0; i + 2 < a.length; i += 4, p++) {
+    const delta = Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
+    const changed = delta >= 28
+    if (changed) overallChanged++
+    if (hasRegion) {
+      const px = p % width
+      const py = Math.floor(p / width)
+      if (Math.abs(px - cx) <= rx && Math.abs(py - cy) <= ry) {
+        regionTotal++
+        if (changed) regionChanged++
+      }
+    }
+  }
+
+  const overallPct = Number(((overallChanged / totalPixels) * 100).toFixed(2))
+  const regionPct = hasRegion && regionTotal > 0
+    ? Number(((regionChanged / regionTotal) * 100).toFixed(2))
+    : overallPct
+  return { valid: true, overallPct, regionPct }
+}
+
+function sameBounds(a, b) {
+  if (!a || !b) return Boolean(a) === Boolean(b)
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+function titleMatchesQuery(title, expected) {
+  if (!title || !expected) return false
+  const haystack = String(title).toLowerCase()
+  const raw = String(expected).trim().toLowerCase()
+  if (!raw) return false
+  if (haystack.includes(raw)) return true
+  const tokens = raw
+    .split(/[^a-z0-9]+/i)
+    .map(t => t.trim())
+    .filter(t => t.length >= 3 && !['the', 'and', 'open', 'app', 'exe', 'com', 'www', 'https', 'http'].includes(t))
+  return tokens.length > 0 && tokens.some(tok => haystack.includes(tok))
+}
+
+function evaluateActionVerification({ action, before, after, normPoint = null, expectedTitle = '' }) {
+  const diff = computeFrameDiff(before?.frame, after?.frame, normPoint)
+  const activeChanged = Boolean(before?.activeHwnd !== after?.activeHwnd)
+  const titleChanged = String(before?.activeTitle || '') !== String(after?.activeTitle || '')
+  const boundsChanged = !sameBounds(before?.targetBounds, after?.targetBounds)
+  const beforeSet = new Set((before?.windowTitles || []).map(t => String(t).toLowerCase()))
+  const newWindows = (after?.windowTitles || []).filter(t => !beforeSet.has(String(t).toLowerCase()))
+
+  if (expectedTitle) {
+    const matchedActive = titleMatchesQuery(after?.activeTitle, expectedTitle)
+    const matchedList = (after?.windowTitles || []).some(t => titleMatchesQuery(t, expectedTitle))
+    if (matchedActive || matchedList) {
+      return {
+        verified: true,
+        reason: matchedActive
+          ? `Active window matches "${expectedTitle}" (${after.activeTitle}).`
+          : `Window matching "${expectedTitle}" is open.`,
+        activeTitle: after?.activeTitle || '',
+        newWindows,
+        overallPct: diff.overallPct,
+        regionPct: diff.regionPct
+      }
+    }
+    return {
+      verified: false,
+      reason: `No window matching "${expectedTitle}" detected yet.`,
+      activeTitle: after?.activeTitle || '',
+      newWindows,
+      overallPct: diff.overallPct,
+      regionPct: diff.regionPct
+    }
+  }
+
+  if (action === 'scroll') {
+    if (diff.valid && (diff.regionPct >= 0.45 || diff.overallPct >= 0.6)) {
+      return {
+        verified: true,
+        reason: `Screen scrolled (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
+        activeTitle: after?.activeTitle || '',
+        newWindows,
+        overallPct: diff.overallPct,
+        regionPct: diff.regionPct
+      }
+    }
+    return {
+      verified: false,
+      reason: diff.valid
+        ? `No visible scroll change detected (region ${diff.regionPct}%, screen ${diff.overallPct}%).`
+        : 'Unable to compare before/after frames for scroll.',
+      activeTitle: after?.activeTitle || '',
+      newWindows,
+      overallPct: diff.overallPct,
+      regionPct: diff.regionPct
+    }
+  }
+
+  if (activeChanged || titleChanged || boundsChanged || newWindows.length > 0) {
+    const why = newWindows.length > 0
+      ? `Opened "${newWindows[0]}".`
+      : boundsChanged
+        ? 'Target window moved, resized, or minimized.'
+        : titleChanged
+          ? `Window changed to "${after?.activeTitle || 'new view'}".`
+          : 'Foreground window changed.'
+    return {
+      verified: true,
+      reason: why,
+      activeTitle: after?.activeTitle || '',
+      newWindows,
+      overallPct: diff.overallPct,
+      regionPct: diff.regionPct
+    }
+  }
+
+  if (diff.valid && (diff.regionPct >= 0.35 || diff.overallPct >= 0.6)) {
+    return {
+      verified: true,
+      reason: `Screen updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
+      activeTitle: after?.activeTitle || '',
+      newWindows,
+      overallPct: diff.overallPct,
+      regionPct: diff.regionPct
+    }
+  }
+
+  return {
+    verified: false,
+    reason: diff.valid
+      ? `No visible change detected (region ${diff.regionPct}%, screen ${diff.overallPct}%).`
+      : 'No state change detected.',
+    activeTitle: after?.activeTitle || '',
+    newWindows,
+    overallPct: diff.overallPct,
+    regionPct: diff.regionPct
+  }
+}
+
+async function runWithVerificationLoop({
+  execute,
+  captureState,
+  evaluate,
+  onStatus = null,
+  signal,
+  maxAttempts = MAX_VERIFY_ATTEMPTS,
+  settleMs = 180,
+  retryBackoffMs = 110,
+  delayFn = delay,
+  shouldRetry = null
+}) {
+  const limit = Math.max(1, Math.min(5, Math.floor(maxAttempts) || 1))
+  const before = captureState ? await captureState() : null
+  let lastVerdict = { verified: false, reason: 'Verification did not run.' }
+
+  for (let attempt = 1; attempt <= limit; attempt++) {
+    signal?.throwIfAborted()
+    if (attempt > 1) {
+      onStatus?.({ state: 'retrying', attempt, maxAttempts: limit, reason: lastVerdict.reason })
+    }
+    await execute(attempt)
+    if (settleMs > 0) {
+      await delayFn(settleMs, null, { signal })
+    }
+    signal?.throwIfAborted()
+    const after = captureState ? await captureState() : null
+    lastVerdict = evaluate(before, after, attempt)
+    if (lastVerdict.verified) {
+      onStatus?.({ state: 'verified', attempt, maxAttempts: limit, reason: lastVerdict.reason })
+      return { ...lastVerdict, attempts: attempt, maxAttempts: limit }
+    }
+    if (shouldRetry && !shouldRetry(lastVerdict, attempt)) {
+      break
+    }
+    if (attempt < limit && retryBackoffMs > 0) {
+      await delayFn(retryBackoffMs, null, { signal })
+    }
+  }
+
+  onStatus?.({ state: 'unverified', attempt: limit, maxAttempts: limit, reason: lastVerdict.reason })
+  return { ...lastVerdict, attempts: limit, maxAttempts: limit }
+}
+
+module.exports = {
+  MAX_VERIFY_ATTEMPTS,
+  safeResizeBitmap,
+  computeFrameDiff,
+  titleMatchesQuery,
+  evaluateActionVerification,
+  runWithVerificationLoop
+}

@@ -252,6 +252,51 @@ function isGlobalKey(raw){
  return Boolean(parsed&&parsed.global)
 }
 
+function normCoord(value){
+ if(value===undefined||value===null||value==='')return NaN
+ if(typeof value==='boolean')return NaN
+ const n=Number(value)
+ if(!Number.isFinite(n))return NaN
+ return Math.max(0,Math.min(999,Math.round(n)))
+}
+
+function normScrollDelta(value){
+ if(value===undefined||value===null||value==='')return NaN
+ if(typeof value==='boolean')return NaN
+ const n=Number(value)
+ if(!Number.isFinite(n))return NaN
+ const r=Math.round(n)
+ if(r===0)return n>0?1:n<0?-1:0
+ return Math.max(-1200,Math.min(1200,r))
+}
+
+function normalizeLiveToolPlan(action,args){
+ const a=args&&typeof args==='object'?args:{}
+ const raw={
+  action,
+  reply:String(a.description||('Proposed '+action)).slice(0,500)
+ }
+ if(['click','double_click','right_click','scroll','type','drag'].includes(action)){
+  raw.x=normCoord(a.x??a.startX??a.fromX??a.x1)
+  raw.y=normCoord(a.y??a.startY??a.fromY??a.y1)
+ }
+ if(action==='drag'){
+  raw.toX=normCoord(a.toX??a.endX??a.x2)
+  raw.toY=normCoord(a.toY??a.endY??a.y2)
+ }
+ if(action==='scroll'){
+  raw.deltaY=normScrollDelta(a.deltaY??a.delta??a.amount)
+ }
+ if(action==='key'){
+  raw.key=String(a.key||'')
+ }
+ if(action==='type'||action==='type_text'){
+  raw.text=String(a.text||'')
+  raw.submit=a.submit===true
+ }
+ return raw
+}
+
 module.exports={
  place,
  clampBounds,
@@ -260,5 +305,8 @@ module.exports={
  canonicalizeChord,
  parseKeySpec,
  normalizeKey,
- isGlobalKey
+ isGlobalKey,
+ normCoord,
+ normScrollDelta,
+ normalizeLiveToolPlan
 }

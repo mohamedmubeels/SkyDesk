@@ -7,13 +7,13 @@
 **A fast, hands-free floating voice &amp; screen assistant for Windows 10/11 — wake with &ldquo;SkyDesk&rdquo;, share your full screen automatically, run mouse, keyboard, file, app &amp; URL actions at low latency, customize global shortcuts, and stop instantly.**
 
 <p>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SkyDesk-Preview-Setup-0.0.5-x64.exe">
-    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.5--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.6-dev/SkyDesk-Preview-Setup-0.0.6-x64.exe">
+    <img src="https://img.shields.io/badge/Download-Windows%20x64%20(v0.0.6--dev)-1d4ed8?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows x64 installer" />
   </a>
   <a href="https://mohamedmubeels.github.io/SkyDesk/">
     <img src="https://img.shields.io/badge/Live%20Website-Interactive%20Demo-12151f?style=for-the-badge&logo=githubpages&logoColor=white" alt="Live Website" />
   </a>
-  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev">
+  <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.6-dev">
     <img src="https://img.shields.io/badge/Release-Pre--release%20(Unsigned)-b45309?style=for-the-badge" alt="Pre-release Unsigned" />
   </a>
 </p>
@@ -22,7 +22,7 @@
   <img src="https://img.shields.io/badge/Electron-45.8.2-47848F?logo=electron&logoColor=white" alt="Electron 45.8.2" />
   <img src="https://img.shields.io/badge/Node.js-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D4?logo=windows&logoColor=white" alt="Windows 10/11 x64" />
-  <img src="https://img.shields.io/badge/Tests-39%2F39%20Passing-15803d" alt="39/39 Passing" />
+  <img src="https://img.shields.io/badge/Tests-45%2F45%20Passing-15803d" alt="45/45 Passing" />
 </p>
 
 [One-Click Download](#-one-click-download--install) · [Live Demo](https://mohamedmubeels.github.io/SkyDesk/) · [Features](#-features--status) · [Shortcuts & Commands](#-usage-shortcuts--commands) · [Privacy & Security](#-privacy--security) · [Run from Source](#-run-from-source--verify)
@@ -33,25 +33,25 @@
 
 ## ⚡ One-Click Download & Install
 
-Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.5-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
+Click the button below to download the Windows x64 NSIS installer directly, then **double-click `SkyDesk-Preview-Setup-0.0.6-x64.exe`** to install (one-click per-user setup; no administrator rights required, creates a desktop shortcut).
 
 | Item | Details |
 | :--- | :--- |
-| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.5-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SkyDesk-Preview-Setup-0.0.5-x64.exe)** |
-| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.5-dev) |
+| **Direct Installer (One-Click)** | **[Download `SkyDesk-Preview-Setup-0.0.6-x64.exe`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.6-dev/SkyDesk-Preview-Setup-0.0.6-x64.exe)** |
+| **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.6-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.6-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
-| **Version / Channel** | `v0.0.5-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `122,152,357` bytes (`~116.5 MiB`) |
+| **Version / Channel** | `v0.0.6-dev` · Pre-release (`Electron 45.8.2`) |
+| **File Size** | `Pending CI release` |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.5-dev/SHA256SUMS.txt)) |
+| **Installer SHA-256** | `Pending CI release` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.6-dev/SHA256SUMS.txt)) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c`.
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.6-dev/SHA256SUMS.txt).
 
 **Verify the download in PowerShell:**
 
 ```powershell
-Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.5-x64.exe" -Algorithm SHA256
+Get-FileHash "$env:USERPROFILE\Downloads\SkyDesk-Preview-Setup-0.0.6-x64.exe" -Algorithm SHA256
 ```
 
 **Requirements:** Windows 10 or Windows 11 (x64), microphone (optional, for voice), and your own **Google Gemini API key** (no key is bundled inside SkyDesk).
@@ -66,10 +66,11 @@ SkyDesk is an independent, clean-room Windows floating assistant inspired by the
 - **Hands-free operation & automatic full-screen Live feed (defaults ON):** Auto-run clicks/typing (`autoAct: true`) and automatic full-screen sharing (`autoScreen: true`) start enabled by default (toggleable in Settings) with `~350 ms` changed-frame updates (`~2.85 fps`) and `80 ms` post-action refresh.
 - **Continuous `"SkyDesk"` voice wake-up (`wake.cjs`):** Listens locally via Windows Speech Recognition for the configurable wake phrase (default `SkyDesk`, pauses automatically during active microphone capture or TTS) and opens straight into hands-free Live voice + full-screen sharing.
 - **Fast, unrestricted desktop control (`control.cjs` + `files.cjs`):** Low-latency `4 ms` Bezier cursor glides (`<= 20` steps) and `4 ms` drags (`<= 32` steps), unrestricted user file/app/URL launching (`launch_app`, `open_file`, `open_user_file`, `open_url` supporting `https://`, `http://`, `file://`, `ms-settings:`, `mailto:`), and full OS/window shortcuts (`Alt+F4`, `Win+R`, `F1`–`F24`, etc.).
-- **Customizable global shortcuts (`shortcuts.cjs`):** Customize both the bar-opening shortcut (default `Ctrl+Space`) and the emergency-stop shortcut (default `Ctrl+Shift+Space`) in Settings with syntax validation, atomic registration, OS conflict rollback, and emergency-stop reservation.
+- **Customizable global shortcuts (`shortcuts.cjs`):** Customize both the bar-opening shortcut (default `Ctrl+Space`) and the emergency-stop shortcut (default `Ctrl+Shift+Space`) in Settings via **press-to-record** key capture or typing, with syntax validation, atomic registration, OS conflict rollback, and emergency-stop reservation.
+- **Closed-loop Act → Verify → Retry harness (`verify-action.cjs`):** Clicks, double-clicks, right-clicks, notched `±120` wheel scrolls, keys, app launches, file opens, and URLs are checked against before/after `96×60` frame diffs and active/new window titles (`verify_screen_state`), auto-retrying with escalated hold timing (`45 ms` → `65 ms`) when nothing changed. Targets under the floating bar auto-dodge briefly while executing, and Live coordinates/drag aliases are normalized cleanly.
 - **Separate click-through black pointer (`pointer.html`):** Glides smoothly (`110–240 ms`) to targets and previews drag paths while leaving your physical mouse free, and **aborts immediately** on `> 4 px` physical mouse takeover or the emergency-stop shortcut.
 
-> This is an independent developer preview (`v0.0.5-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
+> This is an independent developer preview (`v0.0.6-dev`). It does **not** claim exact visual or performance parity with OpenAI Skydive.
 
 ---
 
@@ -310,7 +311,8 @@ SkyDesk bundles **no API key**. Supply your own key from [Google AI Studio](http
 | `website/` | Responsive product preview website & 12-state interactive simulation (deployed to `gh-pages`) |
 | `scripts/verify-live.cjs` | Live Gemini API + disposable Chrome/Paint, multi-monitor, R2/R3/R4 & 125% DPI verification script (`npm run verify:live`) |
 | `scripts/check-signing.cjs` | Code-signing certificate, Authenticode & SHA-256 verification script (`npm run verify:signing`) |
-| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs` | Automated Node + Playwright unit, settings/wake/shortcut, file/app/URL, loopback `AudioWorklet`, UI, pointer & website test suite (`39/39`) |
+| `verify-action.cjs`, `verify-action.test.cjs` | Closed-loop Act → Verify → Retry harness (`96×60` frame diffs, window-title polling, bounded retries, coordinate normalization & bar auto-dodge tests) |
+| `control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs`, `verify-action.test.cjs` | Automated Node + Playwright unit, settings/wake/shortcut, file/app/URL, loopback `AudioWorklet`, verification harness, UI, pointer & website test suite (`45/45`) |
 | `docs/visual-audit.md` | 13-dimension visual & UX audit comparing OpenAI Skydive vs. SkyDesk |
 | `docs/release-checklist.md` | Pre-release live check, code-signing, SHA-256, and website publishing checklist |
 
@@ -330,10 +332,10 @@ npm start
 | Command | What It Checks / Builds | Latest Result |
 | :--- | :--- | :--- |
 | `npm start` | Launches the SkyDesk desktop app locally | Ready |
-| `npm test` | Runs `39` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs`) covering R1 defaults & persistence, R2 `4 ms` cursor/drag timings & unrestricted keys/files/apps/URLs, R3 wake matching/listener/trigger flow, R4 shortcut validation/conflict rollback, loopback `AudioWorklet`, `pointer.html`, and `website/` at `360/768/1280/1920` px | **39/39 PASS** |
+| `npm test` | Runs `45` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs`, `verify-action.test.cjs`) covering R1 defaults & persistence, R2 `4 ms` cursor/drag timings, click holds & notched scrolling, bar auto-dodge, Live coordinate normalization, Act → Verify → Retry harness, R3 wake matching/listener/trigger flow, R4 shortcut validation/conflict rollback, loopback `AudioWorklet`, `pointer.html`, and `website/` at `360/768/1280/1920` px | **45/45 PASS** |
 | `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
 | `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint, 125% DPI Z-order, visual cursor-first, R2/R3/R4 checks *(supports optional `--skip-paint`)* | Electron **8/8 PASS** (`1536×864@1.25`, `--skip-paint`) · Live API **`BLOCKED/UNVERIFIED`** without key |
-| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.5.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (unsigned) |
+| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.6.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **Pending CI** (unsigned) |
 | `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
 | **Automated CI & tag releases** | `.github/workflows/ci-release.yml` runs `npm test` + `npm run check` on `main` and auto-builds/publishes `v*` GitHub Releases | **Enabled** |
 
@@ -362,7 +364,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.5-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `bb07bfee6ef36e362a209a2a4540da1ccc28b4d89b09b8a65e9cd1d6b6cd529c`, then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.6-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.6-dev/SHA256SUMS.txt), then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>

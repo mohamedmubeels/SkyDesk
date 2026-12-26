@@ -316,8 +316,8 @@ function applyShortcutsPayload(keys,persist=false){
  const showLabel=activeShortcuts.showKey||formatShortcutDisplay(activeShortcuts.showAccelerator)||'Ctrl+Space'
  const stopLabel=activeShortcuts.stopKey||formatShortcutDisplay(activeShortcuts.stopAccelerator)||'Ctrl+Shift+Space'
  $('shortcuts').textContent=(activeShortcuts.show?`${showLabel} to show`:'Show shortcut unavailable')+' · '+(activeShortcuts.stop?`${stopLabel} to stop`:'Stop shortcut unavailable. Use the square button.')
- if($('shortcutShow')&&activeShortcuts.showAccelerator)$('shortcutShow').value=activeShortcuts.showAccelerator
- if($('shortcutStop')&&activeShortcuts.stopAccelerator)$('shortcutStop').value=activeShortcuts.stopAccelerator
+ if($('shortcutShow')&&activeShortcuts.showAccelerator&&document.activeElement!==$('shortcutShow'))$('shortcutShow').value=activeShortcuts.showAccelerator
+ if($('shortcutStop')&&activeShortcuts.stopAccelerator&&document.activeElement!==$('shortcutStop'))$('shortcutStop').value=activeShortcuts.stopAccelerator
  if(persist){
   localStorage.setItem('shortcutShow',activeShortcuts.showAccelerator)
   localStorage.setItem('shortcutStop',activeShortcuts.stopAccelerator)
@@ -419,7 +419,7 @@ function applySettingsSync(s){
   }
  }
  if(typeof s.wakePhrase==='string'&&s.wakePhrase.trim()){
-  if($('wakePhrase'))$('wakePhrase').value=s.wakePhrase
+  if($('wakePhrase')&&document.activeElement!==$('wakePhrase'))$('wakePhrase').value=s.wakePhrase
   localStorage.setItem('wakePhrase',s.wakePhrase)
   setWakeStatus('')
  }
@@ -517,21 +517,52 @@ if($('wakePhrase')){
  $('wakePhrase').onchange=saveWakePhrase
  $('wakePhrase').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveWakePhrase()}}
 }
+function eventToShortcutAccelerator(e){
+ if(!e||e.key==='Tab'||e.key==='Enter'||e.key==='Escape'||e.key==='Backspace'||e.key==='Delete')return ''
+ if(['Control','Shift','Alt','Meta','OS','CapsLock'].includes(e.key))return ''
+ const mods=[]
+ if(e.ctrlKey)mods.push('Control')
+ if(e.altKey)mods.push('Alt')
+ if(e.shiftKey)mods.push('Shift')
+ if(e.metaKey)mods.push('Super')
+ let key=''
+ if(e.code==='Space'||e.key===' ')key='Space'
+ else if(/^Key([A-Z])$/.test(e.code||''))key=e.code.slice(3)
+ else if(/^Digit([0-9])$/.test(e.code||''))key=e.code.slice(5)
+ else if(/^F([1-9]|1[0-9]|2[0-4])$/.test(e.key||''))key=e.key
+ else if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key))key=e.key.replace('Arrow','')
+ else if(['Home','End','PageUp','PageDown','Insert','PrintScreen','Pause'].includes(e.key))key=e.key
+ else if(typeof e.key==='string'&&e.key.length===1)key=e.key.toUpperCase()
+ if(!key)return ''
+ const isFn=/^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key)
+ if(!mods.length&&!isFn)return ''
+ const accel=[...mods,key].join('+')
+ return validateShortcutInput(accel).valid?validateShortcutInput(accel).accelerator:''
+}
 if($('shortcutSave'))$('shortcutSave').onclick=saveShortcuts
 if($('shortcutReset'))$('shortcutReset').onclick=resetShortcuts
 for(const id of ['shortcutShow','shortcutStop']){
  $(id)?.addEventListener('input',()=>showShortcutFeedback({}))
- $(id)?.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();saveShortcuts()}})
+ $(id)?.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){e.preventDefault();saveShortcuts();return}
+  const captured=eventToShortcutAccelerator(e)
+  if(captured){
+   e.preventDefault()
+   e.stopPropagation()
+   $(id).value=captured
+   showShortcutFeedback({msg:`Captured ${formatShortcutDisplay(captured)} — click Save shortcuts (or press Enter).`})
+  }
+ })
 }
 applyShortcutsPayload(activeShortcuts,false)
-for(const id of ['prompt','secret','wakePhrase','shortcutShow','shortcutStop','gear']){
+for(const id of ['prompt','secret','wakePhrase','shortcutShow','shortcutStop','gear','settings']){
  $(id)?.addEventListener('pointerdown',()=>{
-  if(!$('review').hidden)desk.focusBar?.()
+  desk.focusBar?.()
  })
 }
 for(const id of ['prompt','secret','wakePhrase','shortcutShow','shortcutStop']){
  $(id)?.addEventListener('focus',()=>{
-  if(!$('review').hidden)desk.focusBar?.()
+  desk.focusBar?.()
  })
 }
 desk.on('settings-sync',applySettingsSync)
