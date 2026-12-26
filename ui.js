@@ -3,7 +3,7 @@ const form=document.querySelector('form'), note=document.querySelector('output')
 const log=[]
 let source='',reviewTimer,lastTrigger=null,conversation=false,speaking=false
 let idle,version=0,busy=false,rec,limit
-let liveActive=false,liveState=null,userTranscript='',modelTranscript='',liveSources=[],liveWarning=''
+let liveActive=false,liveState=null,userTranscript='',modelTranscript='',liveSources=[],liveWarning='',lastLiveChunk=''
 
 function speakText(raw){
  return raw.split('\n\nSources\n')[0].replace(/[*`#]+/g,'').trim()
@@ -685,6 +685,7 @@ function commitLiveTurn(){
  userTranscript=''
  modelTranscript=''
  liveSources=[]
+ lastLiveChunk=''
 }
 function teardownLive(notifyMain=false){
  const wasActive=liveActive||Boolean(liveState)
@@ -722,6 +723,7 @@ function teardownLive(notifyMain=false){
  userTranscript=''
  modelTranscript=''
  liveSources=[]
+ lastLiveChunk=''
  liveWarning=''
  note.removeAttribute('data-state')
  $('voice').classList.remove('live')
@@ -783,8 +785,23 @@ desk.on('live-event',ev=>{
  if(ev.type==='audio'){playLivePcm24k(ev.data);return}
  if(ev.type==='interrupted'){clearPlaybackQueue();return}
  if(ev.type==='input-transcript'){if(ev.text){userTranscript+=ev.text;renderLiveOutput()}return}
- if(ev.type==='output-transcript'){if(ev.text){modelTranscript+=ev.text;renderLiveOutput()}return}
- if(ev.type==='status'){if(ev.text){modelTranscript=modelTranscript?modelTranscript+'\n\n'+ev.text:ev.text;renderLiveOutput()}return}
+ if(ev.type==='output-transcript'){
+  if(ev.text){
+   if(lastLiveChunk==='status'&&modelTranscript&&!/\s$/.test(modelTranscript))modelTranscript+='\n\n'
+   modelTranscript+=ev.text
+   lastLiveChunk='transcript'
+   renderLiveOutput()
+  }
+  return
+ }
+ if(ev.type==='status'){
+  if(ev.text){
+   modelTranscript=modelTranscript?modelTranscript+'\n\n'+ev.text:ev.text
+   lastLiveChunk='status'
+   renderLiveOutput()
+  }
+  return
+ }
  if(ev.type==='review'){preview(ev);return}
  if(ev.type==='sources'){
   if(Array.isArray(ev.urls)&&ev.urls.length){

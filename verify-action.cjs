@@ -72,17 +72,25 @@ function sameBounds(a, b) {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
+const TITLE_FILLER_WORDS = new Set([
+  'the', 'and', 'open', 'app', 'exe', 'com', 'www', 'https', 'http',
+  'profile', 'window', 'page', 'tab', 'site', 'home', 'new', 'browser'
+])
+
 function titleMatchesQuery(title, expected) {
   if (!title || !expected) return false
   const haystack = String(title).toLowerCase()
   const raw = String(expected).trim().toLowerCase()
   if (!raw) return false
   if (haystack.includes(raw)) return true
-  const tokens = raw
+  const rawTokens = raw
     .split(/[^a-z0-9]+/i)
     .map(t => t.trim())
-    .filter(t => t.length >= 3 && !['the', 'and', 'open', 'app', 'exe', 'com', 'www', 'https', 'http'].includes(t))
-  return tokens.length > 0 && tokens.some(tok => haystack.includes(tok))
+    .filter(t => t.length >= 3)
+  const tokens = rawTokens.filter(t => !TITLE_FILLER_WORDS.has(t))
+  const effective = tokens.length > 0 ? tokens : rawTokens
+  if (!effective.length) return false
+  return effective.every(tok => haystack.includes(tok))
 }
 
 function evaluateActionVerification({ action, before, after, normPoint = null, expectedTitle = '' }) {

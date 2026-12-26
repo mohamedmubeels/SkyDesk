@@ -119,8 +119,12 @@ function native(){
  const pos=fn('int GetCursorPos(void *)')
  const down=fn('int16_t GetAsyncKeyState(int)')
  const send=fn('uint32_t SendInput(uint32_t,void *,int)')
+ const mapVk=fn('uint32_t MapVirtualKeyW(uint32_t,uint32_t)')
  const iconic=fn('int IsIconic(uintptr_t)')
  const thread=fn('uint32_t GetWindowThreadProcessId(uintptr_t,void *)')
+ const WATCH_KEYS=[[1,'Left mouse'],[2,'Right mouse'],[4,'Middle mouse'],[16,'Shift'],[17,'Ctrl'],[18,'Alt'],[91,'Win'],[92,'Win']]
+ const MODIFIER_VKS=new Set([0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5])
+ const lastSyntheticModifiers=new Map()
  function className(hwnd){
   if(!hwnd)return ''
   const b=Buffer.alloc(512)
@@ -167,8 +171,29 @@ function native(){
   const b=Buffer.alloc(40)
   b.writeUInt32LE(1,0)
   b.writeUInt16LE(spec.vk,8)
+  b.writeUInt16LE(mapVk(spec.vk,0),10)
   b.writeUInt32LE((spec.extended?1:0)|(up?2:0),12)
   input(b)
+  if(MODIFIER_VKS.has(spec.vk)){
+   if(up)lastSyntheticModifiers.delete(spec.vk)
+   else lastSyntheticModifiers.set(spec.vk,Boolean(spec.extended))
+  }
+ }
+ function heldKeys(){
+  const names=[]
+  for(const [vk,label] of WATCH_KEYS){
+   if(down(vk)<0&&!names.includes(label))names.push(label)
+  }
+  return names
+ }
+ function releaseSynthetic(){
+  let released=false
+  for(const [vk,ext] of [[0x11,false],[0xA2,false],[0xA3,true],[0x5B,true],[0x5C,true],[0x10,false],[0x12,false]]){
+   if(down(vk)<0&&lastSyntheticModifiers.has(vk)){
+    try{sendVk({vk,extended:ext},true);released=true}catch{}
+   }
+  }
+  return released
  }
  return {
   bounds(id){
@@ -186,7 +211,9 @@ function native(){
   className,
   title,
   isShell:hwnd=>SHELL_CLASSES.has(className(hwnd)),
-  clear:()=>![1,2,4,16,17,18,91,92].some(key=>down(key)<0),
+  clear:()=>!WATCH_KEYS.some(([vk])=>down(vk)<0),
+  heldKeys,
+  releaseSynthetic,
   hit:p=>root(hit(BigInt.asIntN(64,(BigInt(p.y)<<32n)|BigInt(p.x>>>0))),2),
   clamp(p){
    const m=monitorFromPoint(BigInt.asIntN(64,(BigInt(p.y)<<32n)|BigInt(p.x>>>0)),2)
@@ -262,6 +289,20 @@ async function perform(io,item,signal,hooks){
    }
   }
  }
+ async function ensureInputClear(){
+  if(io.clear())return
+  if(typeof io.releaseSynthetic==='function'){
+   try{io.releaseSynthetic()}catch{}
+   if(io.clear())return
+  }
+  const deadline=Date.now()+350
+  while(Date.now()<deadline){
+   await wait(25)
+   if(io.clear())return
+  }
+  const held=typeof io.heldKeys==='function'?io.heldKeys():[]
+  throw Error(held.length?`Input busy (${held.join('/')} held — release and retry)`:'Input busy')
+ }
  if(plan.action==='key'){
   const blockedAccelerators=item.blockedAccelerators!==undefined
    ?item.blockedAccelerators
@@ -274,7 +315,7 @@ async function perform(io,item,signal,hooks){
    signal.throwIfAborted()
    if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
   }
-  if(!io.clear())throw Error('Input busy')
+  await ensureInputClear()
   io.key(spec.vks)
   return
  }
@@ -283,7 +324,7 @@ async function perform(io,item,signal,hooks){
   await waitFocus()
   signal.throwIfAborted()
   if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
-  if(!io.clear())throw Error('Input busy')
+  await ensureInputClear()
   io.type(plan.text)
   if(plan.submit){
    await wait(TIMINGS.submitPauseMs)
@@ -310,7 +351,7 @@ async function perform(io,item,signal,hooks){
  }
  await waitFocus()
  guard(start)
- if(!io.clear())throw Error('Input busy')
+ await ensureInputClear()
  const origin=io.pos()
  let last=origin
  function check(){
@@ -370,7 +411,7 @@ async function perform(io,item,signal,hooks){
  await wait(TIMINGS.preClickMs)
  check()
  guard(start)
- if(!io.clear())throw Error('Input busy')
+ await ensureInputClear()
  if(plan.action==='right_click'){
   hooks?.onClick?.(start,plan.action)
   io.rightButton(true)
@@ -429,7 +470,7 @@ async function perform(io,item,signal,hooks){
    await wait(TIMINGS.typeSettleMs)
    check()
    guard(start)
-   if(!io.clear())throw Error('Input busy')
+   await ensureInputClear()
    io.type(plan.text)
    if(plan.submit){
     await wait(TIMINGS.submitPauseMs)

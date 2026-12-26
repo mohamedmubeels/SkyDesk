@@ -95,6 +95,45 @@ test('verify-action evaluates frame diffs, scroll changes, and expected window t
   assert.equal(evaluateActionVerification({ action: 'verify', before, after: sameAfter, expectedTitle: 'Spotify' }).verified, false)
   assert.equal(titleMatchesQuery('Untitled - Google Chrome', 'chrome'), true)
   assert.equal(titleMatchesQuery('Settings', 'spotify'), false)
+  assert.equal(titleMatchesQuery('Google Chrome', 'Chrome profile Mohamed Mubeen'), false)
+  assert.equal(titleMatchesQuery('Mohamed Mubeen - Google Chrome', 'Chrome profile Mohamed Mubeen'), true)
+})
+
+test('perform clears stuck synthetic modifier keys before Input busy and reports held key names', async () => {
+  const bounds = { x: 0, y: 0, width: 1000, height: 800, pid: 55 }
+  let stuck = true
+  let released = 0
+  let clicked = 0
+  const ioRecover = {
+    bounds: () => bounds,
+    focus() {},
+    active: () => 1,
+    hit: () => 1,
+    clear: () => !stuck,
+    releaseSynthetic: () => { released++; stuck = false; return true },
+    heldKeys: () => (stuck ? ['Ctrl', 'Win'] : []),
+    pos: () => ({ x: 500, y: 400 }),
+    move() {},
+    button: b => { if (b) clicked++ },
+    rightButton() {},
+    wheel() {},
+    key() {},
+    type() {}
+  }
+  await perform(ioRecover, { id: 1, bounds, plan: { action: 'click', x: 500, y: 500 } }, new AbortController().signal, { delay: async () => {} })
+  assert.equal(released, 1)
+  assert.equal(clicked, 1)
+
+  const ioHeld = {
+    ...ioRecover,
+    clear: () => false,
+    releaseSynthetic: () => false,
+    heldKeys: () => ['Ctrl', 'Win']
+  }
+  await assert.rejects(
+    perform(ioHeld, { id: 1, bounds, plan: { action: 'click', x: 500, y: 500 } }, new AbortController().signal, { delay: async () => {} }),
+    /Input busy \(Ctrl\/Win held/
+  )
 })
 
 test('runWithVerificationLoop retries until verified, respects maxAttempts, and aborts on stop signal', async () => {
