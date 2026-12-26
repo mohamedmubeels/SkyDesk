@@ -41,12 +41,12 @@ Click the button below to download the Windows x64 NSIS installer directly, then
 | **Release Page** | [github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.7-dev](https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.7-dev) |
 | **Live Interactive Website** | [mohamedmubeels.github.io/SkyDesk](https://mohamedmubeels.github.io/SkyDesk/) *(offline browser simulation — never touches your mic, screen, or desktop)* |
 | **Version / Channel** | `v0.0.7-dev` · Pre-release (`Electron 45.8.2`) |
-| **File Size** | `Pending CI release` |
+| **File Size** | `122,157,142` bytes (`~116.5 MiB`) |
 | **Signing Status** | **Unsigned** (`NotSigned` — Windows SmartScreen will prompt until code-signed) |
-| **Installer SHA-256** | `Pending CI release` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.7-dev/SHA256SUMS.txt)) |
+| **Installer SHA-256** | `6cf6cc7b0be11ff47626f9193eb65308d9060c8310c9cc76a28d81fd0f211bc3` ([`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.7-dev/SHA256SUMS.txt)) |
 
 > [!WARNING]
-> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.7-dev/SHA256SUMS.txt).
+> **Unsigned Developer Preview:** This build does not yet have a Windows Code Signing certificate. When you double-click the installer, Windows Defender SmartScreen may display *"Windows protected your PC"*. Only proceed after verifying the SHA-256 checksum matches `6cf6cc7b0be11ff47626f9193eb65308d9060c8310c9cc76a28d81fd0f211bc3`.
 
 **Verify the download in PowerShell:**
 
@@ -335,7 +335,7 @@ npm start
 | `npm test` | Runs `46` unit + Playwright checks (`control.test.cjs`, `files.test.cjs`, `live.test.cjs`, `phase.test.cjs`, `settings.test.cjs`, `verify-action.test.cjs`) covering R1 defaults & persistence, R2 `4 ms` cursor/drag timings, click holds & notched scrolling, bar auto-dodge, Live coordinate normalization, clean-capture Act → Verify → Retry harness (including `approve()`), R3 wake matching/listener/trigger flow, R4 shortcut validation/conflict rollback, loopback `AudioWorklet`, `pointer.html`, and `website/` at `360/768/1280/1920` px | **46/46 PASS** |
 | `npm run check` | Hidden Electron `45.8.2` shell check (`alwaysOnTop`, CSP, preload, capture diff, `koffi`, pointer animation, temp cleanup) | **PASS** |
 | `npm run verify:live` | Node live Gemini checks (`text`, `audio`, `image`, `google_search`, `live_websocket`) + isolated disposable Chrome/Paint, 125% DPI Z-order, visual cursor-first, R2/R3/R4 checks *(supports optional `--skip-paint`)* | Electron **8/8 PASS** (`1536×864@1.25`, `--skip-paint`) · Live API **`BLOCKED/UNVERIFIED`** without key |
-| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.7.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **Pending CI** (unsigned) |
+| `npm run installer` | Builds `out/SkyDesk Preview Setup 0.0.7.exe` (NSIS x64, signs automatically when `CSC_LINK` / store cert is set) | **PASS** (CI unsigned) |
 | `npm run verify:signing` | Verifies `CSC_LINK`, `WIN_CSC_LINK`, `Cert:\CurrentUser\My`, SHA-256 hashes & `Get-AuthenticodeSignature` | **`UNSIGNED` (`NotSigned`)** |
 | **Automated CI & tag releases** | `.github/workflows/ci-release.yml` runs `npm test` + `npm run check` on `main` and auto-builds/publishes `v*` GitHub Releases | **Enabled** |
 
@@ -364,7 +364,7 @@ Remove-Item Env:CSC_LINK, Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
 <details>
 <summary><strong>Windows SmartScreen says "Windows protected your PC"</strong></summary>
 
-Because `v0.0.7-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches [`SHA256SUMS.txt`](https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.7-dev/SHA256SUMS.txt), then click **More info → Run anyway** (or build/run from source via `npm start`).
+Because `v0.0.7-dev` is an **unsigned** developer preview (`NotSigned`), Windows SmartScreen warns by default. First confirm your downloaded file’s SHA-256 matches `6cf6cc7b0be11ff47626f9193eb65308d9060c8310c9cc76a28d81fd0f211bc3`, then click **More info → Run anyway** (or build/run from source via `npm start`).
 </details>
 
 <details>
