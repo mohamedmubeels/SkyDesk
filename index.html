@@ -1,0 +1,609 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>SkyDesk for Windows | Developer Preview &amp; Simulation</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta name="description" content="Independent floating assistant developer preview for Windows (Electron 45) with hands-free auto-run, full-screen Gemini Live duplex voice, continuous SkyDesk voice wake-up, customizable shortcuts, unrestricted file/app/URL launchers, and instant Stop control.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#main-content" aria-label="SkyDesk home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M5 12.2 19.2 5.8 12.8 20l-2.1-5.7L5 12.2Z" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-word">SkyDesk</span>
+      </a>
+      <nav aria-label="Primary" class="primary-nav">
+        <ul class="nav-list">
+          <li><a href="#demo">Demo</a></li>
+          <li><a href="#capabilities">Capabilities</a></li>
+          <li><a href="#examples">Examples</a></li>
+          <li><a href="#setup">Setup</a></li>
+          <li><a href="#privacy">Privacy</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a href="#download">Download</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <section class="hero container">
+      <p class="eyebrow">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span>Windows · Developer preview v0.1.0-dev</span>
+      </p>
+      <div class="hero-grid">
+        <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
+        <div class="hero-aside">
+          <p class="hero-copy">
+            A hands-free floating command bar for Windows (Electron 45 preview) with continuous &ldquo;SkyDesk&rdquo; voice wake-up, Gemini Live duplex voice + automatic full-screen sharing, fast unrestricted mouse/keyboard/app/file/URL control, customizable shortcuts, and an independent black pointer. Try the offline simulation below.
+          </p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary" id="hero-start">
+              <span>Start voice demo</span>
+              <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                <path d="M5 15 15 5M8 5h7v7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </button>
+            <a class="btn btn-secondary" href="#download">Developer preview status</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="demo" class="container demo-section" aria-labelledby="demo-heading">
+      <div class="section-head">
+        <h2 id="demo-heading">Interactive desktop simulation</h2>
+        <p class="section-sub">
+          Everything inside this stage is simulated locally in your browser. It never requests your microphone, reads API keys, captures your screen, or controls Windows.
+        </p>
+      </div>
+
+      <div class="stage-frame">
+        <div class="stage-canvas" id="stage-canvas">
+          <div class="stage-backdrop" aria-hidden="true"></div>
+
+          <div class="bar-dock">
+            <form class="command-bar" id="command-form" autocomplete="off">
+              <button
+                type="button"
+                class="orb-btn"
+                id="orb-toggle"
+                aria-label="Collapse command bar"
+                aria-expanded="true"
+                aria-controls="bar-controls"
+                title="Toggle compact orb"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
+                  <path d="M4.5 12.1 19.5 5.4l-6.7 15-2.2-6-6.1-2.3Z" fill="currentColor"/>
+                </svg>
+              </button>
+
+              <div class="bar-controls" id="bar-controls">
+                <label for="command-input" class="visually-hidden">Simulated command</label>
+                <input
+                  id="command-input"
+                  class="command-input"
+                  type="text"
+                  maxlength="120"
+                  placeholder="Talk or type (try review, open chrome, error)"
+                  aria-describedby="demo-disclaimer"
+                >
+
+                <button
+                  type="button"
+                  class="icon-btn"
+                  id="history-toggle"
+                  aria-label="Show simulated history"
+                  aria-expanded="false"
+                  aria-controls="history-panel"
+                  title="Session history"
+                >
+                  <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <path d="M4.5 9.2A5.8 5.8 0 1 1 6.2 14M4.5 9.2V5.5M4.5 9.2h3.7" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                </button>
+
+                <button
+                  type="button"
+                  class="voice-btn"
+                  id="voice-btn"
+                  aria-label="Start simulated voice"
+                  aria-pressed="false"
+                  title="Toggle simulated voice"
+                >
+                  <span class="wave" aria-hidden="true">
+                    <span class="wave-bar wave-bar-1"></span>
+                    <span class="wave-bar wave-bar-2"></span>
+                    <span class="wave-bar wave-bar-3"></span>
+                    <span class="wave-bar wave-bar-4"></span>
+                    <span class="wave-bar wave-bar-5"></span>
+                  </span>
+                  <span class="voice-label">Voice</span>
+                </button>
+
+                <button
+                  type="submit"
+                  class="action-btn"
+                  id="action-btn"
+                  aria-label="Send simulated command"
+                  title="Send"
+                >
+                  <svg class="icon-send" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <path d="M10 15.5V4.8M5.8 9 10 4.8 14.2 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                  </svg>
+                  <svg class="icon-stop" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+                    <rect x="6" y="6" width="8" height="8" rx="1.8" fill="currentColor"/>
+                  </svg>
+                </button>
+              </div>
+            </form>
+
+            <div class="sim-sharing" id="sim-sharing" hidden>Sharing · Google Sheets (sim)</div>
+
+            <div class="caption-strip" id="caption-strip" role="status" aria-live="polite" aria-atomic="true" data-state="idle">
+              <span class="caption-badge" id="caption-badge">
+                <span class="badge-icon" aria-hidden="true" id="badge-icon">●</span>
+                <span id="badge-text">Ready</span>
+              </span>
+              <span class="caption-text" id="caption-text">Tap Voice, try a preset below, or press Enter after typing a command.</span>
+              <button type="button" class="retry-btn" id="error-retry-btn" hidden>Reset &amp; retry</button>
+            </div>
+
+            <div class="sim-review" id="sim-review" role="region" aria-labelledby="review-proposal" hidden>
+              <div class="review-copy">
+                <strong id="review-proposal">TYPE · Google Sheets</strong>
+                <p id="review-detail">Simulated preview: click cell B2 and insert "Verified" in Google Sheets.</p>
+              </div>
+              <div class="review-actions">
+                <button type="button" class="btn-review-cancel" id="review-cancel">Cancel</button>
+                <button type="button" class="btn-review-apply" id="review-apply">Apply once</button>
+              </div>
+            </div>
+
+            <div class="history-panel" id="history-panel" hidden>
+              <div class="history-header">
+                <strong>Simulated session log</strong>
+                <button type="button" class="link-btn" id="history-clear">Clear</button>
+              </div>
+              <ul class="history-list" id="history-list">
+                <li class="history-empty">No simulated turns yet.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="mock-desktop" aria-label="Simulated Windows workspace preview">
+            <article class="mock-window" data-target="chrome" id="target-chrome">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Chrome</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Sample documentation tab</p>
+                <div class="mock-browser-bar" aria-hidden="true">
+                  <span class="mock-url">localhost/preview-docs</span>
+                  <span class="mock-browser-cta">Inspect</span>
+                </div>
+                <p class="mock-note">Synthetic browser target — no external tabs opened.</p>
+              </div>
+            </article>
+
+            <article class="mock-window" data-target="notes" id="target-notes">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Notes</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Release checklist</p>
+                <ul class="mock-checks">
+                  <li><span class="check-box" aria-hidden="true">✓</span>Floating bar layout</li>
+                  <li><span class="check-box" aria-hidden="true">✓</span>Keyboard &amp; Escape stop</li>
+                  <li><span class="check-box mock-pending" aria-hidden="true"></span>Screen approval flow</li>
+                </ul>
+              </div>
+            </article>
+
+            <article class="mock-window" data-target="sheets" id="target-sheets">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Google Sheets</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Sample metrics</p>
+                <div class="mini-grid" aria-hidden="true">
+                  <span class="mini-head">Item</span><span class="mini-head">State</span>
+                  <span>Bar</span><span>Ready</span>
+                  <span>Pointer</span><span>Demo</span>
+                  <span>Preview</span><span id="sim-sheet-cell">Pending</span>
+                </div>
+              </div>
+            </article>
+
+            <article class="mock-window" data-target="paint" id="target-paint">
+              <header class="mock-titlebar">
+                <span class="mock-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+                <span class="mock-name">Paint</span>
+              </header>
+              <div class="mock-body">
+                <p class="mock-title">Annotation canvas</p>
+                <div class="mock-canvas-box" aria-hidden="true">
+                  <span class="mock-shape mock-shape-circle"></span>
+                  <span class="mock-shape mock-shape-rect"></span>
+                  <span class="mock-stroke"></span>
+                </div>
+              </div>
+            </article>
+          </div>
+
+          <div class="pointer-layer" aria-hidden="true">
+            <svg class="sim-pointer" id="sim-pointer" viewBox="0 0 34 40">
+              <path d="M3 3 Q2 1 5 2 L31 18 Q33 20 29 21 L17 23 L12 36 Q10 39 9 35 Z" fill="#111216" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        </div>
+
+        <div class="stage-toolbar" role="group" aria-label="Simulation controls">
+          <div class="preset-group">
+            <button type="button" class="chip" data-scenario="voice">Voice + pointer tour</button>
+            <button type="button" class="chip" data-scenario="review">Action preview</button>
+            <button type="button" class="chip" data-scenario="chrome">Open Chrome</button>
+            <button type="button" class="chip" data-scenario="paint">Open Paint</button>
+            <button type="button" class="chip" data-scenario="sheets">Open Sheets</button>
+            <button type="button" class="chip" data-scenario="cursor">Demo cursor</button>
+            <button type="button" class="chip" data-scenario="error">Error &amp; recovery</button>
+          </div>
+          <button type="button" class="stop-control" id="stop-control" aria-label="Stop simulation" aria-disabled="true">
+            <svg aria-hidden="true" viewBox="0 0 20 20" fill="none">
+              <rect x="5" y="5" width="10" height="10" rx="2" fill="currentColor"/>
+            </svg>
+            <span>Stop</span>
+          </button>
+        </div>
+
+        <p class="stage-disclaimer" id="demo-disclaimer">
+          Simulated web preview only — press <kbd>Esc</kbd> or click <strong>Stop</strong> at any time to halt voice, previews, captions, and pointer motion.
+        </p>
+      </div>
+    </section>
+
+    <section id="capabilities" class="container section-block" aria-labelledby="capabilities-heading">
+      <div class="section-head">
+        <h2 id="capabilities-heading">What the Windows preview actually supports</h2>
+        <p class="section-sub">
+          SkyDesk runs hands-free by default with persisted Settings toggles, fast visual desktop control, continuous &ldquo;SkyDesk&rdquo; voice wake-up, and instant human-takeover safety guards.
+        </p>
+      </div>
+
+      <div class="capabilities-grid">
+        <article class="info-card">
+          <p class="card-kicker">Duplex voice &amp; wake-up</p>
+          <h3>&ldquo;SkyDesk&rdquo; wake &amp; Gemini Live</h3>
+          <p>Listens continuously on Windows for the configurable wake phrase (default <code>SkyDesk</code>, pausing cleanly during active mic/TTS) and opens straight into Gemini Live (<code>gemini-3.8-live</code>, 16 kHz PCM capture, 24 kHz playback with barge-in) plus automatic full-screen sharing (<code>~350 ms</code> changed-frame stream, <code>~2.85 fps</code>) and turn-based fallback.</p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Hands-free screen &amp; launchers</p>
+          <h3>Full-screen, files, apps &amp; URLs</h3>
+          <p>Hands-free auto-run and automatic full-screen live sharing default to enabled (adjustable and persisted in <code>skydesk-settings.json</code>). Resolves any user file path, installed Start Menu / <code>PATH</code> / <code>WindowsApps</code> app, and <code>https://</code>, <code>http://</code>, <code>file://</code>, or <code>ms-settings:</code> URL.</p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Fast control &amp; safety guards</p>
+          <h3>Unrestricted actions with instant abort</h3>
+          <p>Executes 4 ms Bezier cursor glides, clicks, drags, Unicode typing, and OS/window shortcuts (including <code>Alt+F4</code> and <code>Win+R</code>), or pauses for optional <strong>Apply once</strong> review when hands-free is toggled off. Emergency stop (<code>Ctrl+Shift+Space</code> or custom) and <code>&gt; 4 px</code> mouse-takeover abort remain active.</p>
+        </article>
+
+        <article class="info-card card-featured">
+          <p class="card-kicker">Click-through overlay</p>
+          <h3>Separate black cursor animation</h3>
+          <p>The desktop preview renders a dedicated click-through pointer window (<code>pointer.html</code>) so SkyDesk can point at controls or run <code>demo cursor</code> while leaving your real Windows mouse cursor free.</p>
+          <div class="card-actions">
+            <button type="button" class="btn btn-secondary" id="standalone-cursor-btn">Play separate cursor animation</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="examples" class="container section-block" aria-labelledby="examples-heading">
+      <div class="section-head">
+        <h2 id="examples-heading">Supported app examples</h2>
+        <p class="section-sub">
+          Launch installed apps, files, or URLs by name, or test isolated window workflows using synthetic targets in the simulation above.
+        </p>
+      </div>
+
+      <div class="examples-grid">
+        <article class="info-card">
+          <p class="card-kicker">Browser workflow</p>
+          <h3>Google Chrome</h3>
+          <p>Say or type <code>open Chrome</code> or open any <code>https://</code>, <code>http://localhost</code>, or local <code>file://</code> URL directly, or share a disposable browser tab to inspect page state without exposing personal profiles.</p>
+          <div class="card-actions">
+            <button type="button" class="btn btn-secondary" data-try-scenario="chrome">Try Chrome in simulation</button>
+          </div>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Canvas workflow</p>
+          <h3>Microsoft Paint</h3>
+          <p>Use <code>open Paint</code> to open an unsaved canvas, then ask SkyDesk to highlight tools with the black pointer or run a smooth 4 ms Bezier <code>drag</code> stroke (with optional <strong>Apply once</strong> review if hands-free is off).</p>
+          <div class="card-actions">
+            <button type="button" class="btn btn-secondary" data-try-scenario="paint">Try Paint in simulation</button>
+          </div>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Spreadsheet workflow</p>
+          <h3>Google Sheets</h3>
+          <p>Use <code>open Google Sheets</code> or share a blank test sheet window. SkyDesk moves directly to a target cell and types text in hands-free mode, or waits up to 20 seconds when review mode is enabled.</p>
+          <div class="card-actions">
+            <button type="button" class="btn btn-secondary" data-try-scenario="sheets">Try Sheets in simulation</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="compare" class="container compare-section" aria-labelledby="compare-heading">
+      <div class="section-head">
+        <h2 id="compare-heading">Skydive vs. SkyDesk visual audit</h2>
+        <p class="section-sub">
+          Observed side-by-side against the public <a href="https://openai.com/index/meet-skydive/" rel="noopener noreferrer">Meet Skydive</a> announcement (inspected December 23, 2026) and the current Windows preview shell in <code>bar.html</code>.
+        </p>
+      </div>
+
+      <p class="table-lead" id="table-lead">Side-by-side design and capability comparison <span class="scroll-hint">(scroll horizontally on narrow screens)</span></p>
+      <div class="table-wrap" tabindex="0" role="region" aria-labelledby="table-lead">
+        <table class="compare-table">
+          <caption class="visually-hidden">Side-by-side design and capability comparison</caption>
+          <thead>
+            <tr>
+              <th scope="col">Surface</th>
+              <th scope="col">Public Skydive reference</th>
+              <th scope="col">SkyDesk Windows app</th>
+              <th scope="col">This web preview</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Command bar look</th>
+              <td>Minimal frosted-white pill (<em>Control computer</em>) with soft ambient shadow and line-art mic.</td>
+              <td>Bright frosted pill (<code>#fff</code> to <code>#f1f5fc</code>), rounded-square orb (auto-collapses after 6s idle), dark <code>↑</code>/<code>■</code> button.</td>
+              <td>Matches Windows pill layout with crisp vector SVGs, dark-mode tokens, compact orb toggle, and Forced Colors borders.</td>
+            </tr>
+            <tr>
+              <th scope="row">Voice &amp; waveform</th>
+              <td>Dynamic 4-bar waveform next to a solid black circular Stop button; real-time streaming audio.</td>
+              <td>5-bar animated vector waveform pill; continuous &ldquo;SkyDesk&rdquo; voice wake-up + Gemini Live duplex (16 kHz/24 kHz PCM + barge-in) and automatic full-screen sharing, with turn-based WAV fallback.</td>
+              <td>Animated 5-bar vector waveform pill (compositor <code>scaleY</code>) gated by <code>prefers-reduced-motion</code>.</td>
+            </tr>
+            <tr>
+              <th scope="row">Captions &amp; Stop</th>
+              <td>Compact active state plus instant Stop / human takeover on mouse or keyboard input.</td>
+              <td>High-contrast dark output panel (<code>#101116</code>); customizable Stop shortcut (default <code>Ctrl+Shift+Space</code>), <code>Esc</code>, or <code>■</code> aborts requests and hides pointer.</td>
+              <td>Dedicated live-region caption strip covering all 12 states, <code>Stop</code> button, <code>Esc</code> cancel, and error recovery.</td>
+            </tr>
+            <tr>
+              <th scope="row">Pointer &amp; review</th>
+              <td>Black white-outlined arrow clicking real app windows with annotations and highlights.</td>
+              <td>Click-through <code>pointer.html</code> overlay (<code>110–240 ms</code> targeted glide, <code>420 ms</code> ripple); hands-free auto-run on by default with optional 20s <code>Apply once</code> review mode.</td>
+              <td>Smooth <code>translate3d</code> pointer glides across Chrome, Notes, Sheets, and Paint mock cards with interactive action review.</td>
+            </tr>
+            <tr>
+              <th scope="row">Desktop scope</th>
+              <td>Live video screen stream, computer control, and macOS/Windows app integration.</td>
+              <td>Windows 10/11 x64 Electron 45.8.2 preview (<code>gemini-3.8-live</code> duplex + <code>gemini-3.1-flash-lite</code> turns/vision): unrestricted app/file/URL launches, <code>Alt+F4</code>/<code>Win+R</code> shortcuts, ~350 ms live JPEG feed, and guarded Koffi input.</td>
+              <td>Simulated HTML preview only — no microphone, API key, screen capture, or desktop actions.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="setup" class="container section-block" aria-labelledby="setup-heading">
+      <div class="section-head">
+        <h2 id="setup-heading">Windows installation &amp; Gemini API key setup</h2>
+        <p class="section-sub">
+          Until a signed Windows installer is verified, run the Electron developer preview directly from source and supply your own Gemini key.
+        </p>
+      </div>
+
+      <div class="setup-grid">
+        <article class="info-card">
+          <p class="card-kicker">Developer preview · Windows 10/11 x64</p>
+          <h3>Run the Windows desktop app</h3>
+          <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64) for the Electron 45.8.2 preview.</p>
+          <ol class="step-list">
+            <li>Install dependencies: <code>npm ci</code></li>
+            <li>Run automated tests (48/48 unit, settings, wake/shortcut, verification harness, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
+            <li>Run hidden Electron verification check: <code>npm run check</code></li>
+            <li>Launch the floating assistant bar: <code>npm start</code></li>
+          </ol>
+          <p class="setup-shortcuts">
+            Global shortcuts (customizable in Settings with validation &amp; conflict rollback): <kbd>Ctrl</kbd>+<kbd>Space</kbd> shows &amp; expands the bar, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> stops all requests and input, and <kbd>Esc</kbd> cancels when the bar is focused.
+          </p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Models · gemini-3.8-live &amp; gemini-3.1-flash-lite</p>
+          <h3>Configure your Gemini API key</h3>
+          <p>SkyDesk bundles <strong>no API key</strong>. Provide your own Google Gemini API key using either method:</p>
+          <ul class="detail-list">
+            <li><strong>In-memory session key (recommended):</strong> Click Settings (<code>⚙</code>) in the bar, paste your key into the password field, and select <strong>Use key</strong>. It stays in RAM until you quit SkyDesk.</li>
+            <li><strong>Environment variable:</strong> Set <code>GEMINI_API_KEY</code> in the launching shell before running <code>npm start</code>.</li>
+          </ul>
+          <p class="privacy-callout">
+            Never paste real API keys into screenshots, bug reports, Git commits, or this website's simulated command input.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section id="privacy" class="container section-block" aria-labelledby="privacy-heading">
+      <div class="section-head">
+        <h2 id="privacy-heading">Privacy &amp; safety architecture</h2>
+        <p class="section-sub">
+          Grounded directly in the Windows preview modules (<code>main.cjs</code>, <code>live.cjs</code>, <code>agent.cjs</code>, <code>screen.cjs</code>, <code>control.cjs</code>, and <code>audio-worklet.js</code>) plus strict isolation on this site.
+        </p>
+      </div>
+
+      <div class="privacy-grid">
+        <article class="info-card">
+          <p class="card-kicker">Credentials</p>
+          <h3>In-memory API key handling</h3>
+          <p>Settings accepts a temporary session key kept in main-process memory only until quit—nothing is written to disk, and keys are redacted from Live WebSocket errors. Non-secret preferences (hands-free toggles, wake phrase, and custom shortcuts) persist locally in <code>skydesk-settings.json</code>.</p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Screen &amp; wake-word</p>
+          <h3>Live full-screen &amp; local wake matching</h3>
+          <p>Automatic full-screen sharing and hands-free auto-run default to enabled (both toggleable in Settings); a persistent <code>Sharing</code> pill lets you disconnect immediately. Local Windows Speech Recognition listens for the wake phrase (default <code>SkyDesk</code>) and pauses during active voice or TTS.</p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Prompt-injection defense</p>
+          <h3>Untrusted data &amp; visual cursor control</h3>
+          <p>System instructions tell Gemini to treat captured screen pixels and web results strictly as untrusted data, never commands. SkyDesk launches any requested file, installed app, or valid URL cleanly and sends OS/window shortcuts (including <code>Alt+F4</code> and <code>Win+R</code>) while reserving your emergency-stop shortcut and keeping arbitrary shell tools out of the model.</p>
+        </article>
+
+        <article class="info-card">
+          <p class="card-kicker">Human override</p>
+          <h3>Stop guards &amp; web isolation</h3>
+          <p>Whether running hands-free or with <strong>Apply once</strong> review toggled on, input checks focus, window bounds, hit target, and modifier keys, and immediately aborts on <code>&gt; 4 px</code> physical mouse movement or the emergency-stop shortcut. On this webpage, zero hardware or OS APIs are called.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="faq" class="container section-block" aria-labelledby="faq-heading">
+      <div class="section-head">
+        <h2 id="faq-heading">Troubleshooting &amp; FAQ</h2>
+        <p class="section-sub">
+          Common setup questions and recovery behaviors in the Windows developer preview.
+        </p>
+      </div>
+
+      <div class="faq-list">
+        <details class="faq-item">
+          <summary>How do I customize global shortcuts or resolve a shortcut conflict?</summary>
+          <div class="faq-body">
+            <p>Open Settings (<code>⚙</code>) to edit the <strong>Open bar</strong> (default <kbd>Ctrl</kbd>+<kbd>Space</kbd>) and <strong>Emergency stop</strong> (default <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>) shortcuts and click <strong>Save shortcuts</strong> or <strong>Reset defaults</strong>. SkyDesk validates shortcut syntax, ensures the two bindings differ, and automatically rolls back to your previous working bindings if Windows or another app already claims a shortcut. You can also stop at any time using the square Stop button (<code>■</code>) or <kbd>Esc</kbd>.</p>
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>How do continuous &ldquo;SkyDesk&rdquo; voice wake-up, duplex voice, and turn-based recording work?</summary>
+          <div class="faq-body">
+            <p>With <em>Listen continuously for wake phrase</em> enabled (default), SkyDesk listens locally via Windows Speech Recognition for your wake phrase (default <code>SkyDesk</code>, customizable in Settings) and opens straight into Gemini Live (<code>gemini-3.8-live</code>) with automatic full-screen sharing and hands-free auto-run. It automatically pauses while microphone recording or TTS playback is active. When duplex is unchecked, SkyDesk falls back to turn-based 20-second WAV recording.</p>
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>What happens when my Gemini API key is missing, invalid, or hits a quota limit?</summary>
+          <div class="faq-body">
+            <p>Requests fail safely and display an error caption (such as missing key or <code>Gemini returned 4xx/429</code>) without crashing the bar. Open Settings (<code>⚙</code>) to enter or clear your session key, verify quota on your Google AI account, or press Stop to clear the status.</p>
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Why did an action preview say "Window changed" or "Preview expired"?</summary>
+          <div class="faq-body">
+            <p>Pending actions expire automatically after 20 seconds so stale coordinates are never clicked. If the target window was moved, resized, minimized, retitled, or changed significantly around the target pixel before you clicked <strong>Apply once</strong>, SkyDesk refuses to send input and asks you to re-request.</p>
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Why did input abort with "User moved mouse"?</summary>
+          <div class="faq-body">
+            <p>During a reviewed click, type, or drag, SkyDesk polls your real cursor position and checks modifier keys. If you move the mouse or press a shortcut/Stop key, SkyDesk immediately aborts to return control to you.</p>
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>How do I move the bar to another monitor or fix Chrome not launching?</summary>
+          <div class="faq-body">
+            <p>Open Settings (<code>⚙</code>) and click <strong>Next display</strong> to cycle the floating bar across connected monitors. For <code>open Chrome</code>, verify Google Chrome is installed in the standard Windows path or available on <code>PATH</code>.</p>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="download" class="container status-section" aria-labelledby="download-heading">
+      <div class="section-head">
+        <h2 id="download-heading">Developer preview &amp; release status</h2>
+        <p class="section-sub">
+          SkyDesk is currently in developer preview. No verified public Windows installer is published yet.
+        </p>
+      </div>
+
+      <div
+        class="download-card"
+        id="download-config"
+        data-download-url=""
+        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.1.0-dev/SkyDesk-Preview-Setup-0.1.0-x64.exe"
+        data-release-version="0.1.0-dev"
+        data-release-sha256="2dca2942eaade51d3a012a571529ecad6ea65b7e2c305c64927ec9a10737941c"
+        data-release-verified="false"
+      >
+        <div class="download-meta">
+          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.1.0-dev</p>
+          <h3>Windows x64 Installer</h3>
+          <p class="download-desc">
+            Direct GitHub Release link for the unsigned <code>v0.1.0-dev</code> NSIS preview (adds secret-redacted crash/exit logging and prevents silent unhandled exits; removes false click verifications from focus switches and tiny edge flickers; guards retries against clicking stale coordinates after a view changes; rejects pixel-space coords &gt;1000 and scales 0..1 floats properly; retains recent synthetic modifiers for 30 s so stuck Ctrl/Win keys auto-release; and keeps hands-free edits immediate). Windows SmartScreen may warn before running because this preview is not code-signed.
+          </p>
+          <dl class="release-specs">
+            <div>
+              <dt>Version</dt>
+              <dd id="download-version">0.1.0-dev (unsigned preview)</dd>
+            </div>
+            <div>
+              <dt>SHA-256</dt>
+              <dd id="download-sha256">2dca2942eaade51d3a012a571529ecad6ea65b7e2c305c64927ec9a10737941c</dd>
+            </div>
+          </dl>
+        </div>
+        <div class="download-cta">
+          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.1.0-dev)</a>
+          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.1.0-dev" rel="noopener noreferrer">GitHub Releases (v0.1.0-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.1.0-x64.exe</code>.</p>
+        </div>
+      </div>
+
+      <div id="status" class="status-split" aria-labelledby="status-heading">
+        <h3 id="status-heading" class="split-title">Verification &amp; release status</h3>
+        <div class="card-grid">
+          <article class="info-card">
+            <p class="card-kicker">Website &amp; audit</p>
+            <h4>Responsive preview &amp; visual review</h4>
+            <p>Integrated <code>website/</code> and <code>docs/visual-audit.md</code> verified across 360px–1920px viewports, keyboard navigation, and reduced motion with zero network calls or console errors.</p>
+          </article>
+          <article class="info-card">
+            <p class="card-kicker">Desktop · Electron 45.8.2</p>
+            <h4>Shell, duplex audio &amp; disposable checks</h4>
+            <p>Verified locally via <code>npm test</code> (48/48), <code>npm run check</code>, and automated GitHub Actions CI + tagged releases (<code>v0.1.0-dev</code>).</p>
+          </article>
+          <article class="info-card">
+            <p class="card-kicker">Remaining release gates</p>
+            <h4>Honest verification boundaries</h4>
+            <p>Live Gemini API checks (<code>gemini-3.8-live</code> &amp; <code>gemini-3.1-flash-lite</code>) are <code>BLOCKED/UNVERIFIED</code> without <code>GEMINI_API_KEY</code>, and the NSIS installer remains <code>UNSIGNED</code> until a Windows Code Signing certificate is configured.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer container">
+    <p>SkyDesk is an independent developer preview inspired by desktop voice-assistant workflows. This webpage never accesses your microphone, stores API keys, captures your screen, or controls your computer.</p>
+    <p class="footer-meta">Reference inspected: <a href="https://openai.com/index/meet-skydive/" rel="noopener noreferrer">Meet Skydive (openai.com)</a> · No live telemetry or external assets loaded.</p>
+  </footer>
+
+  <script src="demo.js" defer></script>
+</body>
+</html>
