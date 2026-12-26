@@ -9,6 +9,7 @@ function redactSecrets(text){
  return String(text??'')
   .replace(/([?&](?:key|access_token)=)[^&\s"'`]+/gi,'$1[REDACTED]')
   .replace(/(?<![A-Za-z0-9-])AIza[0-9A-Za-z_-]+/g,'[REDACTED]')
+  .replace(/(?<![A-Za-z0-9-])AQ\.[0-9A-Za-z_-]{20,}/g,'[REDACTED]')
 }
 
 async function decodeMessageData(data){
@@ -95,8 +96,11 @@ function createLiveSession({
 
  function sendJson(payload){
   if(!isOpen())return false
-  ws.send(JSON.stringify(payload))
-  return true
+  try{
+   if(Number(ws.bufferedAmount)>4*1024*1024)return false
+   ws.send(JSON.stringify(payload))
+   return true
+  }catch{ return false }
  }
 
  function close(){
@@ -161,7 +165,11 @@ function createLiveSession({
   }
 
   if(Array.isArray(msg.toolCall?.functionCalls)&&msg.toolCall.functionCalls.length){
-   safeEmit({type:'tool-call',functionCalls:msg.toolCall.functionCalls})
+   const calls=msg.toolCall.functionCalls.slice(0,128).filter(fc=>fc&&typeof fc==='object'&&typeof fc.name==='string'&&fc.name.length<=128)
+   if(calls.length)safeEmit({type:'tool-call',functionCalls:calls})
+  }
+  if(Array.isArray(msg.toolCallCancellation?.ids)&&msg.toolCallCancellation.ids.length){
+   safeEmit({type:'tool-cancelled',ids:msg.toolCallCancellation.ids.filter(id=>typeof id==='string').slice(0,128)})
   }
 
   if(msg.goAway!==undefined){
@@ -212,7 +220,7 @@ function createLiveSession({
     if(Array.isArray(tools)&&tools.length>0){
      setup.tools=tools
     }
-    sendJson({setup})
+    if(!sendJson({setup})){settleReject('Could not send Live setup.');close()}
    })
 
    ws.addEventListener('message',ev=>{

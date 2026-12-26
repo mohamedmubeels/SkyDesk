@@ -278,12 +278,14 @@ function normalizeLiveToolPlan(action,args){
   action,
   reply:String(a.description||('Proposed '+action)).slice(0,500)
  }
+ if(typeof a.targetLabel==='string'&&a.targetLabel.trim())raw.targetLabel=a.targetLabel.trim().slice(0,120)
+ if(typeof a.expectedState==='string')raw.expectedState=a.expectedState.slice(0,32)
  if(['click','double_click','right_click','scroll','type','drag'].includes(action)){
   let rx=a.x??a.startX??a.fromX??a.x1
   let ry=a.y??a.startY??a.fromY??a.y1
   const nx=Number(rx),ny=Number(ry)
   // If model returned 0..1 fractional coordinates instead of 0..999, scale them properly instead of clicking (0,1).
-  if(Number.isFinite(nx)&&Number.isFinite(ny)&&nx>0&&nx<1&&ny>0&&ny<1){
+  if(Number.isFinite(nx)&&Number.isFinite(ny)&&nx>=0&&nx<=1&&ny>=0&&ny<=1&&(!Number.isInteger(nx)||!Number.isInteger(ny))){
    rx=nx*999
    ry=ny*999
   }
@@ -294,7 +296,7 @@ function normalizeLiveToolPlan(action,args){
   let rtx=a.toX??a.endX??a.x2
   let rty=a.toY??a.endY??a.y2
   const ntx=Number(rtx),nty=Number(rty)
-  if(Number.isFinite(ntx)&&Number.isFinite(nty)&&ntx>0&&ntx<1&&nty>0&&nty<1){
+  if(Number.isFinite(ntx)&&Number.isFinite(nty)&&ntx>=0&&ntx<=1&&nty>=0&&nty<=1&&(!Number.isInteger(ntx)||!Number.isInteger(nty))){
    rtx=ntx*999
    rty=nty*999
   }

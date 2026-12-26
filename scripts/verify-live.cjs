@@ -140,16 +140,30 @@ async function runNodeStage() {
 
   const apiKey = (process.env.GEMINI_API_KEY || process.env.USER_GEMINI_API_KEY || '').trim()
   const checks = []
+  const names = ['text', 'audio', 'image', 'google_search', 'live_websocket']
 
-  if (!apiKey) {
-    for (const name of ['text', 'audio', 'image', 'google_search', 'live_websocket']) {
+  // Test connectivity without credentials. An HTTP response (even 401/403)
+  // establishes that DNS, TCP and TLS reached an HTTP endpoint. It is not key validation.
+  let transportFailure = null
+  try {
+    const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models', { signal: AbortSignal.timeout(8000) })
+    checks.push({ name: 'network_preflight', status: 'PASS', detail: `HTTP ${response.status}; credentials not tested` })
+    await response.body?.cancel().catch(() => {})
+  } catch (err) {
+    const code = String(err?.cause?.code || err?.name || 'TRANSPORT_ERROR')
+    transportFailure = `${code}: cannot reach generativelanguage.googleapis.com`
+    checks.push({ name: 'network_preflight', status: 'BLOCKED/UNVERIFIED', detail: transportFailure })
+  }
+
+  if (!apiKey || transportFailure) {
+    for (const name of names) {
       checks.push({
         name,
         status: 'BLOCKED/UNVERIFIED',
-        detail: 'GEMINI_API_KEY not set'
+        detail: [transportFailure, !apiKey ? 'GEMINI_API_KEY not set' : 'API key validity not tested'].filter(Boolean).join('; ')
       })
     }
-    return { keyPresent: false, checks }
+    return { keyPresent: Boolean(apiKey), checks }
   }
 
   // 1. Live text
@@ -292,7 +306,7 @@ async function runElectronRunner() {
     return
   }
 
-  let io, koffi, user32, postMessage, findWindowW, getTopWindow, getWindow
+  let io, koffi, user32, postMessage, findWindowW, getTopWindow, getWindow, isIconic
   try {
     io = native()
     koffi = require('koffi')
@@ -301,6 +315,7 @@ async function runElectronRunner() {
     findWindowW = user32.func('uintptr_t FindWindowW(str16, str16)')
     getTopWindow = user32.func('uintptr_t GetTopWindow(uintptr_t)')
     getWindow = user32.func('uintptr_t GetWindow(uintptr_t, uint32_t)')
+    isIconic = user32.func('int IsIconic(uintptr_t)')
   } catch (err) {
     clearTimeout(watchdog)
     console.error('[electron-runner init failed]', err)
@@ -794,7 +809,9 @@ async function runElectronRunner() {
 
     // 5. Visual cursor-first contract & disposable window minimize without command hijacking
     {
-      let minWin = null
+      let minChild = null
+      let minHwnd = 0
+      let minChildClosed = false
       try {
         const mainSrc = fs.readFileSync(path.join(ROOT, 'main.cjs'), 'utf8')
         const agentSrc = fs.readFileSync(path.join(ROOT, 'agent.cjs'), 'utf8')
@@ -804,30 +821,118 @@ async function runElectronRunner() {
           assert(agentSrc.includes(`"${action}"`), `agent.cjs vision prompt missing "${action}"`)
         }
 
-        const primary = screen.getPrimaryDisplay()
-        const scale = primary.scaleFactor || 1
-        minWin = new BrowserWindow({
-          x: primary.workArea.x + 120,
-          y: primary.workArea.y + 120,
-          width: 480,
-          height: 320,
-          show: false,
-          frame: true,
-          resizable: true,
-          minimizable: true
+        // Host the native-framed target window in a separate disposable Electron child process
+        // so DefWindowProc(WM_NCLBUTTONDOWN) modal tracking cannot block the runner's Node event loop.
+        const minUserDataDir = path.join(tempRoot, 'min-window-userdata')
+        const minChildScript = path.join(disposableDir, 'min-window-child.cjs')
+        fs.mkdirSync(minUserDataDir, { recursive: true })
+        fs.writeFileSync(
+          minChildScript,
+          `const { app, BrowserWindow, screen } = require('electron')
+const userDataDir = process.argv[2]
+const pagePath = process.argv[3]
+if (userDataDir) app.setPath('userData', userDataDir)
+app.on('window-all-closed', () => app.quit())
+app.whenReady().then(async () => {
+  const primary = screen.getPrimaryDisplay()
+  const win = new BrowserWindow({
+    x: primary.workArea.x + 120,
+    y: primary.workArea.y + 120,
+    width: 480,
+    height: 320,
+    show: false,
+    frame: true,
+    resizable: true,
+    minimizable: true
+  })
+  win.on('minimize', () => {
+    console.log('MIN_WIN_MINIMIZED:1')
+  })
+  await win.loadFile(pagePath)
+  win.show()
+  win.focus()
+  const buf = win.getNativeWindowHandle()
+  const hwnd = buf.length >= 8 ? Number(buf.readBigUInt64LE(0)) : buf.readUInt32LE(0)
+  console.log('MIN_WIN_READY:' + JSON.stringify({ hwnd, scale: primary.scaleFactor || 1 }))
+}).catch(err => {
+  console.error(err)
+  app.exit(1)
+})
+`,
+          'utf8'
+        )
+
+        const childEnv = { ...process.env }
+        delete childEnv.ELECTRON_RUN_AS_NODE
+        minChild = spawn(process.execPath, [minChildScript, minUserDataDir, sheetPath], {
+          cwd: ROOT,
+          env: childEnv,
+          stdio: ['ignore', 'pipe', 'pipe']
         })
-        await minWin.loadFile(sheetPath)
-        minWin.show()
-        minWin.focus()
+
+        let minimizedByEvent = false
+        let childStderr = ''
+        const readyInfo = await new Promise((resolve, reject) => {
+          let settled = false
+          let stdoutBuf = ''
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true
+              reject(Error(`Timed out waiting for disposable child window${childStderr ? `: ${childStderr.trim()}` : ''}`))
+            }
+          }, 12000)
+
+          minChild.stdout.on('data', chunk => {
+            stdoutBuf += chunk.toString('utf8')
+            const lines = stdoutBuf.split(/\r?\n/)
+            stdoutBuf = lines.pop() || ''
+            for (const line of lines) {
+              if (line.startsWith('MIN_WIN_READY:') && !settled) {
+                settled = true
+                clearTimeout(timer)
+                try {
+                  resolve(JSON.parse(line.slice('MIN_WIN_READY:'.length)))
+                } catch (err) {
+                  reject(err)
+                }
+              } else if (line.startsWith('MIN_WIN_MINIMIZED:')) {
+                minimizedByEvent = true
+              }
+            }
+          })
+          minChild.stderr.on('data', chunk => {
+            childStderr += chunk.toString('utf8')
+          })
+          minChild.once('error', err => {
+            if (!settled) {
+              settled = true
+              clearTimeout(timer)
+              reject(err)
+            }
+          })
+          minChild.once('close', code => {
+            minChildClosed = true
+            if (!settled) {
+              settled = true
+              clearTimeout(timer)
+              reject(Error(`Disposable child exited early (code=${code})${childStderr ? `: ${childStderr.trim()}` : ''}`))
+            }
+          })
+        })
+
+        minHwnd = Number(readyInfo.hwnd) || 0
+        assert(minHwnd > 0, 'Disposable child did not report a valid HWND')
+        const scale = Number(readyInfo.scale) || screen.getPrimaryDisplay().scaleFactor || 1
         await delay(300)
-        const minHwnd = readHwnd(minWin)
+
+        const isMinWinMinimized = () => minimizedByEvent || Boolean(isIconic(minHwnd))
         const minBounds = io.bounds(minHwnd)
         const minBtn = {
           x: minBounds.x + minBounds.width - Math.round(122 * scale),
           y: minBounds.y + Math.round(16 * scale)
         }
         for (let attempt = 1; attempt <= 2; attempt++) {
-          if (minWin.isMinimized()) break
+          if (isMinWinMinimized()) break
           try {
             await perform(
               io,
@@ -844,13 +949,13 @@ async function runElectronRunner() {
           }
         }
         const clickDeadline = Date.now() + 600
-        while (!minWin.isMinimized() && Date.now() < clickDeadline) await delay(50)
-        if (!minWin.isMinimized()) {
+        while (!isMinWinMinimized() && Date.now() < clickDeadline) await delay(50)
+        if (!isMinWinMinimized()) {
           await perform(io, { id: minHwnd, bounds: io.bounds(minHwnd), plan: { action: 'key', key: 'Win+Down' } }, new AbortController().signal)
           const keyDeadline = Date.now() + 800
-          while (!minWin.isMinimized() && Date.now() < keyDeadline) await delay(50)
+          while (!isMinWinMinimized() && Date.now() < keyDeadline) await delay(50)
         }
-        assert(minWin.isMinimized(), 'Expected disposable window to minimize via visual cursor click / Win+Down')
+        assert(isMinWinMinimized(), 'Expected disposable window to minimize via visual cursor click / Win+Down')
 
         results.push({
           name: 'visual_cursor_first',
@@ -861,7 +966,26 @@ async function runElectronRunner() {
         exitCode = 1
         results.push({ name: 'visual_cursor_first', status: 'FAIL', detail: err?.message || String(err) })
       } finally {
-        if (minWin && !minWin.isDestroyed()) minWin.destroy()
+        if (minHwnd) {
+          try { postMessage(minHwnd, WM_CLOSE, 0, 0) } catch {}
+        }
+        if (minChild && !minChildClosed) {
+          await new Promise(resolve => {
+            const done = () => resolve()
+            const timer = setTimeout(done, 400)
+            minChild.once('close', () => {
+              clearTimeout(timer)
+              done()
+            })
+          })
+        }
+        if (minChild && !minChildClosed && minChild.pid) {
+          try { minChild.kill() } catch {}
+          try {
+            execFileSync('taskkill.exe', ['/PID', String(minChild.pid), '/T', '/F'], { stdio: 'ignore' })
+          } catch {}
+          await delay(150)
+        }
       }
     }
 
@@ -1065,26 +1189,33 @@ async function main() {
         console.log(`  [${r.status}] ${r.name}: ${r.detail}`)
       }
     } else {
-      console.log('  [FAIL] electron_runner: no structured result emitted')
+      const nativeStartupException = electronStage.code != null && (electronStage.code >>> 0) === 0x80000003
+      console.log(nativeStartupException
+        ? '  [BLOCKED/UNVERIFIED] electron_runner: native startup exception 0x80000003; use npm run check in ordinary Windows PowerShell'
+        : '  [FAIL] electron_runner: no structured result emitted')
       if (electronStage.stderr.trim()) console.error(electronStage.stderr.trim())
     }
 
     const nodeFailed = nodeStage.checks.some(c => c.status === 'FAIL')
     const nodeBlocked = nodeStage.checks.some(c => c.status === 'BLOCKED/UNVERIFIED')
-    const electronFailed =
+    const electronBlocked = !Array.isArray(electronStage.results) && electronStage.code != null && (electronStage.code >>> 0) === 0x80000003
+    const electronFailed = !electronBlocked && (
       electronStage.code !== 0 ||
       !Array.isArray(electronStage.results) ||
-      electronStage.results.some(r => r.status === 'FAIL')
+      electronStage.results.some(r => r.status === 'FAIL'))
 
     console.log('')
     if (nodeFailed || electronFailed) {
       console.log('Overall Verification: FAIL')
       process.exitCode = 1
+    } else if (electronBlocked) {
+      console.log('Overall Verification: BLOCKED/UNVERIFIED (native Electron startup; desktop accuracy not measured)')
+      process.exitCode = 1
     } else if (nodeBlocked && requireLive) {
       console.log('Overall Verification: BLOCKED/UNVERIFIED (--require-live set -> exiting 1)')
       process.exitCode = 1
     } else if (nodeBlocked) {
-      console.log('Overall Verification: PASS (disposable/multi-monitor) | BLOCKED/UNVERIFIED (live Gemini: GEMINI_API_KEY not set)')
+      console.log('Overall Verification: PASS (disposable/multi-monitor) | BLOCKED/UNVERIFIED (live Gemini prerequisites unavailable)')
     } else {
       console.log('Overall Verification: PASS (live Gemini + disposable/multi-monitor)')
     }

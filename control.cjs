@@ -117,13 +117,14 @@ function native(){
  const currThreadId=kernel.func('uint32_t GetCurrentThreadId()')
  const monitorFromPoint=fn('uintptr_t MonitorFromPoint(int64_t,uint32_t)')
  const getMonitorInfo=fn('int GetMonitorInfoW(uintptr_t,void *)')
- const move=fn('int SetCursorPos(int,int)')
- const pos=fn('int GetCursorPos(void *)')
+ const move=fn('int SetPhysicalCursorPos(int,int)')
+ const pos=fn('int GetPhysicalCursorPos(void *)')
  const down=fn('int16_t GetAsyncKeyState(int)')
  const send=fn('uint32_t SendInput(uint32_t,void *,int)')
  const mapVk=fn('uint32_t MapVirtualKeyW(uint32_t,uint32_t)')
  const iconic=fn('int IsIconic(uintptr_t)')
  const thread=fn('uint32_t GetWindowThreadProcessId(uintptr_t,void *)')
+ const guiThreadInfo=fn('int GetGUIThreadInfo(uint32_t,void *)')
  const WATCH_KEYS=[[1,'Left mouse'],[2,'Right mouse'],[4,'Middle mouse'],[16,'Shift'],[17,'Ctrl'],[18,'Alt'],[91,'Win'],[92,'Win']]
  const MODIFIER_VKS=new Set([0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5])
  const recentSyntheticModifiers=new Map()
@@ -177,7 +178,8 @@ function native(){
   b.writeUInt32LE((spec.extended?1:0)|(up?2:0),12)
   input(b)
   if(MODIFIER_VKS.has(spec.vk)){
-   recentSyntheticModifiers.set(spec.vk,{ext:Boolean(spec.extended),ts:Date.now()})
+   if(up)recentSyntheticModifiers.delete(spec.vk)
+   else recentSyntheticModifiers.set(spec.vk,{ext:Boolean(spec.extended),ts:Date.now()})
   }
  }
  function heldKeys(){
@@ -190,11 +192,10 @@ function native(){
  function releaseSynthetic(){
   const now=Date.now()
   let released=false
-  const candidates=[[0x11,false],[0xA2,false],[0xA3,true],[0x5B,true],[0x5C,true],[0x10,false],[0x12,false]]
-  for(const [vk,ext] of candidates){
-   const rec=recentSyntheticModifiers.get(vk)||(vk===0xA2||vk===0xA3?recentSyntheticModifiers.get(0x11):null)
-   if(rec&&now-rec.ts<=30000&&down(vk)<0){
-    try{sendVk({vk,extended:ext},true);released=true}catch{}
+  for(const [vk,rec] of recentSyntheticModifiers){
+   if(down(vk)>=0){recentSyntheticModifiers.delete(vk);continue}
+   if(now-rec.ts<=30000){
+    try{sendVk({vk,extended:rec.ext},true);released=true}catch{}
    }
   }
   return released
@@ -211,6 +212,12 @@ function native(){
    return {x,y,width,height,pid:pid.readUInt32LE()}
   },
   focus,active,
+  focusToken(){
+   // GUITHREADINFO on the packaged Windows x64 target. Only HWND identity, never field contents.
+   const b=Buffer.alloc(72);b.writeUInt32LE(b.length,0)
+   if(!guiThreadInfo(0,b))return null
+   return b.readBigUInt64LE(16).toString()
+  },
   raise:hwnd=>hwnd?Boolean(setWindowPos(hwnd,-1,0,0,0,0,0x0001|0x0002|0x0010|0x0040)):false,
   className,
   title,
@@ -241,7 +248,9 @@ function native(){
   button(pressed){mouseFlag(pressed?2:4)},
   rightButton(pressed){mouseFlag(pressed?8:16)},
   wheel(deltaY){
-   const total=normalizeWheelDelta(deltaY)
+   // perform() already normalized the model's delta; do not re-expand a partial notch.
+   const total=Math.max(-1200,Math.min(1200,Math.round(Number(deltaY))))
+   if(!Number.isFinite(total)||!total)return
    const sign=Math.sign(total)
    let rem=Math.abs(total)
    while(rem>0){
@@ -284,11 +293,15 @@ async function perform(io,item,signal,hooks){
  function isFocusedTarget(){
   const fg=io.active()
   if(fg===id)return true
-  if(shellTarget)return true
+  if(shellTarget)return fg===id||Boolean(io.isShell?.(fg))
   if(samePidPopup&&fg){
    try{return io.bounds(fg).pid===bounds.pid}catch{return false}
   }
   return false
+ }
+ function focusToken(){try{return io.focusToken?.()??null}catch{return null}}
+ function requireSubmitFocus(token){
+  if(!same(io.bounds(id),bounds)||io.active()!==id||(token!==null&&focusToken()!==token))throw Error('Focus changed before submission; text was entered but Enter was not sent.')
  }
  async function waitFocus(){
   if(isFocusedTarget())return
@@ -333,9 +346,11 @@ async function perform(io,item,signal,hooks){
    if(!same(io.bounds(id),bounds))throw Error('Invalid request')
    await waitFocus()
    signal.throwIfAborted()
-   if(!same(io.bounds(id),bounds)||(!shellTarget&&!isFocusedTarget()))throw Error('Window changed')
+   if(!same(io.bounds(id),bounds)||(!isFocusedTarget()))throw Error('Window changed')
   }
   await ensureInputClear()
+  if(hooks?.beforeDispatch){await hooks.beforeDispatch();signal.throwIfAborted();await ensureInputClear()}
+  if(!spec.global&&(!same(io.bounds(id),bounds)||(!isFocusedTarget())))throw Error('Window changed')
   io.key(spec.vks)
   return
  }
@@ -343,12 +358,18 @@ async function perform(io,item,signal,hooks){
   if(!same(io.bounds(id),bounds))throw Error('Invalid request')
   await waitFocus()
   signal.throwIfAborted()
-  if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
+  if(!same(io.bounds(id),bounds)||(!isFocusedTarget()))throw Error('Window changed')
   await ensureInputClear()
+  if(hooks?.beforeDispatch){await hooks.beforeDispatch();signal.throwIfAborted();await ensureInputClear()}
+  if(!same(io.bounds(id),bounds)||(!isFocusedTarget()))throw Error('Window changed')
+  const token=focusToken()
   io.type(plan.text)
   if(plan.submit){
    await wait(TIMINGS.submitPauseMs)
    signal.throwIfAborted()
+   requireSubmitFocus(token)
+   await ensureInputClear()
+   requireSubmitFocus(token)
    io.key(KEY_SPECS.Enter.vks)
   }
   return
@@ -358,7 +379,7 @@ async function perform(io,item,signal,hooks){
  const end=plan.action==='drag'?(item.endPoint||target(bounds,plan.toX,plan.toY)):start
  function checkIntegrity(){
   signal.throwIfAborted()
-  if(!same(io.bounds(id),bounds)||!isFocusedTarget())throw Error('Window changed')
+  if(!same(io.bounds(id),bounds)||(!shellTarget&&!isFocusedTarget()))throw Error('Window changed')
  }
  function guard(p){
   checkIntegrity()
@@ -436,6 +457,18 @@ async function perform(io,item,signal,hooks){
  check()
  guard(start)
  await ensureInputClear()
+ check()
+ guard(start)
+ function requireExactPoint(point){
+  const actual=io.pos()
+  if(Math.hypot(actual.x-point.x,actual.y-point.y)>1)throw Error('Pointer could not reach the exact target')
+  return actual
+ }
+ guard(requireExactPoint(start))
+ if(hooks?.beforeDispatch){
+  await hooks.beforeDispatch()
+  signal.throwIfAborted();check();await ensureInputClear();check();guard(requireExactPoint(start))
+ }
  if(plan.action==='right_click'){
   hooks?.onClick?.(start,plan.action)
   io.rightButton(true)
@@ -443,17 +476,14 @@ async function perform(io,item,signal,hooks){
  }else if(plan.action==='scroll'){
   hooks?.onClick?.(start,plan.action)
   const total=normalizeWheelDelta(plan.deltaY)
-  const notches=Math.max(1,Math.min(10,Math.ceil(Math.abs(total)/120)))
-  const sign=Math.sign(total)
-  const stepDelta=Math.round(total/notches)
-  if(notches>1&&stepDelta!==0){
-   for(let i=0;i<notches;i++){
-    signal.throwIfAborted()
-    io.wheel(sign*Math.min(120,Math.max(1,Math.abs(stepDelta))))
-    if(i+1<notches)await wait(TIMINGS.wheelNotchGapMs)
-   }
-  }else{
-   io.wheel(total)
+  let remaining=Math.abs(total)
+  while(remaining>0){
+   signal.throwIfAborted()
+   check();guard(requireExactPoint(start))
+   const delta=Math.min(120,remaining)
+   io.wheel(Math.sign(total)*delta)
+   remaining-=delta
+   if(remaining>0)await wait(TIMINGS.wheelNotchGapMs)
   }
  }else if(plan.action==='double_click'){
   const hold=Math.max(TIMINGS.leftClickHoldMs,Number(hooks?.holdMs)||0)
@@ -462,7 +492,9 @@ async function perform(io,item,signal,hooks){
   try{await wait(hold)}finally{io.button(false)}
   await wait(TIMINGS.doubleClickGapMs)
   check()
-  guard(start)
+  guard(requireExactPoint(start))
+  await ensureInputClear()
+  guard(requireExactPoint(start))
   io.button(true)
   try{await wait(hold)}finally{io.button(false)}
  }else{
@@ -485,6 +517,7 @@ async function perform(io,item,signal,hooks){
      last=pt
      hooks?.onStep?.(pt)
     }
+    requireExactPoint(end)
     hooks?.onClick?.(end,plan.action)
    }else{
     await wait(Math.max(TIMINGS.leftClickHoldMs,Number(hooks?.holdMs)||0))
@@ -495,10 +528,15 @@ async function perform(io,item,signal,hooks){
    check()
    guard(start)
    await ensureInputClear()
+   guard(requireExactPoint(start))
+   const token=focusToken()
    io.type(plan.text)
    if(plan.submit){
     await wait(TIMINGS.submitPauseMs)
     signal.throwIfAborted()
+    requireSubmitFocus(token)
+    await ensureInputClear()
+    requireSubmitFocus(token)
     io.key(KEY_SPECS.Enter.vks)
    }
   }

@@ -26,12 +26,13 @@ function computeFrameDiff(beforeSnap, afterSnap, normPoint = null, radiusNorm = 
     beforeSnap.height !== afterSnap.height ||
     beforeSnap.bitmap.length !== afterSnap.bitmap.length
   ) {
-    return { valid: true, overallPct: 100, regionPct: 100 }
+    return { valid: false, overallPct: 0, regionPct: 0 }
   }
   const { width, height } = beforeSnap
   const a = beforeSnap.bitmap
   const b = afterSnap.bitmap
-  const totalPixels = Math.max(1, width * height)
+  if (!width || !height || a.length !== width * height * 4 || b.length !== a.length) return {valid:false,overallPct:0,regionPct:0}
+  const totalPixels = width * height
   const hasRegion = Boolean(
     normPoint &&
     Number.isFinite(normPoint.x) &&
@@ -82,18 +83,19 @@ function titleMatchesQuery(title, expected) {
   const haystack = String(title).toLowerCase()
   const raw = String(expected).trim().toLowerCase()
   if (!raw) return false
-  if (haystack.includes(raw)) return true
+  if (haystack===raw) return true
+  const titleTokens=new Set(haystack.split(/[^\p{L}\p{N}]+/u).filter(Boolean))
   const rawTokens = raw
-    .split(/[^a-z0-9]+/i)
+    .split(/[^\p{L}\p{N}]+/u)
     .map(t => t.trim())
     .filter(t => t.length >= 3)
   const tokens = rawTokens.filter(t => !TITLE_FILLER_WORDS.has(t))
   const effective = tokens.length > 0 ? tokens : rawTokens
   if (!effective.length) return false
-  return effective.every(tok => haystack.includes(tok))
+  return effective.every(tok => titleTokens.has(tok))
 }
 
-function evaluateActionVerification({ action, before, after, normPoint = null, expectedTitle = '' }) {
+function evaluateActionVerification({ action, before, after, normPoint = null, expectedTitle = '', activeOnly = false }) {
   const diff = computeFrameDiff(before?.frame, after?.frame, normPoint)
   const activeChanged = Boolean(before?.activeHwnd !== after?.activeHwnd)
   const titleChanged = String(before?.activeTitle || '') !== String(after?.activeTitle || '')
@@ -104,7 +106,7 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
   if (expectedTitle) {
     const matchedActive = titleMatchesQuery(after?.activeTitle, expectedTitle)
     const matchedList = (after?.windowTitles || []).some(t => titleMatchesQuery(t, expectedTitle))
-    if (matchedActive || matchedList) {
+    if (matchedActive || (!activeOnly && matchedList)) {
       return {
         verified: true,
         reason: matchedActive
@@ -129,7 +131,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
   if (action === 'scroll') {
     if (diff.valid && (diff.regionPct >= 0.45 || diff.overallPct >= 0.6)) {
       return {
-        verified: true,
+        verified: false,
+          observed: true,
         reason: `Screen scrolled (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
         activeTitle: after?.activeTitle || '',
         newWindows,
@@ -156,7 +159,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
         ? 'Target window moved, resized, or minimized.'
         : `Window changed to "${after?.activeTitle || 'new view'}".`
     return {
-      verified: true,
+      verified: false,
+          observed: true,
       screenShifted: true,
       reason: why,
       activeTitle: after?.activeTitle || '',
@@ -169,7 +173,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
   // Only key actions (e.g. Alt+Tab, Win+D) should treat pure focus change without title/bounds/pixel change as verified.
   if (action === 'key' && activeChanged) {
     return {
-      verified: true,
+      verified: false,
+          observed: true,
       screenShifted: true,
       reason: 'Foreground window changed.',
       activeTitle: after?.activeTitle || '',
@@ -184,7 +189,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
     if (isClickAction) {
       if (diff.regionPct >= 0.6) {
         return {
-          verified: true,
+          verified: false,
+          observed: true,
           screenShifted: false,
           reason: `Target area updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
           activeTitle: after?.activeTitle || '',
@@ -195,7 +201,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
       }
       if (diff.overallPct >= 3.0) {
         return {
-          verified: true,
+          verified: false,
+          observed: true,
           screenShifted: true,
           reason: `View updated (screen ${diff.overallPct}%, region ${diff.regionPct}%).`,
           activeTitle: after?.activeTitle || '',
@@ -206,7 +213,8 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
       }
     } else if (diff.regionPct >= 0.45 || diff.overallPct >= 0.8) {
       return {
-        verified: true,
+        verified: false,
+          observed: true,
         screenShifted: diff.overallPct >= 1.5,
         reason: `Screen updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
         activeTitle: after?.activeTitle || '',
@@ -240,10 +248,13 @@ async function runWithVerificationLoop({
   settleMs = 180,
   retryBackoffMs = 110,
   delayFn = delay,
-  shouldRetry = null
+  shouldRetry = null,
+  observationPolls = 1,
+  preferSemantic = false
 }) {
   const limit = Math.max(1, Math.min(5, Math.floor(maxAttempts) || 1))
-  const before = captureState ? await captureState() : null
+  signal?.throwIfAborted()
+  let attempted = 0
   let lastVerdict = { verified: false, reason: 'Verification did not run.' }
 
   for (let attempt = 1; attempt <= limit; attempt++) {
@@ -251,18 +262,30 @@ async function runWithVerificationLoop({
     if (attempt > 1) {
       onStatus?.({ state: 'retrying', attempt, maxAttempts: limit, reason: lastVerdict.reason })
     }
+    const before = captureState ? await captureState() : null
+    signal?.throwIfAborted()
+    attempted = attempt
     await execute(attempt)
     if (settleMs > 0) {
       await delayFn(settleMs, null, { signal })
     }
     signal?.throwIfAborted()
-    const after = captureState ? await captureState() : null
-    lastVerdict = evaluate(before, after, attempt)
+    let observedVerdict=null
+    for(let poll=0;poll<Math.max(1,Math.min(5,observationPolls));poll++){
+      signal?.throwIfAborted()
+      const after = captureState ? await captureState() : null
+      signal?.throwIfAborted()
+      lastVerdict = evaluate(before, after, attempt)
+      if(lastVerdict.observed)observedVerdict=lastVerdict
+      if(lastVerdict.verified||(!preferSemantic&&lastVerdict.observed))break
+      if(poll+1<observationPolls)await delayFn(250,null,{signal})
+    }
+    if(!lastVerdict.verified&&observedVerdict)lastVerdict=observedVerdict
     if (lastVerdict.verified) {
       onStatus?.({ state: 'verified', attempt, maxAttempts: limit, reason: lastVerdict.reason })
       return { ...lastVerdict, attempts: attempt, maxAttempts: limit }
     }
-    if (shouldRetry && !shouldRetry(lastVerdict, attempt)) {
+    if (lastVerdict.observed || (shouldRetry && !shouldRetry(lastVerdict, attempt))) {
       break
     }
     if (attempt < limit && retryBackoffMs > 0) {
@@ -270,8 +293,8 @@ async function runWithVerificationLoop({
     }
   }
 
-  onStatus?.({ state: 'unverified', attempt: limit, maxAttempts: limit, reason: lastVerdict.reason })
-  return { ...lastVerdict, attempts: limit, maxAttempts: limit }
+  onStatus?.({ state: lastVerdict.observed?'observed':'unverified', attempt: attempted, maxAttempts: limit, reason: lastVerdict.reason })
+  return { ...lastVerdict, attempts: attempted, maxAttempts: limit }
 }
 
 module.exports = {

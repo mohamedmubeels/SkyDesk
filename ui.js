@@ -765,7 +765,10 @@ function release(closeCtx=true){
  $('voice').setAttribute('aria-pressed','false')
  syncWakePause()
 }
+let reconnectTimer=null
 function cancel(){
+ clearTimeout(reconnectTimer)
+ reconnectTimer=null
  version++
  conversation=speaking=false
  clearTimeout(reviewTimer)
@@ -779,6 +782,11 @@ function cancel(){
  message('')
 }
 desk.on('stop',cancel)
+desk.on('task-progress',state=>{
+ if(liveActive||!state)return
+ if(state.phase==='executing')message('Executing '+String(state.action||'action').replaceAll('_',' ')+' (step '+(state.actions+1)+').')
+ else if(state.phase==='observing')message('Inspecting screen'+(state.actions?' after '+state.actions+' action(s)':'')+'.')
+})
 desk.on('expand',()=>{compact(false);$('prompt').focus()})
 desk.on('live-event',ev=>{
  if(!liveActive||!ev)return
@@ -812,6 +820,7 @@ desk.on('live-event',ev=>{
  }
  if(ev.type==='turn-complete'){commitLiveTurn();return}
  if(ev.type==='go-away'){
+  if(liveState)liveState.goAway=true
   liveWarning='Live session ending soon'+(ev.timeLeft?' ('+ev.timeLeft+')':'')+' — tap mic to reconnect.'
   renderLiveOutput()
   return
@@ -819,9 +828,21 @@ desk.on('live-event',ev=>{
  if(ev.type==='error'||ev.type==='closed'){
   commitLiveTurn()
   const msg=ev.message||(ev.type==='error'?'Live voice connection failed.':'Live voice ended.')
+  const reconnect=(ev.type==='error'||liveState?.goAway)&&!liveState?.reconnectAttempt&&$('review').hidden&&!/key|quota|permission|unauthoriz|403|401/i.test(msg)
+  const reconnectSource=source
+  const reconnectMode=Boolean(liveState?.autoAct)
   teardownLive(false)
   working(false)
-  message(msg)
+  message(reconnect?msg+' Reconnecting once; previous actions will not be replayed.':msg)
+  if(reconnect){
+   const guard=version
+   clearTimeout(reconnectTimer)
+   reconnectTimer=setTimeout(()=>{
+    reconnectTimer=null
+    if(guard!==version||liveActive||source!==reconnectSource)return
+    startDuplexLive({autoAct:reconnectMode,reconnectAttempt:true})
+   },1000)
+  }
  }
 })
 document.onkeydown=e=>{
@@ -921,7 +942,9 @@ async function finish(){
  }catch{if(id===version){working(false);message('No audio captured. Try a longer recording.')}}
  finally{try{ctx.close()}catch{}}
 }
-async function startDuplexLive({autoScreen=false,autoAct=false,forceScreen=false}={}){
+async function startDuplexLive({autoScreen=false,autoAct=false,forceScreen=false,reconnectAttempt=false}={}){
+ clearTimeout(reconnectTimer)
+ reconnectTimer=null
  const id=++version
  speaking=false
  speechSynthesis.cancel()
@@ -968,7 +991,7 @@ async function startDuplexLive({autoScreen=false,autoAct=false,forceScreen=false
   const silentGain=captureCtx.createGain()
   silentGain.gain.value=0
   silentGain.connect(captureCtx.destination)
-  liveState={captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
+  liveState={reconnectAttempt,autoAct,captureCtx,stream,workletNode:null,processorNode:null,silentGain,playCtx,nextPlayTime:0,activeSources:new Set()}
   liveActive=true
   working(true)
   userTranscript=''

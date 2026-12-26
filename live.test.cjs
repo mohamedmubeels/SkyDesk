@@ -56,6 +56,21 @@ async function flushMicrotasks(){
  await new Promise(r=>setImmediate(r))
 }
 
+test('live tool cancellation is surfaced, malformed calls are excluded, and backpressure rejects unsent frames',async()=>{
+ const {MockWebSocket,sockets}=makeMockWebSocket()
+ const events=[]
+ const live=createLiveSession({key:'test-key',WebSocketImpl:MockWebSocket,onEvent:ev=>events.push(ev)})
+ const ready=live.start();sockets[0].open();sockets[0].serverMessage({setupComplete:{}});await ready
+ sockets[0].serverMessage({toolCall:{functionCalls:[null,{name:'press_key',id:'one',args:{key:'Enter'}}]}})
+ sockets[0].serverMessage({toolCallCancellation:{ids:['one']}})
+ await flushMicrotasks()
+ assert.equal(events.find(e=>e.type==='tool-call').functionCalls.length,1)
+ assert.deepEqual(events.find(e=>e.type==='tool-cancelled').ids,['one'])
+ sockets[0].bufferedAmount=5*1024*1024
+ assert.equal(live.sendVideo('AAAA'),false)
+ live.close()
+})
+
 test('redactSecrets strips key, access_token, and AIza tokens (including underscore-prefixed)',()=>{
  const raw='wss://example.test/ws?foo=1&key=AIzaSyFakeSecret123&access_token=ya29.secret-tok failed with AIzaSyAnotherKey_99 and prefix_AIzaSyTest123'
  const clean=redactSecrets(raw)
@@ -67,6 +82,11 @@ test('redactSecrets strips key, access_token, and AIza tokens (including undersc
  assert.match(clean,/access_token=\[REDACTED\]/)
  assert.match(clean,/failed with \[REDACTED\]/)
  assert.match(clean,/prefix_\[REDACTED\]/)
+})
+
+test('redactSecrets also strips AQ-format Gemini credentials',()=>{
+ const fake='AQ.'+'exampleOnly_'.repeat(4)
+ assert.equal(redactSecrets('Failed: '+fake),'Failed: [REDACTED]')
 })
 
 test('createLiveSession validates key and WebSocketImpl',()=>{
@@ -749,4 +769,374 @@ test('AC1/AC4/AC5 UI: defaults, persistence, wake-triggered flow, and shortcut c
   await browser.close()
   await new Promise(r=>server.close(r))
  }
+})
+
+test('createLiveFramePump serializes force=true captures and epoch-guards stale pre-action frames',async()=>{
+ const {createLiveFramePump}=require('./main.cjs')
+ let resolveFirstCapture
+ let captureCalls=0
+ const sentVideos=[]
+ const pump=createLiveFramePump({
+  hasScreen:true,
+  isActive:()=>true,
+  isToolRunning:()=>false,
+  isDesktopBusy:()=>false,
+  captureLiveFrame:()=>{
+   captureCalls++
+   if(captureCalls===1){
+    return new Promise(r=>{resolveFirstCapture=r})
+   }
+   return Promise.resolve({
+    jpegBase64:'POST_ACTION_JPEG',
+    signature:'sig-post',
+    reference:{capturedAt:2000,label:'post'}
+   })
+  },
+  sendVideo:(b64,mime)=>{sentVideos.push({b64,mime});return true},
+  now:()=>2000
+ })
+
+ // Start background non-forced capture that hangs in flight
+ const bgPromise=pump.pump(false)
+ assert.equal(captureCalls,1)
+ assert.equal(pump.isCapturing(),true)
+
+ // Concurrent non-forced pump skips immediately while in flight
+ assert.equal(await pump.pump(false),false)
+ assert.equal(captureCalls,1)
+
+ // Screen action mutates state, invalidates epoch, and awaits forced post-action capture
+ pump.invalidate({clearReference:true})
+ const forcedPromise=pump.pump(true)
+
+ // Stale pre-action capture finishes; must NOT sendVideo or overwrite sentReference/lastLiveSig
+ resolveFirstCapture({
+  jpegBase64:'STALE_PRE_ACTION_JPEG',
+  signature:'sig-pre',
+  reference:{capturedAt:1000,label:'pre'}
+ })
+ assert.equal(await bgPromise,false)
+ assert.equal(await forcedPromise,true)
+ assert.equal(captureCalls,2)
+ assert.deepEqual(sentVideos,[{b64:'POST_ACTION_JPEG',mime:'image/jpeg'}])
+ assert.equal(pump.getLastSignature(),'sig-post')
+ assert.deepEqual(pump.getSentReference(),{capturedAt:2000,label:'post'})
+})
+
+test('createLiveToolCoordinator defers turnActions/mutated past skipped and canceled/expired reviews and delivers post-action frame before tool results',async()=>{
+ const {createLiveFramePump,createLiveToolCoordinator,isApprovedReviewOutcome}=require('./main.cjs')
+ const {createReviewGate}=require('./review-gate.cjs')
+ const controller=new AbortController()
+ const events=[]
+ let frameSeq=0
+ const sentVideos=[]
+ const sentResponses=[]
+ let toolCoordinator
+
+ const livePump=createLiveFramePump({
+  hasScreen:true,
+  isActive:()=>true,
+  isToolRunning:()=>Boolean(toolCoordinator?.isRunning()),
+  isDesktopBusy:()=>false,
+  captureLiveFrame:async()=>{
+   frameSeq++
+   const tag=`frame-${frameSeq}`
+   events.push(`capture:${tag}`)
+   return {
+    jpegBase64:`JPEG_${tag}`,
+    signature:`sig-${tag}`,
+    reference:{capturedAt:Date.now(),tag}
+   }
+  },
+  sendVideo:(b64)=>{
+   events.push(`sendVideo:${b64}`)
+   sentVideos.push(b64)
+   return true
+  }
+ })
+ await livePump.pump(true)
+ const initialRef=livePump.getSentReference()
+ assert.equal(initialRef.tag,'frame-1')
+
+ let pendingReview=true
+ let activeGate=null
+ let staging=false
+ let autoAct=false
+ const desktop={
+  hasPending:()=>pendingReview,
+  clear:()=>{},
+  stageReview:async()=>({review:true,action:'click',text:'Target'}),
+  executeNow:async(_src,plan)=>{
+   events.push(`execute:${plan.action}`)
+   return {text:'Clicked.',observed:true,verified:true}
+  }
+ }
+
+ toolCoordinator=createLiveToolCoordinator({
+  source:'screen:1:0',
+  hasScreen:true,
+  getAutoAct:()=>autoAct,
+  signal:controller.signal,
+  desktop,
+  livePump,
+  sendToolResults:res=>{
+   events.push(`sendToolResults:${res[0]?.response?.result}`)
+   sentResponses.push(res)
+  },
+  getReviewGate:()=>activeGate,
+  setReviewGate:g=>{activeGate=g},
+  isStagingReview:()=>staging,
+  setStagingReview:v=>{staging=v},
+  createReviewGateFn:(sig,opts)=>createReviewGate(sig,opts)
+ })
+
+ // 1. Skipped due to desktop.hasPending() must NOT increment turnActions or trigger forced pump
+ for(let i=0;i<14;i++){
+  await toolCoordinator.enqueueToolCall({
+   functionCalls:[{id:`skip-${i}`,name:'click_on_screen',args:{x:100+i,y:200,description:'skip'}}]
+  })
+ }
+ assert.equal(toolCoordinator.getTurnActions(),0)
+ assert.equal(sentVideos.length,1)
+ assert.equal(livePump.getSentReference(),initialRef)
+ assert.match(sentResponses.at(-1)[0].response.result,/Skipped/)
+
+ // 2. Canceled and expired review gates must NOT increment turnActions or trigger forced pump
+ pendingReview=false
+ const nonApprovedOutcomes=[
+  'Review canceled. No action sent.',
+  'Preview expired. No action sent.',
+  'Approval timed out. Inspect the screen before retrying.'
+ ]
+ for(let i=0;i<nonApprovedOutcomes.length;i++){
+  const p=toolCoordinator.enqueueToolCall({
+   functionCalls:[{id:`cancel-${i}`,name:'click_on_screen',args:{x:300+i,y:200,description:'cancel'}}]
+  })
+  while(!activeGate)await flushMicrotasks()
+  activeGate.finish(nonApprovedOutcomes[i])
+  await p
+ }
+ assert.equal(toolCoordinator.getTurnActions(),0)
+ assert.equal(sentVideos.length,1)
+ assert.equal(livePump.getSentReference(),initialRef)
+ assert.equal(isApprovedReviewOutcome('Clicked.',{approved:false}),false)
+
+ // 3. Approved review increments turnActions, marks mutated, captures fresh post-action frame BEFORE sendToolResults
+ events.length=0
+ const approvedBatch=toolCoordinator.enqueueToolCall({
+  functionCalls:[{id:'approve-1',name:'click_on_screen',args:{x:400,y:250,description:'apply'}}]
+ })
+ while(!activeGate)await flushMicrotasks()
+ activeGate.approved=true
+ activeGate.finish('Clicked. (Verified: Title changed)')
+ await approvedBatch
+ assert.equal(toolCoordinator.getTurnActions(),1)
+ assert.equal(livePump.getSentReference().tag,'frame-2')
+ assert.deepEqual(events,[
+  'capture:frame-2',
+  'sendVideo:JPEG_frame-2',
+  'sendToolResults:Clicked. (Verified: Title changed)'
+ ])
+
+ // 4. Reaching 12 actually dispatched actions blocks the 13th
+ autoAct=true
+ for(let i=1;i<12;i++){
+  await toolCoordinator.enqueueToolCall({
+   functionCalls:[{id:`auto-${i}`,name:'click_on_screen',args:{x:500+i,y:300,description:`auto-${i}`}}]
+  })
+ }
+ assert.equal(toolCoordinator.getTurnActions(),12)
+ await toolCoordinator.enqueueToolCall({
+  functionCalls:[{id:'auto-13',name:'click_on_screen',args:{x:600,y:300,description:'over limit'}}]
+ })
+ assert.match(sentResponses.at(-1)[0].response.result,/Action limit reached for this turn/)
+ assert.equal(toolCoordinator.getTurnActions(),12)
+})
+
+test('live stale-target rejection requires a new observation and bounds failed attempts',async()=>{
+ const {createLiveToolCoordinator}=require('./main.cjs')
+ let seq=1,reference={tag:seq},inputs=0,pumps=0,results=[]
+ const coordinator=createLiveToolCoordinator({source:'screen:1:0',hasScreen:true,getAutoAct:()=>true,signal:new AbortController().signal,
+  desktop:{executeNow:async()=>{inputs++;throw Object.assign(Error('Wrong target'),{code:'STALE_FRAME'})}},
+  livePump:{getSentReference:()=>reference,invalidate:opts=>{if(opts?.clearReference)reference=null},pump:async()=>{pumps++;reference={tag:++seq};return true}},
+  sendToolResults:r=>results.push(r)
+ })
+ const call=i=>({id:`ground-${i}`,name:'click_on_screen',args:{x:100,y:200,description:'Save'}})
+ for(let i=0;i<12;i++)await coordinator.enqueueToolCall({functionCalls:[call(i)]})
+ assert.equal(inputs,12);assert.equal(pumps,12);assert.equal(coordinator.getTurnActions(),0)
+ await coordinator.enqueueToolCall({functionCalls:[call(12)]})
+ assert.equal(inputs,12);assert.match(results.at(-1)[0].response.result,/Failed attempt limit/)
+ await coordinator.onTurnComplete()
+ await coordinator.enqueueToolCall({functionCalls:[call(13)]})
+ assert.equal(inputs,13);assert.equal(pumps,13)
+})
+
+test('resolveOpenUrlVerifyQuery and open_url handle ms-settings: and skip polling for hostless URIs',async()=>{
+ const {resolveOpenUrlVerifyQuery,createLiveFramePump,createLiveToolCoordinator}=require('./main.cjs')
+ assert.equal(resolveOpenUrlVerifyQuery('ms-settings:display'),'Settings')
+ assert.equal(resolveOpenUrlVerifyQuery('MS-SETTINGS:bluetooth'),'Settings')
+ assert.equal(resolveOpenUrlVerifyQuery('ms-settings:'),'Settings')
+ assert.equal(resolveOpenUrlVerifyQuery('mailto:user@example.com'),'')
+ assert.equal(resolveOpenUrlVerifyQuery('file:///C:/Users/me/report.pdf'),'')
+ assert.equal(resolveOpenUrlVerifyQuery('https://www.github.com/openai'),'github')
+ assert.equal(resolveOpenUrlVerifyQuery('http://localhost:3000/app'),'localhost')
+ assert.equal(resolveOpenUrlVerifyQuery('javascript:alert(1)'),'')
+
+ const verifyCalls=[]
+ const sentResponses=[]
+ const controller=new AbortController()
+ const livePump=createLiveFramePump({
+  hasScreen:true,
+  isActive:()=>true,
+  captureLiveFrame:async()=>({jpegBase64:'J',signature:'s',reference:{capturedAt:Date.now()}}),
+  sendVideo:()=>true
+ })
+ const desktop={
+  verifyState:async(_src,query)=>{
+   verifyCalls.push(query)
+   return {verified:true,reason:`Active window matched "${query}"`}
+  }
+ }
+ const coordinator=createLiveToolCoordinator({
+  source:'screen:1:0',
+  hasScreen:true,
+  signal:controller.signal,
+  desktop,
+  livePump,
+  sendToolResults:res=>sentResponses.push(res),
+  openUrl:async raw=>`Opened ${raw}.`
+ })
+
+ await coordinator.enqueueToolCall({
+  functionCalls:[{id:'url-settings',name:'open_url',args:{url:'ms-settings:display'}}]
+ })
+ assert.deepEqual(verifyCalls,['Settings'])
+ assert.match(sentResponses.at(-1)[0].response.result,/Matching active title/)
+
+ const t0=Date.now()
+ await coordinator.enqueueToolCall({
+  functionCalls:[{id:'url-mailto',name:'open_url',args:{url:'mailto:user@example.com'}}]
+ })
+ await coordinator.enqueueToolCall({
+  functionCalls:[{id:'url-file',name:'open_url',args:{url:'file:///C:/Users/me/report.pdf'}}]
+ })
+ const elapsed=Date.now()-t0
+ assert.deepEqual(verifyCalls,['Settings'])
+ assert(elapsed<800,`Expected hostless URIs to skip polling delay, took ${elapsed}ms`)
+ assert.equal(sentResponses.at(-2)[0].response.result,'Opened mailto:user@example.com.')
+ assert.equal(sentResponses.at(-1)[0].response.result,'Opened file:///C:/Users/me/report.pdf.')
+})
+
+test('canceling or interrupting a pending review does not pollute turnAttempts and allows retrying on the same frame',async()=>{
+ const {createLiveToolCoordinator}=require('./main.cjs')
+ const {createReviewGate}=require('./review-gate.cjs')
+ const controller=new AbortController()
+ const sameFrameRef={capturedAt:Date.now(),tag:'same-frame'}
+ let activeGate=null
+ let staging=false
+ let reqController=null
+ const sentResponses=[]
+ const coordinator=createLiveToolCoordinator({
+  source:'screen:1:0',
+  hasScreen:true,
+  getAutoAct:()=>false,
+  signal:controller.signal,
+  desktop:{
+   hasPending:()=>false,
+   clear:()=>{},
+   stageReview:async()=>({review:true,action:'review',text:'Retryable'})
+  },
+  livePump:{
+   getSentReference:()=>sameFrameRef,
+   invalidate:()=>{},
+   pump:async()=>true
+  },
+  sendToolResults:res=>sentResponses.push(res),
+  abortRequest:()=>reqController?.abort(),
+  createRequestController:()=>reqController=new AbortController(),
+  getReviewGate:()=>activeGate,
+  setReviewGate:g=>{activeGate=g},
+  isStagingReview:()=>staging,
+  setStagingReview:v=>{staging=v},
+  createReviewGateFn:(sig,opts)=>createReviewGate(sig,opts)
+ })
+
+ // 1. Cancel a pending press_key review, then retry the identical key on the same frame and approve
+ const p1=coordinator.enqueueToolCall({
+  functionCalls:[{id:'key-cancel',name:'press_key',args:{key:'Enter',description:'Submit'}}]
+ })
+ while(!activeGate)await flushMicrotasks()
+ activeGate.finish('Review canceled. No action sent.')
+ await p1
+ assert.equal(coordinator.getTurnActions(),0)
+
+ const p2=coordinator.enqueueToolCall({
+  functionCalls:[{id:'key-retry',name:'press_key',args:{key:'Enter',description:'Submit'}}]
+ })
+ while(!activeGate)await flushMicrotasks()
+ activeGate.approved=true
+ activeGate.finish('Pressed Enter.')
+ await p2
+ assert.equal(sentResponses.at(-1)[0].response.result,'Pressed Enter.')
+ assert.equal(coordinator.getTurnActions(),1)
+
+ // 2. Interrupt a pending click_on_screen review via onInterruptOrCancel(), then retry on the same frame
+ const p3=coordinator.enqueueToolCall({
+  functionCalls:[{id:'click-interrupt',name:'click_on_screen',args:{x:250,y:350,description:'OK'}}]
+ })
+ while(!activeGate)await flushMicrotasks()
+ coordinator.onInterruptOrCancel()
+ await p3
+ assert.equal(coordinator.getTurnActions(),0)
+
+ const p4=coordinator.enqueueToolCall({
+  functionCalls:[{id:'click-retry',name:'click_on_screen',args:{x:250,y:350,description:'OK'}}]
+ })
+ while(!activeGate)await flushMicrotasks()
+ activeGate.approved=true
+ activeGate.finish('Clicked.')
+ await p4
+ assert.equal(sentResponses.at(-1)[0].response.result,'Clicked.')
+ assert.equal(coordinator.getTurnActions(),1)
+})
+
+test('onInterruptOrCancel aborts open_url verification polling promptly',async()=>{
+ const {createLiveToolCoordinator}=require('./main.cjs')
+ const controller=new AbortController()
+ let reqController=null
+ let verifyCalls=0
+ const sentResponses=[]
+ const coordinator=createLiveToolCoordinator({
+  source:'screen:1:0',
+  hasScreen:true,
+  signal:controller.signal,
+  desktop:{
+   verifyState:async()=>{
+    verifyCalls++
+    return {verified:false,reason:'Still opening'}
+   }
+  },
+  livePump:{
+   getSentReference:()=>({capturedAt:Date.now()}),
+   invalidate:()=>{},
+   pump:async()=>true
+  },
+  sendToolResults:res=>sentResponses.push(res),
+  abortRequest:()=>reqController?.abort(),
+  createRequestController:()=>reqController=new AbortController(),
+  openUrl:async raw=>`Opened ${raw}.`
+ })
+
+ const t0=Date.now()
+ const batchPromise=coordinator.enqueueToolCall({
+  functionCalls:[{id:'url-abort',name:'open_url',args:{url:'https://example.com'}}]
+ })
+ await new Promise(r=>setTimeout(r,40))
+ coordinator.onInterruptOrCancel()
+ await batchPromise
+ const elapsed=Date.now()-t0
+
+ assert(elapsed<500,`Expected verification polling to abort promptly, took ${elapsed}ms`)
+ assert.equal(verifyCalls,0)
+ assert.match(sentResponses.at(-1)[0].response.result,/Interrupted by user/)
 })

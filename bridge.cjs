@@ -6,6 +6,7 @@ const events=new Set([
  'shortcuts',
  'key-status',
  'live-event',
+ 'task-progress',
  'settings-sync',
  'wake-status',
  'wake-triggered'

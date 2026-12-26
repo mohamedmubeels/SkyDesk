@@ -88,16 +88,16 @@ test('verify-action evaluates frame diffs, scroll changes, and expected window t
 
   assert.equal(computeFrameDiff(before.frame, sameAfter.frame).overallPct, 0)
   assert.equal(evaluateActionVerification({ action: 'right_click', before, after: sameAfter, normPoint: { x: 500, y: 500 } }).verified, false)
-  assert.equal(evaluateActionVerification({ action: 'right_click', before, after: changedAfter, normPoint: { x: 500, y: 500 } }).verified, true)
+  assert.equal(evaluateActionVerification({ action: 'right_click', before, after: changedAfter, normPoint: { x: 500, y: 500 } }).observed, true)
   // Pure focus switch without title/bounds/pixel change must NOT falsely verify a click
   const focusOnly = { ...before, activeHwnd: 99 }
   assert.equal(evaluateActionVerification({ action: 'click', before, after: focusOnly, normPoint: { x: 500, y: 500 } }).verified, false)
-  assert.equal(evaluateActionVerification({ action: 'key', before, after: focusOnly }).verified, true)
+  assert.equal(evaluateActionVerification({ action: 'key', before, after: focusOnly }).observed, true)
   // Tiny unrelated edge flicker (< 3% overall, 0% at target) must NOT falsely verify a click
   const edgeFlicker = { ...before, frame: solidFrame(96, 60, 20, 20, 20, { x: 0, y: 0, w: 8, h: 8, r: 240, g: 240, b: 240 }) }
   assert.equal(evaluateActionVerification({ action: 'click', before, after: edgeFlicker, normPoint: { x: 500, y: 500 } }).verified, false)
   assert.equal(evaluateActionVerification({ action: 'scroll', before, after: sameAfter }).verified, false)
-  assert.equal(evaluateActionVerification({ action: 'scroll', before, after: changedAfter }).verified, true)
+  assert.equal(evaluateActionVerification({ action: 'scroll', before, after: changedAfter }).observed, true)
   assert.equal(evaluateActionVerification({ action: 'verify', before, after: openedSpotify, expectedTitle: 'Spotify' }).verified, true)
   assert.equal(evaluateActionVerification({ action: 'verify', before, after: sameAfter, expectedTitle: 'Spotify' }).verified, false)
   assert.equal(titleMatchesQuery('Untitled - Google Chrome', 'chrome'), true)
@@ -278,7 +278,7 @@ test('screen.session auto-dodges floating bar when target is under the bar and r
   const mockElectron = {
     desktopCapturer: {
       getSources: async ({ types }) => types[0] === 'screen'
-        ? [{ id: 'screen:1:0', name: 'Entire screen', display_id: '1', thumbnail: { isEmpty: () => false, getSize: () => ({ width: 640, height: 400 }), resize: () => ({ getSize: () => ({ width: 96, height: 60 }), toBitmap: () => Buffer.alloc(96 * 60 * 4) }) } }]
+        ? [{ id: 'screen:1:0', name: 'Entire screen', display_id: '1', thumbnail: { isEmpty: () => false, getSize: () => ({ width: 640, height: 512 }), resize: () => ({ getSize: () => ({ width: 96, height: 60 }), toBitmap: () => Buffer.alloc(96 * 60 * 4) }) } }]
         : []
     },
     screen: {
@@ -345,7 +345,7 @@ test('screen.session auto-dodges floating bar when target is under the bar and r
   }
 })
 
-test('snapshotVerificationState hides pointer during capture and approve() verifies & retries clicks', async () => {
+test('snapshotVerificationState hides pointer during capture and approve() polls without replaying clicks', async () => {
   const Module = require('node:module')
   const origLoad = Module._load
   const screenPath = require.resolve('./screen.cjs')
@@ -366,11 +366,11 @@ test('snapshotVerificationState hides pointer during capture and approve() verif
           display_id: '1',
           thumbnail: {
             isEmpty: () => false,
-            getSize: () => ({ width: 640, height: 400 }),
+            getSize: () => ({ width: 640, height: 512 }),
             resize: () => {
               captureCount++
               events.push(pointerVisible ? 'capture-with-pointer' : 'capture-clean')
-              const bmp = performCount >= 2 ? updatedBmp : unchangedBmp
+              const bmp = performCount >= 1 && captureCount >= 5 ? updatedBmp : unchangedBmp
               return { getSize: () => ({ width: 96, height: 60 }), toBitmap: () => Buffer.from(bmp) }
             }
           }
@@ -427,15 +427,15 @@ test('snapshotVerificationState hides pointer during capture and approve() verif
     }
     const { session } = require('./screen.cjs')
     const desk = session(mockBar, mockPointer)
-    // Stage a reviewed click and approve it; first click produces no change, second click updates screen
+    // Stage a reviewed click and approve it; one click produces a delayed update during observation
     await desk.stageReview('screen:1:0', { action: 'click', x: 500, y: 500, reply: 'Click button' }, new AbortController().signal)
     const msg = await desk.approve(new AbortController().signal)
-    assert.match(msg, /^Clicked\. \(Verified on try 2\/2:/)
-    assert.equal(performCount, 2)
+    assert.match(msg, /^Clicked\. \(Observed change, not semantic confirmation:/)
+    assert.equal(performCount, 1)
     assert.ok(captureCount >= 3)
     assert.ok(!events.includes('capture-with-pointer'), 'Pointer must be hidden during verification captures')
     assert.ok(events.includes('capture-clean'))
-    assert.equal(pointerVisible, true, 'Pointer visibility must be restored after capture')
+    assert.equal(pointerVisible, false, 'Approved preview pointer must be hidden')
   } finally {
     Module._load = origLoad
     if (origCached) require.cache[screenPath] = origCached

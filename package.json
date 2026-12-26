@@ -1,13 +1,13 @@
 {
   "name": "skydesk-rebuild",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Independent Windows floating assistant preview with voice, opt-in window inspection, and reviewed controls",
   "main": "main.cjs",
   "scripts": {
     "pretest": "node -e \"require('electron')\"",
     "test": "node --test",
     "start": "electron .",
-    "check": "electron . --isolated-check",
+    "check": "node scripts/check-startup.cjs",
     "installer": "electron-builder --win nsis --x64 --publish never",
     "verify:live": "node scripts/verify-live.cjs",
     "verify:signing": "node scripts/check-signing.cjs"
@@ -42,8 +42,13 @@
       "live.cjs",
       "control.cjs",
       "files.cjs",
+      "file-ops.cjs",
       "screen.cjs",
       "verify-action.cjs",
+      "reliability.cjs",
+      "accessibility.cjs",
+      "task-runner.cjs",
+      "review-gate.cjs",
       "logic.cjs",
       "ui.js",
       "audio-worklet.js",
@@ -55,6 +60,8 @@
       "orb.svg"
     ],
     "asarUnpack": [
+      "file-ops.cjs",
+      "files.cjs",
       "node_modules/koffi/**/*",
       "node_modules/@koromix/**/*"
     ],
