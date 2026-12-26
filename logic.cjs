@@ -257,6 +257,8 @@ function normCoord(value){
  if(typeof value==='boolean')return NaN
  const n=Number(value)
  if(!Number.isFinite(n))return NaN
+ // Reject pixel-space values (> 1000) instead of silently clamping them onto the right/bottom edge.
+ if(n<0||n>1000)return NaN
  return Math.max(0,Math.min(999,Math.round(n)))
 }
 
@@ -277,12 +279,27 @@ function normalizeLiveToolPlan(action,args){
   reply:String(a.description||('Proposed '+action)).slice(0,500)
  }
  if(['click','double_click','right_click','scroll','type','drag'].includes(action)){
-  raw.x=normCoord(a.x??a.startX??a.fromX??a.x1)
-  raw.y=normCoord(a.y??a.startY??a.fromY??a.y1)
+  let rx=a.x??a.startX??a.fromX??a.x1
+  let ry=a.y??a.startY??a.fromY??a.y1
+  const nx=Number(rx),ny=Number(ry)
+  // If model returned 0..1 fractional coordinates instead of 0..999, scale them properly instead of clicking (0,1).
+  if(Number.isFinite(nx)&&Number.isFinite(ny)&&nx>0&&nx<1&&ny>0&&ny<1){
+   rx=nx*999
+   ry=ny*999
+  }
+  raw.x=normCoord(rx)
+  raw.y=normCoord(ry)
  }
  if(action==='drag'){
-  raw.toX=normCoord(a.toX??a.endX??a.x2)
-  raw.toY=normCoord(a.toY??a.endY??a.y2)
+  let rtx=a.toX??a.endX??a.x2
+  let rty=a.toY??a.endY??a.y2
+  const ntx=Number(rtx),nty=Number(rty)
+  if(Number.isFinite(ntx)&&Number.isFinite(nty)&&ntx>0&&ntx<1&&nty>0&&nty<1){
+   rtx=ntx*999
+   rty=nty*999
+  }
+  raw.toX=normCoord(rtx)
+  raw.toY=normCoord(rty)
  }
  if(action==='scroll'){
   raw.deltaY=normScrollDelta(a.deltaY??a.delta??a.amount)

@@ -387,14 +387,14 @@ function session(bar,pointer){
   const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,dodgePoints,shellTarget}=resolved
   const isRetryableClick=['click','double_click','right_click','scroll'].includes(normalizedPlan.action)
   const isRetryableKey=normalizedPlan.action==='key'
-  const maxAttempts=opts?.verify===false?1:(isRetryableClick?3:isRetryableKey?2:1)
+  const maxAttempts=opts?.verify===false?1:(normalizedPlan.action==='scroll'?3:isRetryableClick?2:isRetryableKey?2:1)
   const normPoint=Number.isInteger(normalizedPlan.x)&&Number.isInteger(normalizedPlan.y)?{x:normalizedPlan.x,y:normalizedPlan.y}:null
   try{
    const outcome=await withBarDodged(dodgePoints,signal,()=>runWithVerificationLoop({
     signal,
     maxAttempts,
-    settleMs:normalizedPlan.action==='scroll'?180:220,
-    retryBackoffMs:120,
+    settleMs:normalizedPlan.action==='scroll'?220:380,
+    retryBackoffMs:140,
     onStatus:opts?.onVerify,
     captureState:()=>snapshotVerificationState(source,targetId,signal),
     execute:async attempt=>{
@@ -406,7 +406,7 @@ function session(bar,pointer){
     },
     evaluate:(before,after)=>evaluateActionVerification({action:normalizedPlan.action,before,after,normPoint}),
     shouldRetry:(verdict,attempt)=>{
-     if(verdict.verified||attempt>=maxAttempts)return false
+     if(verdict.verified||verdict.screenShifted||attempt>=maxAttempts)return false
      if(normalizedPlan.action==='scroll')return true
      return isRetryableClick||isRetryableKey
     }
@@ -464,13 +464,13 @@ function session(bar,pointer){
    const blockedAccelerators=opts?.blockedAccelerators!==undefined?opts.blockedAccelerators:item.blockedAccelerators
    const isRetryableClick=['click','double_click','right_click','scroll'].includes(item.plan.action)
    const isRetryableKey=item.plan.action==='key'
-   const maxAttempts=opts?.verify===false?1:(isRetryableClick?3:isRetryableKey?2:1)
+   const maxAttempts=opts?.verify===false?1:(item.plan.action==='scroll'?3:isRetryableClick?2:isRetryableKey?2:1)
    const normPoint=Number.isInteger(item.plan.x)&&Number.isInteger(item.plan.y)?{x:item.plan.x,y:item.plan.y}:null
    const outcome=await withBarDodged([item.targetPoint,item.endPoint],signal,()=>runWithVerificationLoop({
     signal,
     maxAttempts,
-    settleMs:item.plan.action==='scroll'?180:220,
-    retryBackoffMs:120,
+    settleMs:item.plan.action==='scroll'?220:380,
+    retryBackoffMs:140,
     onStatus:opts?.onVerify,
     captureState:()=>snapshotVerificationState(item.source,item.id,signal),
     execute:async attempt=>{
@@ -482,7 +482,7 @@ function session(bar,pointer){
     },
     evaluate:(before,after)=>evaluateActionVerification({action:item.plan.action,before,after,normPoint}),
     shouldRetry:(verdict,attempt)=>{
-     if(verdict.verified||attempt>=maxAttempts)return false
+     if(verdict.verified||verdict.screenShifted||attempt>=maxAttempts)return false
      if(item.plan.action==='scroll')return true
      return isRetryableClick||isRetryableKey
     }

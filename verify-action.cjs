@@ -149,16 +149,15 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
     }
   }
 
-  if (activeChanged || titleChanged || boundsChanged || newWindows.length > 0) {
+  if (titleChanged || boundsChanged || newWindows.length > 0) {
     const why = newWindows.length > 0
       ? `Opened "${newWindows[0]}".`
       : boundsChanged
         ? 'Target window moved, resized, or minimized.'
-        : titleChanged
-          ? `Window changed to "${after?.activeTitle || 'new view'}".`
-          : 'Foreground window changed.'
+        : `Window changed to "${after?.activeTitle || 'new view'}".`
     return {
       verified: true,
+      screenShifted: true,
       reason: why,
       activeTitle: after?.activeTitle || '',
       newWindows,
@@ -167,10 +166,12 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
     }
   }
 
-  if (diff.valid && (diff.regionPct >= 0.35 || diff.overallPct >= 0.6)) {
+  // Only key actions (e.g. Alt+Tab, Win+D) should treat pure focus change without title/bounds/pixel change as verified.
+  if (action === 'key' && activeChanged) {
     return {
       verified: true,
-      reason: `Screen updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
+      screenShifted: true,
+      reason: 'Foreground window changed.',
       activeTitle: after?.activeTitle || '',
       newWindows,
       overallPct: diff.overallPct,
@@ -178,10 +179,49 @@ function evaluateActionVerification({ action, before, after, normPoint = null, e
     }
   }
 
+  const isClickAction = action === 'click' || action === 'double_click' || action === 'right_click'
+  if (diff.valid) {
+    if (isClickAction) {
+      if (diff.regionPct >= 0.6) {
+        return {
+          verified: true,
+          screenShifted: false,
+          reason: `Target area updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
+          activeTitle: after?.activeTitle || '',
+          newWindows,
+          overallPct: diff.overallPct,
+          regionPct: diff.regionPct
+        }
+      }
+      if (diff.overallPct >= 3.0) {
+        return {
+          verified: true,
+          screenShifted: true,
+          reason: `View updated (screen ${diff.overallPct}%, region ${diff.regionPct}%).`,
+          activeTitle: after?.activeTitle || '',
+          newWindows,
+          overallPct: diff.overallPct,
+          regionPct: diff.regionPct
+        }
+      }
+    } else if (diff.regionPct >= 0.45 || diff.overallPct >= 0.8) {
+      return {
+        verified: true,
+        screenShifted: diff.overallPct >= 1.5,
+        reason: `Screen updated (region ${diff.regionPct}%, screen ${diff.overallPct}%).`,
+        activeTitle: after?.activeTitle || '',
+        newWindows,
+        overallPct: diff.overallPct,
+        regionPct: diff.regionPct
+      }
+    }
+  }
+
   return {
     verified: false,
+    screenShifted: Boolean(activeChanged && diff.overallPct >= 1.5),
     reason: diff.valid
-      ? `No visible change detected (region ${diff.regionPct}%, screen ${diff.overallPct}%).`
+      ? `No change at target (region ${diff.regionPct}%, screen ${diff.overallPct}%).`
       : 'No state change detected.',
     activeTitle: after?.activeTitle || '',
     newWindows,

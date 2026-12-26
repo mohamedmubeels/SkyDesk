@@ -89,6 +89,13 @@ test('verify-action evaluates frame diffs, scroll changes, and expected window t
   assert.equal(computeFrameDiff(before.frame, sameAfter.frame).overallPct, 0)
   assert.equal(evaluateActionVerification({ action: 'right_click', before, after: sameAfter, normPoint: { x: 500, y: 500 } }).verified, false)
   assert.equal(evaluateActionVerification({ action: 'right_click', before, after: changedAfter, normPoint: { x: 500, y: 500 } }).verified, true)
+  // Pure focus switch without title/bounds/pixel change must NOT falsely verify a click
+  const focusOnly = { ...before, activeHwnd: 99 }
+  assert.equal(evaluateActionVerification({ action: 'click', before, after: focusOnly, normPoint: { x: 500, y: 500 } }).verified, false)
+  assert.equal(evaluateActionVerification({ action: 'key', before, after: focusOnly }).verified, true)
+  // Tiny unrelated edge flicker (< 3% overall, 0% at target) must NOT falsely verify a click
+  const edgeFlicker = { ...before, frame: solidFrame(96, 60, 20, 20, 20, { x: 0, y: 0, w: 8, h: 8, r: 240, g: 240, b: 240 }) }
+  assert.equal(evaluateActionVerification({ action: 'click', before, after: edgeFlicker, normPoint: { x: 500, y: 500 } }).verified, false)
   assert.equal(evaluateActionVerification({ action: 'scroll', before, after: sameAfter }).verified, false)
   assert.equal(evaluateActionVerification({ action: 'scroll', before, after: changedAfter }).verified, true)
   assert.equal(evaluateActionVerification({ action: 'verify', before, after: openedSpotify, expectedTitle: 'Spotify' }).verified, true)
@@ -188,9 +195,14 @@ test('runWithVerificationLoop retries until verified, respects maxAttempts, and 
 test('normCoord and normalizeLiveToolPlan normalize floats, clamps, and drag aliases while keeping missing targets invalid', () => {
   assert.equal(normCoord(512.7), 513)
   assert.equal(normCoord(1000), 999)
-  assert.equal(normCoord(-5), 0)
+  assert.ok(Number.isNaN(normCoord(-5)))
+  assert.ok(Number.isNaN(normCoord(1200)))
   assert.ok(Number.isNaN(normCoord(undefined)))
   assert.ok(Number.isNaN(normCoord('')))
+
+  const fracClick = normalizeLiveToolPlan('click', { x: 0.5, y: 0.25, description: 'Fractional center' })
+  assert.equal(parsePlan(JSON.stringify(fracClick)).x, 500)
+  assert.equal(parsePlan(JSON.stringify(fracClick)).y, 250)
 
   const dragFloat = normalizeLiveToolPlan('drag', { x: 100.4, y: 200.6, toX: 1000, toY: 850.2, description: 'Drag card' })
   const parsedDrag = parsePlan(JSON.stringify(dragFloat))
@@ -374,7 +386,7 @@ test('snapshotVerificationState hides pointer during capture and approve() verif
     // Stage a reviewed click and approve it; first click produces no change, second click updates screen
     await desk.stageReview('screen:1:0', { action: 'click', x: 500, y: 500, reply: 'Click button' }, new AbortController().signal)
     const msg = await desk.approve(new AbortController().signal)
-    assert.match(msg, /^Clicked\. \(Verified on try 2\/3:/)
+    assert.match(msg, /^Clicked\. \(Verified on try 2\/2:/)
     assert.equal(performCount, 2)
     assert.ok(captureCount >= 3)
     assert.ok(!events.includes('capture-with-pointer'), 'Pointer must be hidden during verification captures')

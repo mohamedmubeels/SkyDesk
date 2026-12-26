@@ -124,7 +124,7 @@ function native(){
  const thread=fn('uint32_t GetWindowThreadProcessId(uintptr_t,void *)')
  const WATCH_KEYS=[[1,'Left mouse'],[2,'Right mouse'],[4,'Middle mouse'],[16,'Shift'],[17,'Ctrl'],[18,'Alt'],[91,'Win'],[92,'Win']]
  const MODIFIER_VKS=new Set([0x10,0x11,0x12,0x5B,0x5C,0xA0,0xA1,0xA2,0xA3,0xA4,0xA5])
- const lastSyntheticModifiers=new Map()
+ const recentSyntheticModifiers=new Map()
  function className(hwnd){
   if(!hwnd)return ''
   const b=Buffer.alloc(512)
@@ -175,8 +175,7 @@ function native(){
   b.writeUInt32LE((spec.extended?1:0)|(up?2:0),12)
   input(b)
   if(MODIFIER_VKS.has(spec.vk)){
-   if(up)lastSyntheticModifiers.delete(spec.vk)
-   else lastSyntheticModifiers.set(spec.vk,Boolean(spec.extended))
+   recentSyntheticModifiers.set(spec.vk,{ext:Boolean(spec.extended),ts:Date.now()})
   }
  }
  function heldKeys(){
@@ -187,9 +186,12 @@ function native(){
   return names
  }
  function releaseSynthetic(){
+  const now=Date.now()
   let released=false
-  for(const [vk,ext] of [[0x11,false],[0xA2,false],[0xA3,true],[0x5B,true],[0x5C,true],[0x10,false],[0x12,false]]){
-   if(down(vk)<0&&lastSyntheticModifiers.has(vk)){
+  const candidates=[[0x11,false],[0xA2,false],[0xA3,true],[0x5B,true],[0x5C,true],[0x10,false],[0x12,false]]
+  for(const [vk,ext] of candidates){
+   const rec=recentSyntheticModifiers.get(vk)||(vk===0xA2||vk===0xA3?recentSyntheticModifiers.get(0x11):null)
+   if(rec&&now-rec.ts<=30000&&down(vk)<0){
     try{sendVk({vk,extended:ext},true);released=true}catch{}
    }
   }
