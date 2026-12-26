@@ -285,6 +285,8 @@ if(app&&typeof app.whenReady==='function'){
   tempUserData=fs.mkdtempSync(path.join(os.tmpdir(),'desk-preview-'))
   app.setPath('userData',tempUserData)
   settingsOpts={filePath:path.join(tempUserData,'skydesk-settings.json')}
+ }else{
+  settingsOpts={userDataDir:app.getPath('userData')}
  }
  currentSettings=loadSettings(settingsOpts)
  autoAct=Boolean(currentSettings.autoAct)
@@ -524,16 +526,17 @@ if(app&&typeof app.whenReady==='function'){
    })
    ipcMain.on('focus-bar',e=>{
     if(!alive(bar)||e.sender!==bar.webContents)return
-    const wasUnfocusable=!barFocusable
     setBarFocusable(true)
-    if(wasUnfocusable)bar.focus()
+    if(!bar.isFocused())bar.focus()
    })
    let history=[],context=null
    ipcMain.on('size',(e,h)=>{
     if(!alive(bar)||e.sender!==bar.webContents||!Number.isFinite(h))return
     const prevW=size[0]
     const nextW=h===0?ORB_SIZE:BAR_WIDTH
-    const nextH=h===0?ORB_SIZE:Math.min(680,Math.max(88,Math.ceil(h)))
+    const area=alive(bar)?screen.getDisplayMatching(bar.getBounds()).workArea:screen.getPrimaryDisplay().workArea
+    const maxH=Math.max(420,Math.min(760,area.height-20))
+    const nextH=h===0?ORB_SIZE:Math.min(maxH,Math.max(88,Math.ceil(h)))
     if(customPos&&prevW!==nextW){
      customPos={x:Math.round(customPos.x+(prevW-nextW)/2),y:customPos.y}
     }

@@ -80,7 +80,7 @@ function sanitizeSettings(raw) {
 function isOptsLike(v) {
   if (typeof v === 'string') return true
   if (v && typeof v === 'object' && !Array.isArray(v)) {
-    return 'filePath' in v || 'userDataDir' in v
+    return 'filePath' in v || 'userDataDir' in v || Object.keys(v).length === 0
   }
   return false
 }
@@ -138,8 +138,8 @@ function writeSettingsAtomic(filePath, sanitized) {
 }
 
 function saveSettings(arg1, arg2) {
-  const opts = isOptsLike(arg1) ? arg1 : (arg2 || {})
-  const data = isOptsLike(arg1) ? arg2 : arg1
+  const opts = isOptsLike(arg1) && arg2 !== undefined ? arg1 : (arg2 !== undefined && isOptsLike(arg2) ? arg2 : {})
+  const data = opts === arg1 ? arg2 : arg1
   const filePath = resolveSettingsPath(opts)
   const existing = loadSettings(opts)
   const patch = data && typeof data === 'object' && !Array.isArray(data) ? data : {}
@@ -148,8 +148,8 @@ function saveSettings(arg1, arg2) {
 }
 
 function updateSettings(arg1, arg2) {
-  const opts = isOptsLike(arg1) ? arg1 : (arg2 || {})
-  const rawPatch = isOptsLike(arg1) ? arg2 : arg1
+  const opts = isOptsLike(arg1) && arg2 !== undefined ? arg1 : (arg2 !== undefined && isOptsLike(arg2) ? arg2 : {})
+  const rawPatch = opts === arg1 ? arg2 : arg1
   const existing = loadSettings(opts)
 
   if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {

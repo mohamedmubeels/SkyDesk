@@ -341,3 +341,40 @@ test('ShortcutManager handles happy path, show<->stop swap, OS conflict rollback
   fs.rmSync(dir,{recursive:true,force:true})
  }
 })
+
+test('updateSettings({}, patch) and saveSettings({}, patch) never swap args when Electron userData is used',()=>{
+ const Module=require('node:module')
+ const origLoad=Module._load
+ const settingsPath=require.resolve('./settings.cjs')
+ const origCached=require.cache[settingsPath]
+ const dir=makeTempDir('skydesk-empty-opts-')
+ try{
+  delete require.cache[settingsPath]
+  Module._load=function(req){
+   if(req==='electron')return {app:{getPath:name=>name==='userData'?dir:dir}}
+   return origLoad.apply(this,arguments)
+  }
+  const s=require('./settings.cjs')
+  const r1=s.updateSettings({},{stay:true,autoAct:false})
+  assert.equal(r1.ok,true)
+  assert.equal(r1.settings.stay,true)
+  assert.equal(r1.settings.autoAct,false)
+  assert.equal(s.loadSettings({}).stay,true)
+  assert.equal(s.loadSettings({}).autoAct,false)
+
+  const r2=s.saveSettings({},{wakePhrase:'Jarvis',shortcutShow:'Control+Alt+K'})
+  assert.equal(r2.wakePhrase,'Jarvis')
+  assert.equal(r2.shortcutShow,'Control+Alt+K')
+  assert.equal(s.loadSettings({}).wakePhrase,'Jarvis')
+  assert.equal(s.loadSettings({}).shortcutShow,'Control+Alt+K')
+
+  const r3=s.updateSettings({stay:false},{})
+  assert.equal(r3.ok,true)
+  assert.equal(r3.settings.stay,false)
+ }finally{
+  Module._load=origLoad
+  if(origCached)require.cache[settingsPath]=origCached
+  else delete require.cache[settingsPath]
+  fs.rmSync(dir,{recursive:true,force:true})
+ }
+})

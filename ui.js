@@ -542,9 +542,20 @@ function eventToShortcutAccelerator(e){
 if($('shortcutSave'))$('shortcutSave').onclick=saveShortcuts
 if($('shortcutReset'))$('shortcutReset').onclick=resetShortcuts
 for(const id of ['shortcutShow','shortcutStop']){
+ $(id)?.addEventListener('focus',e=>{
+  e.target.select?.()
+ })
  $(id)?.addEventListener('input',()=>showShortcutFeedback({}))
  $(id)?.addEventListener('keydown',e=>{
   if(e.key==='Enter'){e.preventDefault();saveShortcuts();return}
+  if(e.key==='Escape'){
+   e.preventDefault()
+   e.stopPropagation()
+   applyShortcutsPayload(activeShortcuts,false)
+   showShortcutFeedback({msg:'Edit cancelled.'})
+   e.target.blur()
+   return
+  }
   const captured=eventToShortcutAccelerator(e)
   if(captured){
    e.preventDefault()

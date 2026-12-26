@@ -41,7 +41,7 @@
     <section class="hero container">
       <p class="eyebrow">
         <span class="status-dot" aria-hidden="true"></span>
-        <span>Windows · Developer preview v0.0.7-dev</span>
+        <span>Windows · Developer preview v0.0.8-dev</span>
       </p>
       <div class="hero-grid">
         <h1 class="hero-title">Talk or type.<br>Stay in your flow.</h1>
@@ -424,7 +424,7 @@
           <p>Prerequisites: <strong>Node.js 24</strong> and <strong>Google Chrome</strong> installed on Windows 10 or 11 (x64) for the Electron 45.8.2 preview.</p>
           <ol class="step-list">
             <li>Install dependencies: <code>npm ci</code></li>
-            <li>Run automated tests (46/46 unit, settings, wake/shortcut, verification harness, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
+            <li>Run automated tests (47/47 unit, settings, wake/shortcut, verification harness, live-session, file-safety &amp; Playwright UI checks): <code>npm test</code></li>
             <li>Run hidden Electron verification check: <code>npm run check</code></li>
             <li>Launch the floating assistant bar: <code>npm start</code></li>
           </ol>
@@ -548,31 +548,31 @@
         class="download-card"
         id="download-config"
         data-download-url=""
-        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.7-dev/SkyDesk-Preview-Setup-0.0.7-x64.exe"
-        data-release-version="0.0.7-dev"
-        data-release-sha256="6cf6cc7b0be11ff47626f9193eb65308d9060c8310c9cc76a28d81fd0f211bc3"
+        data-preview-url="https://github.com/mohamedmubeels/SkyDesk/releases/download/v0.0.8-dev/SkyDesk-Preview-Setup-0.0.8-x64.exe"
+        data-release-version="0.0.8-dev"
+        data-release-sha256="Pending CI release"
         data-release-verified="false"
       >
         <div class="download-meta">
-          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.7-dev</p>
+          <p class="download-badge" id="download-status" tabindex="-1">Unsigned Developer Preview · v0.0.8-dev</p>
           <h3>Windows x64 Installer</h3>
           <p class="download-desc">
-            Direct GitHub Release link for the unsigned <code>v0.0.7-dev</code> NSIS preview (clean click-verification captures that hide SkyDesk's own pointer overlay to eliminate ripple false positives, Act → Verify → Retry on both hands-free and reviewed <code>Apply once</code> actions with <code>✓ Verified</code> / <code>↻ Retrying</code> / <code>⚠ Not verified</code> bar feedback, bar auto-dodge, drag coordinate normalization, and press-to-record shortcut inputs). Windows SmartScreen may warn before running because this preview is not code-signed.
+            Direct GitHub Release link for the unsigned <code>v0.0.8-dev</code> NSIS preview (fixes the production Settings arg-swap bug where checkboxes, toggles, wake phrase, and shortcuts reverted on click; raises the Settings panel height dynamically so API key, Use key, and Quit are visible without clipping; guarantees OS window focus on click; and keeps Escape inside shortcut boxes from closing Settings). Windows SmartScreen may warn before running because this preview is not code-signed.
           </p>
           <dl class="release-specs">
             <div>
               <dt>Version</dt>
-              <dd id="download-version">0.0.7-dev (unsigned preview)</dd>
+              <dd id="download-version">0.0.8-dev (unsigned preview)</dd>
             </div>
             <div>
               <dt>SHA-256</dt>
-              <dd id="download-sha256">6cf6cc7b0be11ff47626f9193eb65308d9060c8310c9cc76a28d81fd0f211bc3</dd>
+              <dd id="download-sha256">Pending CI release</dd>
             </div>
           </dl>
         </div>
         <div class="download-cta">
-          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.7-dev)</a>
-          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.7-dev" rel="noopener noreferrer">GitHub Releases (v0.0.7-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.7-x64.exe</code>.</p>
+          <a id="download-btn" class="btn btn-primary" role="link" tabindex="0" aria-disabled="true">Download unsigned preview (v0.0.8-dev)</a>
+          <p class="download-hint" id="download-hint">Unsigned build hosted via <a href="https://github.com/mohamedmubeels/SkyDesk/releases/tag/v0.0.8-dev" rel="noopener noreferrer">GitHub Releases (v0.0.8-dev)</a>. Asset filename: <code>SkyDesk-Preview-Setup-0.0.8-x64.exe</code>.</p>
         </div>
       </div>
 
@@ -587,7 +587,7 @@
           <article class="info-card">
             <p class="card-kicker">Desktop · Electron 45.8.2</p>
             <h4>Shell, duplex audio &amp; disposable checks</h4>
-            <p>Verified locally via <code>npm test</code> (46/46), <code>npm run check</code>, and automated GitHub Actions CI + tagged releases (<code>v0.0.7-dev</code>).</p>
+            <p>Verified locally via <code>npm test</code> (47/47), <code>npm run check</code>, and automated GitHub Actions CI + tagged releases (<code>v0.0.8-dev</code>).</p>
           </article>
           <article class="info-card">
             <p class="card-kicker">Remaining release gates</p>

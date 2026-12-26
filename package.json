@@ -1,6 +1,6 @@
 {
   "name": "skydesk-rebuild",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "Independent Windows floating assistant preview with voice, opt-in window inspection, and reviewed controls",
   "main": "main.cjs",
   "scripts": {
