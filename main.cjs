@@ -1009,6 +1009,7 @@ if(app&&typeof app.whenReady==='function'){
            if(autoAct){
             request?.abort()
             const actCtrl=request=new AbortController()
+            let verifyFinalSent=false
             result=await desktop.executeNow(
              source,
              validated,
@@ -1016,13 +1017,24 @@ if(app&&typeof app.whenReady==='function'){
              {
               blockedAccelerators,
               onVerify:st=>{
-               if(gen===liveGen&&alive(bar)&&st?.state==='retrying'){
+               if(gen!==liveGen||!alive(bar)||!st)return
+               if(st.state==='retrying'){
                 bar.webContents.send('live-event',{type:'status',text:`↻ Retrying ${name} (${st.attempt}/${st.maxAttempts}) — ${st.reason}`})
+               }else if(st.state==='verified'){
+                verifyFinalSent=true
+                bar.webContents.send('live-event',{type:'status',text:`✓ Verified ${name}${st.attempt>1?` (try ${st.attempt}/${st.maxAttempts})`:''}: ${st.reason}`})
+               }else if(st.state==='unverified'){
+                verifyFinalSent=true
+                bar.webContents.send('live-event',{type:'status',text:`⚠ Not verified ${name} (${st.attempt}/${st.maxAttempts}): ${st.reason}`})
                }
               }
              }
             )
             setTimeout(()=>{if(gen===liveGen&&session.isReady())pumpLiveFrame?.()},LIVE_POST_ACTION_DELAY_MS)
+            if(verifyFinalSent){
+             responses.push({id:fc?.id,name,response:{result}})
+             continue
+            }
            }else if(desktop.hasPending?.()||liveStagingReview){
             result='Skipped — waiting for user to Apply once or Cancel the active preview.'
            }else{

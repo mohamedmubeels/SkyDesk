@@ -352,10 +352,23 @@ function session(bar,pointer){
    windowTitles=sources.filter(validWindow).map(s=>s.name)
   }catch{}
   if(source){
+   // Hide SkyDesk's own pointer overlay during capture so click ripples/drag lines never cause false-positive frame diffs.
+   const restorePointer=Boolean(pointer&&!pointer.isDestroyed()&&pointer.isVisible())
+   if(restorePointer){
+    try{pointer.hide()}catch{}
+   }
    try{
+    if(restorePointer){
+     await new Promise(r=>setTimeout(r,25))
+     signal?.throwIfAborted()
+    }
     const cap=await capture(source,signal,{width:640,height:400})
     frame=safeResizeBitmap(cap.image,96,60)
-   }catch{}
+   }catch{}finally{
+    if(restorePointer&&pointer&&!pointer.isDestroyed()&&!pointer.isVisible()){
+     try{pointer.showInactive()}catch{}
+    }
+   }
   }
   return {activeHwnd,activeTitle,targetBounds,frame,windowTitles}
  }
@@ -448,10 +461,37 @@ function session(bar,pointer){
      return 'Target window closed or moved. No action sent.'
     }
    }
-   const hooks=makeHooks(item.plan,item.bounds,item.endPoint)
    const blockedAccelerators=opts?.blockedAccelerators!==undefined?opts.blockedAccelerators:item.blockedAccelerators
-   await withBarDodged([item.targetPoint,item.endPoint],signal,()=>perform(io,{...item,blockedAccelerators},signal,hooks))
-   return describeAction(item.plan)
+   const isRetryableClick=['click','double_click','right_click','scroll'].includes(item.plan.action)
+   const isRetryableKey=item.plan.action==='key'
+   const maxAttempts=opts?.verify===false?1:(isRetryableClick?3:isRetryableKey?2:1)
+   const normPoint=Number.isInteger(item.plan.x)&&Number.isInteger(item.plan.y)?{x:item.plan.x,y:item.plan.y}:null
+   const outcome=await withBarDodged([item.targetPoint,item.endPoint],signal,()=>runWithVerificationLoop({
+    signal,
+    maxAttempts,
+    settleMs:item.plan.action==='scroll'?180:220,
+    retryBackoffMs:120,
+    onStatus:opts?.onVerify,
+    captureState:()=>snapshotVerificationState(item.source,item.id,signal),
+    execute:async attempt=>{
+     let curBounds=item.bounds
+     try{curBounds=io.bounds(item.id)}catch{}
+     const holdMs=attempt===1?0:attempt===2?45:65
+     const hooks=makeHooks(item.plan,curBounds,item.endPoint,holdMs)
+     await perform(io,{...item,bounds:curBounds,blockedAccelerators},signal,hooks)
+    },
+    evaluate:(before,after)=>evaluateActionVerification({action:item.plan.action,before,after,normPoint}),
+    shouldRetry:(verdict,attempt)=>{
+     if(verdict.verified||attempt>=maxAttempts)return false
+     if(item.plan.action==='scroll')return true
+     return isRetryableClick||isRetryableKey
+    }
+   }))
+   const base=describeAction(item.plan)
+   const note=outcome.verified
+    ?` (Verified${outcome.attempts>1?` on try ${outcome.attempts}/${outcome.maxAttempts}`:''}: ${outcome.reason})`
+    :` (Not verified after ${outcome.attempts} ${outcome.attempts===1?'attempt':'attempts'}: ${outcome.reason})`
+   return opts?.structured?{text:base+note,...outcome}:base+note
   }catch(err){
    clear()
    if(err?.message==='Unavailable window')return 'Target window closed or moved. No action sent.'

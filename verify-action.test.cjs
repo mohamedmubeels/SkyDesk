@@ -249,3 +249,101 @@ test('screen.session auto-dodges floating bar when target is under the bar and r
     else delete require.cache[screenPath]
   }
 })
+
+test('snapshotVerificationState hides pointer during capture and approve() verifies & retries clicks', async () => {
+  const Module = require('node:module')
+  const origLoad = Module._load
+  const screenPath = require.resolve('./screen.cjs')
+  const origCached = require.cache[screenPath]
+  const events = []
+  let pointerVisible = true
+  let performCount = 0
+  let captureCount = 0
+  const unchangedBmp = Buffer.alloc(96 * 60 * 4, 20)
+  const updatedBmp = Buffer.alloc(96 * 60 * 4, 220)
+  const mockBounds = { x: 0, y: 0, width: 1000, height: 800, pid: 77 }
+  const mockElectron = {
+    desktopCapturer: {
+      getSources: async ({ types }) => types[0] === 'screen'
+        ? [{
+          id: 'screen:1:0',
+          name: 'Entire screen',
+          display_id: '1',
+          thumbnail: {
+            isEmpty: () => false,
+            getSize: () => ({ width: 640, height: 400 }),
+            resize: () => {
+              captureCount++
+              events.push(pointerVisible ? 'capture-with-pointer' : 'capture-clean')
+              const bmp = performCount >= 2 ? updatedBmp : unchangedBmp
+              return { getSize: () => ({ width: 96, height: 60 }), toBitmap: () => Buffer.from(bmp) }
+            }
+          }
+        }]
+        : []
+    },
+    screen: {
+      getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, scaleFactor: 1 }],
+      getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, scaleFactor: 1 }),
+      getDisplayNearestPoint: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1000, height: 800 }, scaleFactor: 1 }),
+      dipToScreenRect: (_w, r) => r,
+      screenToDipPoint: p => p
+    }
+  }
+  const mockControl = {
+    native: () => ({
+      active: () => 2,
+      title: () => 'Target App',
+      bounds: () => mockBounds,
+      isShell: () => false,
+      hit: () => 2,
+      raise: () => true
+    }),
+    perform: async () => { performCount++ },
+    same: (a, b) => Boolean(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height),
+    isGlobalKey: () => false,
+    normalizeKey: k => k
+  }
+  const mockBar = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    getBounds: () => ({ x: 0, y: 0, width: 100, height: 40 }),
+    hide() {},
+    showInactive() {},
+    on() {}
+  }
+  const mockPointer = {
+    isDestroyed: () => false,
+    isVisible: () => pointerVisible,
+    getNativeWindowHandle: () => null,
+    getBounds: () => ({ x: 0, y: 0, width: 1000, height: 800 }),
+    setBounds() {},
+    setAlwaysOnTop() {},
+    showInactive: () => { pointerVisible = true; events.push('ptr-show') },
+    hide: () => { pointerVisible = false; events.push('ptr-hide') },
+    webContents: { send() {} }
+  }
+  try {
+    delete require.cache[screenPath]
+    Module._load = function (req, parent, isMain) {
+      if (req === 'electron') return mockElectron
+      if (req === './control.cjs' && parent?.filename === screenPath) return mockControl
+      return origLoad.apply(this, arguments)
+    }
+    const { session } = require('./screen.cjs')
+    const desk = session(mockBar, mockPointer)
+    // Stage a reviewed click and approve it; first click produces no change, second click updates screen
+    await desk.stageReview('screen:1:0', { action: 'click', x: 500, y: 500, reply: 'Click button' }, new AbortController().signal)
+    const msg = await desk.approve(new AbortController().signal)
+    assert.match(msg, /^Clicked\. \(Verified on try 2\/3:/)
+    assert.equal(performCount, 2)
+    assert.ok(captureCount >= 3)
+    assert.ok(!events.includes('capture-with-pointer'), 'Pointer must be hidden during verification captures')
+    assert.ok(events.includes('capture-clean'))
+    assert.equal(pointerVisible, true, 'Pointer visibility must be restored after capture')
+  } finally {
+    Module._load = origLoad
+    if (origCached) require.cache[screenPath] = origCached
+    else delete require.cache[screenPath]
+  }
+})
