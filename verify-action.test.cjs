@@ -143,6 +143,50 @@ test('perform clears stuck synthetic modifier keys before Input busy and reports
   )
 })
 
+test('samePidPopup clicks context-menu Cut/Paste items without stealing focus while still blocking foreign apps', async () => {
+  const menuBounds = { x: 200, y: 200, width: 220, height: 240, pid: 700 }
+  const parentBounds = { x: 0, y: 0, width: 1200, height: 900, pid: 700 }
+  const foreignBounds = { x: 0, y: 0, width: 800, height: 600, pid: 999 }
+  let focusCalls = 0
+  let clicked = 0
+  let activeId = 100
+  let pos = { x: 260, y: 260 }
+  const io = {
+    bounds: id => id === 200 ? menuBounds : id === 100 ? parentBounds : foreignBounds,
+    focus: () => { focusCalls++ },
+    active: () => activeId,
+    hit: () => 200,
+    isShell: () => false,
+    clear: () => true,
+    pos: () => pos,
+    move: p => { pos = p },
+    button: b => { if (b) clicked++ },
+    rightButton() {},
+    wheel() {},
+    key() {},
+    type() {}
+  }
+  await perform(
+    io,
+    { id: 200, bounds: menuBounds, samePidPopup: true, plan: { action: 'click', x: 500, y: 300 } },
+    new AbortController().signal,
+    { delay: async () => {} }
+  )
+  assert.equal(focusCalls, 0, 'Must NOT call SetForegroundWindow on an owned Cut/Paste popup menu')
+  assert.equal(clicked, 1)
+
+  activeId = 300 // foreign process pid=999
+  await assert.rejects(
+    perform(
+      io,
+      { id: 200, bounds: menuBounds, samePidPopup: true, plan: { action: 'click', x: 500, y: 300 } },
+      new AbortController().signal,
+      { delay: async () => {} }
+    ),
+    /Window changed/
+  )
+})
+
 test('runWithVerificationLoop retries until verified, respects maxAttempts, and aborts on stop signal', async () => {
   const attempts = []
   const statuses = []

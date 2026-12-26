@@ -287,13 +287,20 @@ function session(bar,pointer){
   const dodgePoints=[pt,plannedEnd].filter(Boolean)
   let targetId=frame.id
   let targetBounds=frame.bounds
-  let targetPoint,endPoint,shellTarget=false
+  let targetPoint,endPoint,shellTarget=false,samePidPopup=false
   if(frame.type==='screen'){
    const hwnd=await withBarDodged(dodgePoints,signal,async()=>io.hit(pt))
    if(!hwnd)throw Error('No window at target')
    targetId=hwnd
    targetBounds=io.bounds(hwnd)
    shellTarget=Boolean(io.isShell?.(targetId))
+   try{
+    const activeHwnd=io.active?.()||0
+    if(activeHwnd&&activeHwnd!==targetId){
+     const activeBounds=io.bounds(activeHwnd)
+     samePidPopup=Boolean(activeBounds&&activeBounds.pid===targetBounds.pid&&(io.isPopup?.(targetId)||shellTarget))
+    }
+   }catch{}
    targetPoint=pt
    if(plan.action==='drag')endPoint=plannedEnd
   }else{
@@ -301,7 +308,7 @@ function session(bar,pointer){
    if(plan.action==='drag')endPoint=plannedEnd
   }
   if(!same(targetBounds,io.bounds(targetId)))throw Error('Select window')
-  return {entry,frame,targetId,targetBounds,normalizedPlan:plan,isGlobal:false,targetPoint,endPoint,dodgePoints,shellTarget}
+  return {entry,frame,targetId,targetBounds,normalizedPlan:plan,isGlobal:false,targetPoint,endPoint,dodgePoints,shellTarget,samePidPopup}
  }
  async function pointVisual(source,x,y,signal){
   trackExternalHwnd()
@@ -333,10 +340,10 @@ function session(bar,pointer){
   return 'Clicked.'
  }
  async function stageReview(source,plan,signal,opts={}){
-  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal,targetPoint,endPoint,shellTarget}=await resolveTarget(source,plan,signal,opts)
+  const {entry,frame,targetId,targetBounds,normalizedPlan,isGlobal,targetPoint,endPoint,shellTarget,samePidPopup}=await resolveTarget(source,plan,signal,opts)
   const hasPoint=frame&&Number.isInteger(plan.x)&&Number.isInteger(plan.y)
   const point=hasPoint?local(frame.bounds,plan):null
-  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,targetPoint,endPoint,shellTarget:Boolean(shellTarget),blockedAccelerators:opts?.blockedAccelerators,expires:Date.now()+20000}
+  pending={id:targetId,type:frame?entry.type:'key',isGlobal,bounds:targetBounds,frameBounds:frame?.bounds||null,source,image:frame?.image||null,plan:normalizedPlan,rawPlan:plan,targetPoint,endPoint,shellTarget:Boolean(shellTarget),samePidPopup:Boolean(samePidPopup),blockedAccelerators:opts?.blockedAccelerators,expires:Date.now()+20000}
   if(point)indicate(point,20000)
   return {review:true,action:plan.action,reply:plan.reply,text:plan.text||plan.key,window:entry.name,shellTarget:Boolean(shellTarget)}
  }
@@ -384,7 +391,7 @@ function session(bar,pointer){
  async function executeNow(source,plan,signal,opts={}){
   clearTimeout(timeout)
   const resolved=await resolveTarget(source,plan,signal,opts)
-  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,dodgePoints,shellTarget}=resolved
+  const {targetId,targetBounds,normalizedPlan,targetPoint,endPoint,dodgePoints,shellTarget,samePidPopup}=resolved
   const isRetryableClick=['click','double_click','right_click','scroll'].includes(normalizedPlan.action)
   const isRetryableKey=normalizedPlan.action==='key'
   const maxAttempts=opts?.verify===false?1:(normalizedPlan.action==='scroll'?3:isRetryableClick?2:isRetryableKey?2:1)
@@ -402,7 +409,7 @@ function session(bar,pointer){
      try{curBounds=io.bounds(targetId)}catch{}
      const holdMs=attempt===1?0:attempt===2?45:65
      const hooks=makeHooks(normalizedPlan,curBounds,endPoint,holdMs)
-     await perform(io,{id:targetId,bounds:curBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget,blockedAccelerators:opts?.blockedAccelerators},signal,hooks)
+     await perform(io,{id:targetId,bounds:curBounds,plan:normalizedPlan,targetPoint,endPoint,shellTarget,samePidPopup,blockedAccelerators:opts?.blockedAccelerators},signal,hooks)
     },
     evaluate:(before,after)=>evaluateActionVerification({action:normalizedPlan.action,before,after,normPoint}),
     shouldRetry:(verdict,attempt)=>{

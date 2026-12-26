@@ -96,6 +96,7 @@ const SHELL_CLASSES=new Set([
  'NotifyIconOverflowWindow',
  '#32768'
 ])
+const POPUP_CLASS_RE=/popup|menu|drop.?shadow|xaml.?island|tooltip|combolbox/i
 const POINTER_ACTIONS=new Set(['click','double_click','right_click','type','drag','scroll'])
 function native(){
  const k=require('koffi'),user=k.load('user32.dll'),kernel=k.load('kernel32.dll')
@@ -104,6 +105,7 @@ function native(){
  const winRect=fn('int GetWindowRect(uintptr_t,void *)')
  const hit=fn('uintptr_t WindowFromPoint(int64_t)')
  const root=fn('uintptr_t GetAncestor(uintptr_t,uint32_t)')
+ const getWindow=fn('uintptr_t GetWindow(uintptr_t,uint32_t)')
  const setFocus=fn('int SetForegroundWindow(uintptr_t)')
  const active=fn('uintptr_t GetForegroundWindow()')
  const bringToTop=fn('int BringWindowToTop(uintptr_t)')
@@ -213,6 +215,12 @@ function native(){
   className,
   title,
   isShell:hwnd=>SHELL_CLASSES.has(className(hwnd)),
+  isPopup(hwnd){
+   if(!hwnd)return false
+   const cls=className(hwnd)
+   if(SHELL_CLASSES.has(cls)||POPUP_CLASS_RE.test(cls))return true
+   try{return Boolean(getWindow(hwnd,4))}catch{return false}
+  },
   clear:()=>!WATCH_KEYS.some(([vk])=>down(vk)<0),
   heldKeys,
   releaseSynthetic,
@@ -265,6 +273,7 @@ function same(a,b){return Boolean(a&&b)&&['x','y','width','height','pid'].every(
 async function perform(io,item,signal,hooks){
  const {id,bounds,plan}=item
  const shellTarget=Boolean(item.shellTarget)
+ const samePidPopup=Boolean(item.samePidPopup)
  const delayFn=typeof hooks?.delay==='function'?hooks.delay:delay
  const wait=async ms=>{
   signal.throwIfAborted()
@@ -272,8 +281,17 @@ async function perform(io,item,signal,hooks){
   signal.throwIfAborted()
  }
  signal.throwIfAborted()
+ function isFocusedTarget(){
+  const fg=io.active()
+  if(fg===id)return true
+  if(shellTarget)return true
+  if(samePidPopup&&fg){
+   try{return io.bounds(fg).pid===bounds.pid}catch{return false}
+  }
+  return false
+ }
  async function waitFocus(){
-  if(io.active()===id)return
+  if(isFocusedTarget())return
   if(shellTarget&&POINTER_ACTIONS.has(plan.action))return
   const deadline=Date.now()+TIMINGS.focusDeadlineMs
   let waited=0
@@ -282,7 +300,7 @@ async function perform(io,item,signal,hooks){
   let retried=false
   while(waited<TIMINGS.focusDeadlineMs&&Date.now()<deadline){
    signal.throwIfAborted()
-   if(io.active()===id)return
+   if(isFocusedTarget())return
    await wait(TIMINGS.focusPollMs)
    waited+=TIMINGS.focusPollMs
    if(!retried&&(waited>=TIMINGS.focusDeadlineMs-TIMINGS.focusRetryMs||Date.now()>deadline-TIMINGS.focusRetryMs)){
@@ -315,7 +333,7 @@ async function perform(io,item,signal,hooks){
    if(!same(io.bounds(id),bounds))throw Error('Invalid request')
    await waitFocus()
    signal.throwIfAborted()
-   if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
+   if(!same(io.bounds(id),bounds)||(!shellTarget&&!isFocusedTarget()))throw Error('Window changed')
   }
   await ensureInputClear()
   io.key(spec.vks)
@@ -340,13 +358,17 @@ async function perform(io,item,signal,hooks){
  const end=plan.action==='drag'?(item.endPoint||target(bounds,plan.toX,plan.toY)):start
  function checkIntegrity(){
   signal.throwIfAborted()
-  if(!same(io.bounds(id),bounds)||(!shellTarget&&io.active()!==id))throw Error('Window changed')
+  if(!same(io.bounds(id),bounds)||!isFocusedTarget())throw Error('Window changed')
  }
  function guard(p){
   checkIntegrity()
   const hitId=io.hit(p)
   if(shellTarget){
    if(hitId!==id&&!io.isShell?.(hitId))throw Error('Window changed')
+  }else if(samePidPopup&&hitId!==id){
+   let hitSamePid=false
+   try{hitSamePid=io.bounds(hitId).pid===bounds.pid}catch{}
+   if(!hitSamePid&&!io.isShell?.(hitId))throw Error('Window changed')
   }else if(hitId!==id){
    throw Error('Window changed')
   }
